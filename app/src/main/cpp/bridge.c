@@ -5,6 +5,9 @@
  *   {"ok":true,"job":N}; the job is then polled until it ends.
  * - hev: hev-socks5-tunnel. hev_socks5_tunnel_main_from_file(config, tun_fd)
  *   blocks while it moves TUN packets to the local SOCKS5 port.
+ * - kanki: our own core (libkanki.so, Go). Optional: loaded on its own, so the app still
+ *   runs on Aether when it is missing. It takes the TUN itself (no hev) and answers
+ *   every call with a JSON string handed back to kanki_free.
  * - log: both libraries write their log to stderr, which goes nowhere on Android.
  *   stderr is turned into a pipe; a thread keeps the last lines in a ring that
  *   Kotlin drains for the log screen.
@@ -217,4 +220,105 @@ JNIEXPORT jstring JNICALL FN(drainLog)(JNIEnv *env, jclass c) {
     jstring s = (*env)->NewStringUTF(env, copy);
     free(copy);
     return s;
+}
+
+/* --------------------------------------------------------------------- kanki */
+
+typedef char *(*fn_k_str)(void);
+typedef char *(*fn_k_arg)(const char *);
+typedef void (*fn_k_void)(void);
+typedef void (*fn_k_free)(char *);
+
+static void *kanki;
+static fn_k_str k_version, k_status, k_log;
+static fn_k_arg k_start, k_register;
+static fn_k_void k_stop;
+static fn_k_free k_free;
+static char kanki_error[512];
+static pthread_mutex_t kanki_lock = PTHREAD_MUTEX_INITIALIZER;
+
+#define KSYM(var, type, name)                                                        \
+    do {                                                                             \
+        var = (type) dlsym(kanki, name);                                             \
+        if (!var) {                                                                  \
+            snprintf(kanki_error, sizeof kanki_error, "missing symbol %s", name);    \
+            goto bad;                                                                \
+        }                                                                            \
+    } while (0)
+
+static int load_kanki(void) {
+    pthread_mutex_lock(&kanki_lock);
+    if (kanki && k_free) {
+        pthread_mutex_unlock(&kanki_lock);
+        return 1;
+    }
+    if (!kanki) kanki = dlopen("libkanki.so", RTLD_NOW | RTLD_LOCAL);
+    if (!kanki) {
+        snprintf(kanki_error, sizeof kanki_error, "libkanki.so: %s", dlerror());
+        pthread_mutex_unlock(&kanki_lock);
+        return 0;
+    }
+    KSYM(k_version, fn_k_str, "kanki_version");
+    KSYM(k_status, fn_k_str, "kanki_status");
+    KSYM(k_log, fn_k_str, "kanki_log");
+    KSYM(k_start, fn_k_arg, "kanki_start");
+    KSYM(k_register, fn_k_arg, "kanki_register");
+    KSYM(k_stop, fn_k_void, "kanki_stop");
+    KSYM(k_free, fn_k_free, "kanki_free");
+    kanki_error[0] = 0;
+    pthread_mutex_unlock(&kanki_lock);
+    return 1;
+bad:
+    k_free = NULL;
+    pthread_mutex_unlock(&kanki_lock);
+    return 0;
+}
+
+static jstring ktake(JNIEnv *env, char *raw) {
+    if (raw == NULL) return NULL;
+    /* NewStringUTF wants modified UTF-8; the core answers in JSON, which escapes the rest. */
+    for (char *p = raw; *p; p++)
+        if ((unsigned char) *p >= 0x80) *p = '?';
+    jstring s = (*env)->NewStringUTF(env, raw);
+    k_free(raw);
+    return s;
+}
+
+static jstring kcall(JNIEnv *env, fn_k_arg f, jstring arg) {
+    const char *raw = (*env)->GetStringUTFChars(env, arg, NULL);
+    if (!raw) return NULL;
+    jstring out = ktake(env, f(raw));
+    (*env)->ReleaseStringUTFChars(env, arg, raw);
+    return out;
+}
+
+JNIEXPORT jstring JNICALL FN(kankiLoad)(JNIEnv *env, jclass c) {
+    if (load_kanki()) return NULL;
+    return (*env)->NewStringUTF(env, kanki_error);
+}
+
+JNIEXPORT jstring JNICALL FN(kankiVersion)(JNIEnv *env, jclass c) {
+    return load_kanki() ? ktake(env, k_version()) : NULL;
+}
+
+JNIEXPORT jstring JNICALL FN(kankiStart)(JNIEnv *env, jclass c, jstring cfg) {
+    if (!load_kanki()) return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"kanki not loaded\"}");
+    return kcall(env, k_start, cfg);
+}
+
+JNIEXPORT jstring JNICALL FN(kankiRegister)(JNIEnv *env, jclass c, jstring req) {
+    if (!load_kanki()) return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"kanki not loaded\"}");
+    return kcall(env, k_register, req);
+}
+
+JNIEXPORT jstring JNICALL FN(kankiStatus)(JNIEnv *env, jclass c) {
+    return load_kanki() ? ktake(env, k_status()) : NULL;
+}
+
+JNIEXPORT void JNICALL FN(kankiStop)(JNIEnv *env, jclass c) {
+    if (load_kanki()) k_stop();
+}
+
+JNIEXPORT jstring JNICALL FN(kankiLog)(JNIEnv *env, jclass c) {
+    return load_kanki() ? ktake(env, k_log()) : NULL;
 }

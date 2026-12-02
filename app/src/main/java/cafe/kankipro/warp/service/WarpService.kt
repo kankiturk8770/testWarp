@@ -14,6 +14,9 @@ import android.os.SystemClock
 import cafe.kankipro.warp.MainActivity
 import cafe.kankipro.warp.R
 import cafe.kankipro.warp.core.Engine
+import cafe.kankipro.warp.core.Kanki
+import cafe.kankipro.warp.core.Traffic
+import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Phase
 import cafe.kankipro.warp.core.Prefs
@@ -66,7 +69,7 @@ class WarpService : VpnService() {
         Engine.update { it.copy(phase = Phase.CONNECTING, proven = 0, error = null, egress = null,
             gateway = "", message = "آماده کردن تونل گوشی…", gamer = false) }
         try {
-            val fd = openTun(options)
+            var aetherFd: ParcelFileDescriptor? = null
             val chain = Options.chain(options, Prefs.lastGood(this))
             Engine.chainText = chain.joinToString(" → ") { it.transport.title }
             Engine.note("chain: " + Engine.chainText)
@@ -77,6 +80,21 @@ class WarpService : VpnService() {
                 Engine.update { it.copy(transport = c.transport, attempt = i + 1, attempts = chain.size,
                     proven = 0, gateway = "", message = "روشن کردن هسته با ${c.transport.title}…") }
                 Engine.note("try ${i + 1}/${chain.size}: ${c.transport.title}")
+
+                if (Engine.ours(c.transport)) {
+                    if (hevStarted) {
+                        Engine.stopHev(); Engine.stopCore(); hevStarted = false; aetherFd = null
+                    }
+                    val err = tryKanki(mine, c, i) ?: return
+                    if (!alive()) return
+                    lastError = err
+                    Engine.note("${c.transport.title}: $err")
+                    if (i + 1 < chain.size) {
+                        Engine.update { it.copy(message = "رفتن سراغ ${chain[i + 1].transport.title}…") }
+                    }
+                    continue
+                }
+                Kanki.stop()
 
                 // The account first, on its own and with all the time it needs (once per transport family).
                 if (!Engine.hasIdentity(this, c.transport)) {
@@ -106,6 +124,7 @@ class WarpService : VpnService() {
                 Engine.update { it.copy(proven = 1, message = "وصل کردن برنامه‌ها به تونل…") }
 
                 if (!hevStarted) {
+                    val fd = aetherFd ?: openTun(options).also { aetherFd = it }
                     Engine.startHev(this, c, fd.fd) { rc ->
                         Engine.note("tun2socks ended rc=$rc")
                         if (alive() && Engine.state.value.phase == Phase.RUNNING) {
@@ -163,6 +182,136 @@ class WarpService : VpnService() {
             throw e
         } catch (e: Exception) {
             if (alive()) shutdown(e.message ?: "خطای ناشناخته")
+        }
+    }
+
+    /**
+     * One transport on our own core: its accounts, the gateways to try, a TUN with the account's own
+     * addresses (the core hands the phone's packets to Cloudflare as they are), then a real request
+     * through the tunnel. Null when connected, else why not.
+     */
+    private suspend fun tryKanki(mine: Int, c: Options, i: Int): String? {
+        fun alive() = session.get() == mine
+        val t = c.transport
+        if (!Kanki.has(this, t)) {
+            Engine.update { it.copy(message = "ساخت اکانت رایگان WARP در کلادفلر… (فقط بار اول)") }
+            Kanki.ensure(this, t)?.let { return "اکانت WARP ساخته نشد: $it" }
+            Engine.note("${t.title}: account ready")
+        }
+        val acc = Kanki.account(this, when (t) {
+            Transport.MASQUE_H2, Transport.MASQUE_H3 -> Kanki.MASQUE
+            Transport.MIM -> Kanki.MASQUE2
+            else -> Kanki.WG
+        }) ?: return "اکانت خوانده نشد"
+        if (!alive()) return null
+        val pinned = c.pins[t]?.takeIf { c.pinnable }
+        val peers = Kanki.peers(this, c) {
+            Engine.update { it.copy(message = "پیدا کردن دروازه‌ای که از این شبکه جواب بدهد…") }
+        }
+        if (!alive()) return null
+        Engine.update { it.copy(gateway = pinned.orEmpty(), message = "روشن کردن هسته…") }
+        val pfd = openKankiTun(c, acc)
+        val coreFd = pfd.dup().detachFd()
+        // the core owns coreFd from here, and closes it even when it fails to start
+        Kanki.start(Kanki.config(this, c, coreFd, peers))?.let { return it }
+        Engine.update { it.copy(proven = 1, message = if (pinned != null) "اتصال فقط به آی‌پی ثابت $pinned…" else "امتحان دروازه‌ها…") }
+        val budget = when {
+            pinned != null -> PIN_PROBE_MS
+            c.iran -> if (i == 0) IRAN_FIRST_MS else IRAN_NEXT_MS
+            i == 0 -> FIRST_PROBE_MS
+            else -> NEXT_PROBE_MS
+        }
+        val deadline = SystemClock.elapsedRealtime() + budget
+        var tries = 0
+        var st = Kanki.status()
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (!alive()) return null
+            Kanki.pumpLog()
+            st = Kanki.status()
+            if (st.ended) break
+            if (st.gateway.isNotBlank() && st.gateway != Engine.state.value.gateway) {
+                Engine.update { it.copy(gateway = st.gateway, proven = maxOf(it.proven, 2),
+                    message = if (st.ready) it.message else "امتحان دروازه ${st.gateway}…") }
+            }
+            if (!st.ready) { delay(250); continue }
+            tries++
+            Engine.update { it.copy(proven = 3, message = if (tries > 1) "آزمایش تونل، بار $tries…" else "فرستادن یک درخواست واقعی از داخل تونل…") }
+            val egress = Probe.traceOnce(c.port, 2500, tries - 1)
+            if (egress == null) { delay(300); continue }
+            if (!alive()) return null
+            Prefs.rememberGood(this, t)
+            Kanki.remember(this, t, st.gateway)
+            val actual = Kanki.persian(st.detail).ifBlank { t.title }
+            Engine.note("verified via ${t.title} (${st.gateway}): ${egress.ip} ${egress.colo} warp=${egress.warp}")
+            Engine.note("✓ وصل با: $actual")
+            Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
+                egress = egress, startedAt = SystemClock.elapsedRealtime()) }
+            foreground("وصل · ${t.title} · ${egress.colo}")
+            startKankiWatch(mine, c)
+            return null
+        }
+        Kanki.pumpLog()
+        Kanki.stop()
+        Kanki.pumpLog()
+        return when {
+            st.error.isNotBlank() -> st.error
+            pinned != null -> "آی‌پی ثابت $pinned جواب نداد؛ «آی‌پی سفید» را دوباره بزن یا «حذف» کن"
+            st.ready -> "تونل باز شد ولی از داخلش جوابی نیامد"
+            else -> "هیچ دروازه‌ای جواب نداد"
+        }
+    }
+
+    /** The TUN for our core: the WARP account's own addresses, so packets go to Cloudflare unchanged. */
+    private fun openKankiTun(o: Options, acc: Kanki.Account): ParcelFileDescriptor {
+        val old = tun
+        val b = Builder()
+            .setSession("Kanki Warp")
+            .setMtu(Kanki.MTU)
+            .addAddress(acc.v4.substringBefore('/'), 32)
+            .addRoute("0.0.0.0", 0)
+        if (acc.v6.isNotBlank()) {
+            b.addAddress(acc.v6.substringBefore('/'), 128)
+            b.addRoute("::", 0)
+        }
+        o.dns.servers.forEach { b.addDnsServer(it) }
+        // the core's own sockets go to Cloudflare directly, never back into the TUN
+        runCatching { b.addDisallowedApplication(packageName) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) b.setMetered(false)
+        val fd = b.establish() ?: error("اجازهٔ VPN داده نشده")
+        tun = fd
+        runCatching { old?.close() }
+        return fd
+    }
+
+    private fun startKankiWatch(mine: Int, o: Options) {
+        watch?.cancel()
+        watch = scope.launch {
+            var tick = 0
+            var lastUp = 0L
+            var lastDown = 0L
+            var lastState = "ready"
+            while (isActive && session.get() == mine) {
+                Kanki.pumpLog()
+                val st = Kanki.status()
+                if (st.ended) {
+                    shutdown(st.error.ifBlank { "هسته متوقف شد" })
+                    return@launch
+                }
+                Engine.setTraffic(Traffic(st.up, st.down, (st.up - lastUp).coerceAtLeast(0), (st.down - lastDown).coerceAtLeast(0)))
+                lastUp = st.up; lastDown = st.down
+                if (st.state != lastState) {
+                    lastState = st.state
+                    Engine.update { it.copy(gateway = st.gateway.ifBlank { it.gateway },
+                        message = if (st.state == "reconnecting") "اتصال افتاد؛ وصل کردن دوباره…" else "",
+                        actual = Kanki.persian(st.detail).ifBlank { it.actual }) }
+                    if (st.ready) Kanki.remember(this@WarpService, o.transport, st.gateway)
+                }
+                if (tick > 0 && tick % 30 == 0 && st.ready) {
+                    Probe.trace(o.port, 5000)?.let { e -> Engine.update { it.copy(egress = e) } }
+                }
+                tick++
+                delay(1000)
+            }
         }
     }
 
@@ -224,6 +373,7 @@ class WarpService : VpnService() {
         scope.launch {
             w?.cancel()
             Engine.stopHev()
+            Kanki.stop()
             runCatching { tun?.close() }
             tun = null
             if (error == null) Engine.update { cafe.kankipro.warp.core.ConnState() }

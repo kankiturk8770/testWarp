@@ -1,7 +1,7 @@
 # Kanki Warp — راهنمای Claude
 
-کلاینت شخصی اندروید برای Cloudflare WARP (Kotlin + Compose، پکیج `cafe.kankipro.warp`). هسته‌ی Aether (Rust) و hev-socks5-tunnel
-داخل ریپو نیستند: CI از سورس می‌سازد (`.github/workflows/build.yml`، نسخه‌ی ثابت `AETHER_REF`). مسیر کامل اتصال و نقشه‌ی فایل‌ها در `README.md`.
+کلاینت شخصی اندروید برای Cloudflare WARP (Kotlin + Compose، پکیج `cafe.kankipro.warp`). هسته‌ی خودمان در `core/` (Go ← `libkanki.so`).
+هسته‌ی قدیمی Aether (Rust) و hev-socks5-tunnel فقط برای Psiphon مانده‌اند و داخل ریپو نیستند: CI از سورس می‌سازد (`.github/workflows/build.yml`، نسخه‌ی ثابت `AETHER_REF`). مسیر کامل اتصال و نقشه‌ی فایل‌ها در `README.md`.
 
 ## قانون‌ها
 - برنامه برای پخش است. کلید امضا (`app/kankiwarp.jks`) فعلاً داخل ریپوست؛ قبل از عمومی شدن ریپو باید به GitHub Secrets برود.
@@ -13,6 +13,7 @@
 - متن‌ها فارسی؛ `T.*` جهت راست‌به‌چپ دارد، آی‌پی و آدرس با `TextDirection.Ltr`.
 
 ## تست
+- هسته: `cd core && go test ./...` (سرتاسری با سرورهای محلی WireGuard و MASQUE).
 - `gradle :app:testDebugUnitTest` (تست‌های `core` و عکس صفحه‌ها `ShotsTest` در `app/build/shots`، Robolectric).
 - ساخت کامل با هسته فقط در CI.
 - هر تغییر: `versionCode`/`versionName` در `app/build.gradle.kts` بالا برود و یک بخش بالای `CHANGES.md`.
@@ -22,6 +23,13 @@
 فقط اسم فایل، کد، دستور و اسم پروتکل‌ها انگلیسی می‌ماند. صاحب پروژه دارد برنامه‌نویسی یاد می‌گیرد: جواب‌ها کوتاه و ساده.
 
 ## گزارش کارها
+- 2026-12-02 — نسخه‌ی 0.14.0: خواسته‌ی صاحب پروژه: هسته‌ی مستقل خودمان «۰ تا ۱۰۰»، تمیز، امن، سریع، بی‌کپی از Aether/RIX، همه‌ی پروتکل‌ها.
+  چه شد: `core/` (Go، `libkanki.so`): اکانت (API واقعی کلادفلر این‌جا تست شد)، WireGuard/Amnezia (`amneziawg-go`؛ تگ‌های I فقط b/t/r)،
+  MASQUE H3/H2 (`quic-go` **ثابت v0.60.0**، نسخه‌ی بالاتر `connect-ip-go` را می‌شکند)، Gool، MIM، تکه کردن، ECH، آشغال، QUIC v2، حالت مستقیم TUN بی hev.
+  Kotlin: `Kanki.kt`، `WarpService.tryKanki` (TUN با آدرس خود اکانت)، `bridge.c` با `load_kanki` جدا (بی آن Aether می‌ماند). CI: `go test` و ساخت با NDK
+  (`max-page-size=16384`). **دانستنی‌ها:** کپسول DATAGRAM در HTTP/2 کلادفلر بسته‌ی خالی است (بی context id)؛ دروازه شناسه‌ی اتصال QUIC ۲۰ بایتی می‌خواهد؛
+  `kanki_start` همیشه مالک `fd` است (حتی وقتی شکست بخورد). این‌جا MASQUE واقعی نمی‌شود (TLS پروکسی، UDP بسته). تست: Go سرتاسری + ۴۵ تست Kotlin. روی گوشی هنوز نه.
+  **دانستنی محیط:** SDK با `dl.google.com` نصب می‌شود (`local.properties` با `sdk.dir`)؛ فایل Robolectric را با `mvn dependency:get` بگیر.
 - 2026-11-09 — نسخه‌ی 0.13.0: خواسته‌ی صاحب پروژه: وارد کردن آی‌پی‌های اسکن‌شده‌ی کانال‌های تلگرام (آی‌پی:پورت، «قاطی نکن»)، «حالت ایران» به تنظیمات، تنظیمات ضد فیلتر و مرتب.
   چه شد: `IpTest.parseList` (فقط آی‌پی:پورت؛ آی‌پی خالی فقط برای H2 ← 443) و `start(given=)`؛ `ImportDialog`/`ImportButton`/`ChannelBadge`. `Options`: `Frag`
   (`--fragment-size/delay`؛ ایران بی‌انتخاب = 40/10)، `Noize` (جای `--noize` خود ترنسپورت را می‌گیرد)، `Sni` (`--masque-sni`)، `ech` (`--ech auto`)، `quicV2`

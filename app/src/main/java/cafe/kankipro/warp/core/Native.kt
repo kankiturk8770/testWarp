@@ -1,6 +1,6 @@
 package cafe.kankipro.warp.core
 
-/** JNI functions of libkwarp.so (src/main/cpp/bridge.c). */
+/** JNI functions of libkwarp.so (src/main/cpp/bridge.c): Aether + hev, and our own core libkanki.so. */
 object Native {
     private var loaded: Boolean? = null
     var loadError: String? = null
@@ -12,6 +12,7 @@ object Native {
         loaded?.let { return it }
         val ok = try {
             System.loadLibrary("kwarp")
+            bridge = true
             loadError = nativeLoad()
             loadError == null
         } catch (t: Throwable) {
@@ -22,7 +23,39 @@ object Native {
         return ok
     }
 
+    private var bridge: Boolean? = null
+    private var kanki: Boolean? = null
+    var kankiError: String? = null
+        private set
+
+    /** Loads the bridge and, through it, our own core libkanki.so (on its own: Aether is not needed). */
+    @Synchronized
+    fun kankiEnsure(): Boolean {
+        kanki?.let { return it }
+        val ok = try {
+            if (bridge == null) bridge = runCatching { System.loadLibrary("kwarp"); true }.getOrElse { false }
+            if (bridge != true) { kankiError = "libkwarp.so"; false } else {
+                kankiError = kankiLoad()
+                kankiError == null
+            }
+        } catch (t: Throwable) {
+            kankiError = t.message ?: t.javaClass.simpleName
+            false
+        }
+        kanki = ok
+        return ok
+    }
+
     @JvmStatic private external fun nativeLoad(): String?
+    @JvmStatic private external fun kankiLoad(): String?
+    @JvmStatic external fun kankiVersion(): String?
+    /** Starts a session from its JSON config; {"ok":true} or {"ok":false,"error":…}. */
+    @JvmStatic external fun kankiStart(configJson: String): String?
+    /** Makes one WARP account (blocks until Cloudflare answers). */
+    @JvmStatic external fun kankiRegister(requestJson: String): String?
+    @JvmStatic external fun kankiStatus(): String?
+    @JvmStatic external fun kankiStop()
+    @JvmStatic external fun kankiLog(): String?
     @JvmStatic external fun coreVersion(): String?
     @JvmStatic external fun coreStart(argsJson: String): String
     @JvmStatic external fun jobPoll(id: Long): String?

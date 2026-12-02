@@ -74,11 +74,17 @@ object Engine {
 
     /** Pulls new core/hev lines out of the native ring and reads the useful facts in them. */
     fun pumpLog() {
+        Kanki.pumpLog()
         val raw = runCatching { if (Native.ensure()) Native.drainLog() else null }.getOrNull() ?: return
         val lines = raw.split('\n').map { it.trimEnd() }.filter { it.isNotBlank() }.map(::shorten)
         if (lines.isEmpty()) return
         lines.forEach(::learn)
         append(lines)
+    }
+
+    /** Lines of our own core (already short: no timestamps to cut). */
+    fun coreLines(lines: List<String>) {
+        if (lines.isNotEmpty()) append(lines)
     }
 
     private fun append(lines: List<String>) = _log.update { (it + lines).takeLast(500) }
@@ -165,12 +171,16 @@ object Engine {
         }
     }
 
-    fun hasIdentity(ctx: Context, transport: Transport): Boolean =
-        identityFiles(ctx, transport).all { it.length() > 0 }
+    /** Our own core carries [transport] on this build (Psiphon and a build without it: Aether). */
+    fun ours(transport: Transport): Boolean = Kanki.handles(transport) && Kanki.available()
 
-    /** Deletes the saved WARP accounts and gateways. */
+    fun hasIdentity(ctx: Context, transport: Transport): Boolean =
+        if (ours(transport)) Kanki.has(ctx, transport) else identityFiles(ctx, transport).all { it.length() > 0 }
+
+    /** Deletes the saved WARP accounts and gateways (a Zero Trust team's account stays). */
     fun forgetIdentity(ctx: Context) {
-        File(ctx.filesDir, "warp").deleteRecursively()
+        File(ctx.filesDir, "warp").listFiles()?.filterNot { it.name.startsWith("identity-team-") }?.forEach { it.deleteRecursively() }
+        File(ctx.filesDir, "kanki").listFiles()?.filterNot { it.name.startsWith("team-") }?.forEach { it.delete() }
     }
 
     /**
@@ -181,6 +191,7 @@ object Engine {
      */
     suspend fun register(ctx: Context, transport: Transport, timeoutMs: Long = 240_000): String? {
         if (hasIdentity(ctx, transport)) return null
+        if (ours(transport)) return Kanki.ensure(ctx, transport, (timeoutMs / 1000).toInt().coerceAtLeast(30))
         val set = when (transport) {
             Transport.MASQUE_H2, Transport.MASQUE_H3 -> "masque"
             Transport.GOOL -> "gool"
@@ -234,6 +245,12 @@ object Engine {
     data class AccountInfo(val device: String, val wireguard: Boolean, val masque: Boolean, val ipv4: String)
 
     fun accountInfo(ctx: Context): AccountInfo {
+        if (Kanki.available()) {
+            val wg = Kanki.account(ctx, Kanki.WG)
+            val mq = Kanki.account(ctx, Kanki.MASQUE)
+            return AccountInfo(device = wg?.id ?: mq?.id ?: "", wireguard = wg != null, masque = mq != null,
+                ipv4 = wg?.v4 ?: mq?.v4 ?: "")
+        }
         val dir = File(ctx.filesDir, "warp")
         fun field(f: File, key: String) = runCatching {
             f.readLines().firstOrNull { it.trim().startsWith("$key ") || it.trim().startsWith("$key=") }
@@ -252,10 +269,13 @@ object Engine {
 
     /** The core's version, for the log screen's chip (null until the library loads). */
     val coreVersion: String? by lazy {
-        runCatching {
+        Kanki.version() ?: runCatching {
             if (!Native.ensure()) null else Native.coreVersion()?.let { JSONObject(it).optString("version").ifBlank { null } }
         }.getOrNull()
     }
+
+    /** Which core this build runs: our own, or Aether when libkanki.so is missing. */
+    val coreName: String get() = if (Kanki.available()) "Kanki" else "Aether"
 
     /** The transports the last connect tried, in order, for the log screen. */
     @Volatile var chainText: String = ""

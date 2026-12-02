@@ -852,7 +852,7 @@ private fun LogScreen(options: Options) {
         }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Badge("Aether " + (Engine.coreVersion?.let { "v$it" } ?: "—"), K.gold)
+            Badge(Engine.coreName + " " + (Engine.coreVersion?.let { "v$it" } ?: "—"), K.gold)
             Badge((if (s.gamer || options.gamer) "گیمر · " else "") + (s.transport ?: if (options.gamer) options.gameTransport else options.transport).title, K.champagne)
             if (Engine.chainText.isNotBlank() && !options.gamer) Badge(Engine.chainText, K.rose)
         }

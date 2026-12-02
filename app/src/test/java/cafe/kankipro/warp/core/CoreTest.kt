@@ -289,4 +289,54 @@ class CoreTest {
         val o = Options(frag = Frag.LARGE, noize = Noize.OFF, gameJunk = GameJunk.HEAVY, gameMtu = 1420, ech = true)
         assertEquals(o, Options.fromJson(o.toJson()))
     }
+
+    @Test fun kankiSignaturesUseOnlyTheTagsOurEngineReads() {
+        val tag = Regex("""<([a-z]+)(?:\s+([^>]*))?>""")
+        for (spec in Kanki.SIGNATURES) {
+            var rest = spec
+            for (m in tag.findAll(spec)) {
+                rest = rest.replace(m.value, "")
+                val v = m.groupValues[2]
+                when (m.groupValues[1]) {
+                    "b" -> assertTrue(v.removePrefix("0x").let { it.isNotEmpty() && it.length % 2 == 0 })
+                    "t" -> assertTrue(v.isEmpty())
+                    "r" -> assertTrue(v.toIntOrNull()?.let { it > 0 } == true)
+                    else -> throw AssertionError("tag <${m.groupValues[1]}> is not one amneziawg-go reads")
+                }
+            }
+            assertTrue(rest.isBlank())
+        }
+    }
+
+    @Test fun kankiDisguiseFollowsTheChoice() {
+        val am = Kanki.awg(Options(transport = Transport.AMNEZIA))!!
+        assertEquals(GameJunk.NORMAL.jc, am.getInt("jc"))
+        assertEquals(Kanki.SIGNATURES.size, am.getJSONArray("i").length())
+        assertNull(Kanki.awg(Options(transport = Transport.AMNEZIA, noize = Noize.OFF)))
+        assertNull(Kanki.awg(Options(transport = Transport.WIREGUARD)))
+        val wg = Kanki.awg(Options(transport = Transport.WIREGUARD, noize = Noize.GFW))!!
+        assertEquals(GameJunk.HEAVY.jc, wg.getInt("jc"))
+        assertTrue(!wg.has("i"))
+    }
+
+    @Test fun kankiDetailIsPersian() {
+        assertEquals("Gool · MASQUE HTTP/3 → WireGuard ساده (بی‌پوشش)", Kanki.persian("Gool · MASQUE HTTP/3 → WireGuard plain"))
+    }
+
+    @Test fun kankiAccountsPerTransport() {
+        assertEquals(listOf(Kanki.WG), Kanki.files(Transport.AMNEZIA).map { it.second })
+        assertEquals(listOf(Kanki.MASQUE, Kanki.WG), Kanki.files(Transport.GOOL).map { it.second })
+        assertEquals(listOf(Kanki.MASQUE, Kanki.MASQUE2), Kanki.files(Transport.MIM).map { it.second })
+        assertTrue(Kanki.files(Transport.PSIPHON).isEmpty())
+        assertTrue(!Kanki.handles(Transport.PSIPHON))
+    }
+
+    @Test fun ourWireGuardAccountIsRead() {
+        val w = WarpWg.parseJson("""{"kind":"wg","id":"d","token":"t","private_key":"cHJpdg==","peer_public":"cGVlcg==",
+            "v4":"172.16.0.2","v6":"2606:4700::1","client_id":"AQID","endpoint_v4":"162.159.193.10"}""")!!
+        assertEquals("172.16.0.2", w.ipv4)
+        assertEquals(3, w.clientId.size)
+        assertEquals("", w.assigned)
+        assertNull(WarpWg.parseJson("""{"kind":"masque","id":"d","private_key":"x","peer_public":"y"}"""))
+    }
 }

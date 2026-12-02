@@ -107,13 +107,29 @@ data class WarpWg(
             "<r 80>",
         )
 
-        /** Reads the WireGuard identity; null until the core has registered one. */
-        fun load(ctx: Context): WarpWg? = load(File(File(ctx.filesDir, "warp"), "identity.toml"))
+        /** Reads the WireGuard account: our core's (kanki/wg.json) first, else the old core's. */
+        fun load(ctx: Context): WarpWg? =
+            load(File(File(ctx.filesDir, "kanki"), Kanki.WG)) ?: load(File(File(ctx.filesDir, "warp"), "identity.toml"))
 
-        /** Any identity file the core wrote, the Zero Trust team's one included. */
+        /** Any account file either core wrote, the Zero Trust team's one included. */
         fun load(f: File): WarpWg? {
             if (!f.isFile) return null
-            return runCatching { parse(f.readText())?.copy(team = f.name.startsWith("identity-team-")) }.getOrNull()
+            val team = f.name.startsWith("identity-team-") || f.name.startsWith("team-")
+            return runCatching {
+                (if (f.name.endsWith(".json")) parseJson(f.readText()) else parse(f.readText()))?.copy(team = team)
+            }.getOrNull()
+        }
+
+        /** Our core's account JSON (core/account.go). */
+        fun parseJson(raw: String): WarpWg? {
+            val j = org.json.JSONObject(raw)
+            val priv = j.optString("private_key").takeIf { it.isNotBlank() } ?: return null
+            val peer = j.optString("peer_public").takeIf { it.isNotBlank() } ?: return null
+            if (j.optString("kind", "wg") != "wg") return null
+            val cid = j.optString("client_id").takeIf { it.isNotBlank() }
+                ?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() } ?: ByteArray(0)
+            return WarpWg(priv, peer, j.optString("v4"), j.optString("v6"), cid,
+                assigned = if (j.optString("team").isNotBlank()) j.optString("endpoint_v4").substringBefore(':') else "")
         }
 
         fun parse(toml: String): WarpWg? {

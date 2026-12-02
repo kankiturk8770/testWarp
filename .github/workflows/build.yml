@@ -3,8 +3,9 @@ name: Kanki Warp build
 # One job (the account's Artifacts storage is full, so nothing is passed between jobs):
 #   1. the Aether core (Rust: WARP account, gateway scan, MASQUE/WireGuard, SOCKS5) -> libaether.so
 #   2. hev-socks5-tunnel (TUN -> SOCKS5)                                          -> libhev-socks5-tunnel.so
-#   3. the app (Kotlin + our JNI bridge)                                          -> APK
-#   4. the APK goes to Releases and, on main, to Telegram
+#   3. our own core (Go: accounts, MASQUE, WireGuard/Amnezia, Gool, MIM, TUN)      -> libkanki.so
+#   4. the app (Kotlin + our JNI bridge)                                          -> APK
+#   5. the APK goes to Releases and, on main, to Telegram
 # Steps 1-2 take ~40 minutes the first time; their output is cached by version and reused.
 on:
   push:
@@ -146,6 +147,33 @@ jobs:
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOFLAGS=-mod=vendor \
             go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/psiphon-out/libpsiphon.so" ./ConsoleClient
 
+      # ------------------------------------------------------- our own core (Go)
+      - name: Go (Kanki core)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+
+      - name: Core tests
+        working-directory: core
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Build libkanki.so
+        working-directory: core
+        run: |
+          set -euo pipefail
+          ver=$(grep -m1 'versionName' ../app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          out="$RUNNER_TEMP/kanki"
+          mkdir -p "$out"
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" \
+          CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
+            go build -buildmode=c-shared -trimpath -buildvcs=false \
+            -ldflags "-s -w -X main.Version=$ver -extldflags=-Wl,-z,max-page-size=16384" \
+            -o "$out/libkanki.so" ./lib
+          cp "$out/libkanki.so" "$GITHUB_WORKSPACE/app/src/main/jniLibs/$ABI/"
+
       - name: Native libraries
         run: |
           cp psiphon-out/libpsiphon.so "app/src/main/jniLibs/$ABI/"
@@ -162,11 +190,11 @@ jobs:
       - name: Build APK
         run: gradle :app:assembleRelease --stacktrace
 
-      - name: Check the APK carries all four libraries
+      - name: Check the APK carries all five libraries
         run: |
           set -euo pipefail
           apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
-          for need in libaether.so libhev-socks5-tunnel.so libkwarp.so libpsiphon.so; do
+          for need in libkanki.so libaether.so libhev-socks5-tunnel.so libkwarp.so libpsiphon.so; do
             unzip -l "$apk" | grep -q "lib/$ABI/$need" || { echo "::error::$need is missing from the APK"; exit 1; }
           done
           ver=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')

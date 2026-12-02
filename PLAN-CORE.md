@@ -7,20 +7,23 @@
 - فقط کتابخانه‌های MIT / Apache / BSD، هر کدام با اسم و مجوز در `NOTICE`.
 - هر مرحله کنار Aether ساخته می‌شود؛ Aether فقط وقتی برداشته می‌شود که همان پروتکل با هسته‌ی ما روی گوشی تأیید شد. برنامه هیچ‌وقت خراب نمی‌ماند.
 
-## ساختار
-- **ثبت اکانت (Kotlin):** WARP شخصی، کلید MASQUE، Zero Trust، مستقیم با API کلادفلر.
-- **WireGuard / Amnezia (Kotlin + `amneziawg-android`، Apache):** همین حالا در گیمر کار می‌کند؛ حالت عادی هم روی همین می‌رود.
-- **MASQUE (Go، `libkanki.so`):** HTTP/3 با `quic-go` (MIT)، HTTP/2 با `golang.org/x/net/http2` (BSD). بسته‌های IP مستقیم از `fd` تونل (بی hev، پینگ کمتر).
-  `usque` (MIT) فقط برای فهم رفتار کلادفلر خوانده می‌شود و هر چه از آن برداشته شود در `NOTICE` می‌آید.
-- **ضد فیلتر:** تکه کردن TLS، SNI، ECH، بسته‌ی آشغال، QUIC v2.
+## ساختار (همان که ساخته شد)
+همه در Go، یک کتابخانه: `core/` ← `libkanki.so` (`core/lib/main.go`: `kanki_start/status/stop/register/log`، جواب JSON).
+- **اکانت** (`account.go`): WARP شخصی، کلید MASQUE (P-256)، Zero Trust با توکن تیم. فایل JSON با مجوز 0600 در `files/kanki`.
+- **WireGuard / Amnezia** (`wg.go`): `amneziawg-go` (MIT)؛ پوشش Jc/Jmin/Jmax + I1..I4، H1..H4 همان ۱..۴ (کلادفلر می‌خواند). اگر نشد: فقط آشغال، بعد ساده.
+- **MASQUE** (`masque.go`): HTTP/3 با `quic-go` + `connect-ip-go`، HTTP/2 با `x/net/http2`. کلید دروازه با PEM اکانت چک می‌شود.
+- **ضد فیلتر:** تکه کردن ClientHello (`frag.go`)، ECH (`ech.go`)، SNI، بسته‌ی آشغال قبل از QUIC، QUIC v2.
+- **دو لایه:** Gool = WireGuard روی پشته‌ی MASQUE؛ MIM = MASQUE داخل MASQUE (بسته‌ی بیرونی ۱۳۵۰).
+- **حالت مستقیم** (`device.go`, `netstack.go`): `fd` تونل گوشی مستقیم به تونل؛ پشته‌ی gVisor با همان آدرس برای SOCKS (پروب)، پورت‌های 10240–12287 مال خود هسته.
+- **Kotlin:** `Kanki.kt` (اکانت، پیکربندی، اسکن سریع دروازه)، `WarpService.tryKanki` (TUN با آدرس خود اکانت، MTU 1280). Aether فقط برای Psiphon یا وقتی `libkanki.so` نباشد.
 
 ## مرحله‌ها
-1. ثبت اکانت در Kotlin (جای `--register`).
-2. WireGuard و Amnezia حالت عادی با `amneziawg-android` (جای `--wg`، `--noize`).
-3. `libkanki.so`: MASQUE HTTP/3 و HTTP/2 + ضد فیلتر (جای `--masque`، `--h2`).
-4. Gool (WireGuard داخل MASQUE) و MIM (MASQUE داخل MASQUE).
-5. Psiphon: مجوزش GPL است ← یا برنامه‌ی جدا با لینک سورس، یا حذف (تصمیم صاحب پروژه).
-6. برداشتن Aether و hev از CI و `bridge.c`؛ مجوز کد خودمان آزاد (MIT).
+1. اکانت — انجام شد (روی API واقعی کلادفلر تست شد).
+2. WireGuard و Amnezia — انجام شد (تست سرتاسری با سرور WireGuard محلی).
+3. MASQUE HTTP/3 و HTTP/2 + ضد فیلتر — انجام شد (تست سرتاسری با دروازه‌ی محلی؛ کلادفلر واقعی فقط روی گوشی).
+4. Gool و MIM — انجام شد (هر دو با H3 و H2).
+5. Psiphon: GPL ← برنامه‌ی جدا یا حذف (تصمیم صاحب پروژه). فعلاً با Aether.
+6. وقتی روی گوشی تأیید شد: برداشتن Aether و hev از CI و `bridge.c`؛ مجوز کد خودمان آزاد (MIT).
 
 ## وضعیت
-- مرحله ۰ (این فایل، پاک کردن اطلاعات شخصی از `CLAUDE.md`): انجام شد.
+- نسخه‌ی 0.14.0: مرحله‌های ۱ تا ۴ در برنامه؛ روی گوشی هنوز نه.

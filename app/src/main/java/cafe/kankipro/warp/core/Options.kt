@@ -10,7 +10,7 @@ enum class Transport(val title: String, val hint: String, val flags: List<String
     // Strongest profile first; if it does not pass on a gateway, the core tries balanced, light and off
     // there before giving up on that gateway.
     AMNEZIA("Amnezia", "WireGuard با بسته‌های پوششی شدید، مثل AmneziaVPN", listOf("--wg", "--noize", "aggressive")),
-    WIREGUARD("WireGuard", "WireGuard با پوشش متعادل؛ اگر نشد سبک‌تر و شدیدتر", listOf("--wg")),
+    WIREGUARD("WireGuard", "WireGuard ساده؛ کم‌پینگ‌ترین اگر باز باشد", listOf("--wg")),
     MASQUE_H2("MASQUE · HTTP/2", "روی TCP 443، مثل یک سایت معمولی؛ وقتی UDP بسته است", listOf("--masque", "--h2")),
     MASQUE_H3("MASQUE · HTTP/3", "روی QUIC (UDP)؛ کم‌پینگ‌ترین اگر باز باشد", listOf("--masque", "--h3")),
     GOOL("Gool", "WireGuard داخل MASQUE؛ دو لایه", listOf("--gool")),
