@@ -101,12 +101,9 @@ object ZeroTrust {
         job?.cancel()
         _state.value = State(Step.WORKING, team, message = "ساختن اکانت WireGuard تیم $team…")
         job = scope.launch {
-            val err = if (Kanki.available()) {
-                // written only when Cloudflare answers, so a failed try keeps the old account
-                Kanki.register(ctx, "wg", "team-$team.json", token = token, team = team)
-            } else Engine.registerSet(ctx, "wg", listOf("--team", team, "--access-token", token)) {
-                identityFile(ctx, team).isFile
-            }
+            // written only when Cloudflare answers, so a failed try keeps the old account
+            val err = if (Kanki.available()) Kanki.register(ctx, "wg", "team-$team.json", token = token, team = team)
+            else "هسته‌ی کانکی بار نشد: ${Native.kankiError ?: "نامعلوم"}"
             if (err != null || WarpWg.load(identityFile(ctx, team)) == null) {
                 Engine.note("zero trust: $team failed: $err")
                 _state.value = State(team = team, error = "اکانت تیم ساخته نشد: ${err ?: "فایل خالی"} (توکن چند دقیقه اعتبار دارد؛ دوباره بگیر)")

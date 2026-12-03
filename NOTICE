@@ -1,8 +1,7 @@
 Kanki Warp — a personal WARP client for Android.
 
-It loads, unmodified, libraries built from:
-  * Aether (Rust WARP / MASQUE core) by CluvexStudio — https://github.com/CluvexStudio/Aether (AGPL-3.0)
-  * hev-socks5-tunnel by heiher — https://github.com/heiher/hev-socks5-tunnel (MIT)
+Since 0.17.0 it carries no other core (Aether, with its hev-socks5-tunnel, and Psiphon were removed).
+The old gamer engine uses amneziawg-android by Zane Schepke (Apache-2.0), which bundles its own hev-socks5-tunnel (MIT).
 Our own core, libkanki.so (the Go module in core/, written for this app), links these libraries:
   * connect-ip-go by Diniboy1123 — https://github.com/Diniboy1123/connect-ip-go (MIT)
   * quic-go and qpack — https://github.com/quic-go (MIT)
@@ -19,5 +18,5 @@ Diniboy1123 — https://github.com/Diniboy1123/usque (MIT). No code of Aether or
 The connection flow (stages, transport fallback, the real-traffic check) follows the design of
 RIX-AETHER by REZA-RIX — https://github.com/RIX-REZA/RIX-AETHER (AGPL-3.0). The code here is our own.
 
-Because it uses the AGPL core, this project is licensed AGPL-3.0-only (see LICENSE).
+This project is licensed AGPL-3.0-only (see LICENSE).
 Cloudflare and WARP are trademarks of Cloudflare, Inc.; this app is not made or endorsed by Cloudflare.

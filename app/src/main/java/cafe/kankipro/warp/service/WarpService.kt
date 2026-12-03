@@ -50,11 +50,10 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * The whole connection, 0 to 100:
  *  1. a TUN for every app except this one (the core's own traffic must not loop into it)
- *  2. for each transport of the chain: start the core (it registers a WARP account the first
- *     time, finds a Cloudflare gateway, opens MASQUE/WireGuard) and wait for its SOCKS5 port
- *  3. hev moves the TUN's packets into that SOCKS5 port
- *  4. an HTTPS request through the tunnel must come back; only then «متصل»
- *  5. while running: traffic every second, core health every 2 s, ping every 30 s
+ *  2. for each transport of the chain: its WARP account, the saved gateways (top 50, then the
+ *     reserve), and our core (libkanki.so) takes the TUN itself and opens WireGuard/MASQUE
+ *  3. an HTTPS request through the tunnel must come back; only then «متصل»
+ *  4. while running: traffic every second, core health, ping every 30 s
  */
 class WarpService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -96,112 +95,22 @@ class WarpService : VpnService() {
         Engine.update { it.copy(phase = Phase.CONNECTING, proven = 0, error = null, egress = null,
             gateway = "", message = "آماده کردن تونل گوشی…", gamer = false) }
         try {
-            var aetherFd: ParcelFileDescriptor? = null
+            if (!Kanki.available()) error("هسته‌ی کانکی بار نشد: ${cafe.kankipro.warp.core.Native.kankiError ?: "نامعلوم"}")
             val chain = Options.chain(options, Prefs.lastGood(this))
             Engine.chainText = chain.joinToString(" → ") { it.transport.title }
             Engine.note("chain: " + Engine.chainText)
-            var hevStarted = false
             var lastError: String? = null
             for ((i, c) in chain.withIndex()) {
                 if (!alive()) return
                 Engine.update { it.copy(transport = c.transport, attempt = i + 1, attempts = chain.size,
                     proven = 0, gateway = "", message = "روشن کردن هسته با ${c.transport.title}…") }
                 Engine.note("try ${i + 1}/${chain.size}: ${c.transport.title}")
-
-                if (Engine.ours(c.transport)) {
-                    if (hevStarted) {
-                        Engine.stopHev(); Engine.stopCore(); hevStarted = false; aetherFd = null
-                    }
-                    val err = tryKanki(mine, c, i, fromReserve && i == 0) ?: return
-                    if (!alive()) return
-                    lastError = err
-                    Engine.note("${c.transport.title}: $err")
-                    if (i + 1 < chain.size) {
-                        Engine.update { it.copy(message = "رفتن سراغ ${chain[i + 1].transport.title}…") }
-                    }
-                    continue
-                }
-                Kanki.stop()
-
-                // The account first, on its own and with all the time it needs (once per transport family).
-                if (!Engine.hasIdentity(this, c.transport)) {
-                    Engine.update { it.copy(message = "ساخت اکانت رایگان WARP در کلادفلر… (فقط بار اول، تا چند دقیقه)") }
-                    val err = Engine.register(this, c.transport)
-                    if (!alive()) return
-                    if (err != null) {
-                        Engine.note("${c.transport.title}: account: $err")
-                        lastError = "اکانت WARP ساخته نشد: $err"
-                        continue
-                    }
-                    Engine.note("${c.transport.title}: account ready")
-                }
-
-                val listening = try {
-                    Engine.startCore(this, c)
-                    Engine.awaitSocks(c.port, CORE_LISTEN_MS)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Engine.note("${c.transport.title}: ${e.message}")
-                    lastError = e.message
-                    false
-                }
-                if (!listening) continue
+                val err = tryKanki(mine, c, i, fromReserve && i == 0) ?: return
                 if (!alive()) return
-                Engine.update { it.copy(proven = 1, message = "وصل کردن برنامه‌ها به تونل…") }
-
-                if (!hevStarted) {
-                    val fd = aetherFd ?: openTun(options).also { aetherFd = it }
-                    Engine.startHev(this, c, fd.fd) { rc ->
-                        Engine.note("tun2socks ended rc=$rc")
-                        if (alive() && Engine.state.value.phase == Phase.RUNNING) {
-                            shutdown("موتور تونل گوشی متوقف شد")
-                        }
-                    }
-                    if (!Engine.awaitHev()) error("موتور تونل گوشی روشن نشد")
-                    hevStarted = true
-                }
-                val pin = c.pins[c.transport]?.takeIf { c.pinnable }
-                // The gateway may already be up (a remembered one answers at once).
-                Engine.update { it.copy(proven = if (Engine.tunnelReady) 3 else 2,
-                    message = when {
-                        Engine.tunnelReady -> "فرستادن یک درخواست واقعی از داخل تونل…"
-                        pin != null -> "اتصال فقط به آی‌پی ثابت $pin…"
-                        else -> "پیدا کردن دروازه‌ی کلادفلر…"
-                    }) }
-
-                val budget = when {
-                    c.transport == cafe.kankipro.warp.core.Transport.PSIPHON -> PSIPHON_MS
-                    pin != null -> PIN_PROBE_MS
-                    c.iran -> if (i == 0) IRAN_FIRST_MS else IRAN_NEXT_MS
-                    i == 0 -> FIRST_PROBE_MS
-                    else -> NEXT_PROBE_MS
-                }
-                val check = Engine.awaitInternet(c.port, budget) { n ->
-                    if (n > 1) Engine.update { s -> s.copy(message = "آزمایش تونل، بار $n…") }
-                }
-                if (!alive()) return
-                val egress = check.egress
-                if (egress != null) {
-                    Prefs.rememberGood(this, c.transport)
-                    Engine.note("verified via ${c.transport.title}: ${egress.ip} ${egress.colo} warp=${egress.warp}")
-                    val actual = Engine.actualOf(c.transport)
-                    Engine.note("✓ وصل با: $actual")
-                    Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual,
-                        egress = egress, startedAt = SystemClock.elapsedRealtime()) }
-                    foreground("وصل · ${c.transport.title} · ${egress.colo}")
-                    startWatch(mine, c)
-                    return
-                }
-                lastError = when {
-                    check.error != null -> check.error
-                    pin != null -> "آی‌پی ثابت $pin جواب نداد؛ «آی‌پی سفید» را دوباره بزن یا «حذف» کن"
-                    else -> "از داخل تونل جوابی نیامد"
-                }
-                Engine.note("${c.transport.title}: $lastError")
+                lastError = err
+                Engine.note("${c.transport.title}: $err")
                 if (i + 1 < chain.size) {
-                    Engine.update { it.copy(message = (if (pin != null) "آی‌پی ثابت جواب نداد؛ " else "") +
-                        "رفتن سراغ ${chain[i + 1].transport.title}…") }
+                    Engine.update { it.copy(message = "رفتن سراغ ${chain[i + 1].transport.title}…") }
                 }
             }
             error(lastError?.let { "وصل نشد: $it" } ?: "هیچ‌کدام از پروتکل‌ها جواب نداد. گزارش را ببین یا پروتکل دیگری امتحان کن.")
@@ -507,48 +416,6 @@ class WarpService : VpnService() {
         }
     }
 
-    private fun openTun(o: Options): ParcelFileDescriptor {
-        runCatching { tun?.close() }
-        val b = Builder()
-            .setSession("Kanki Warp")
-            .setMtu(o.tunMtu(o.transport))
-            .addAddress("172.19.0.1", 30)
-            .addRoute("0.0.0.0", 0)
-            .addAddress("fdfe:dcba:9876::1", 126)
-            .addRoute("::", 0)
-
-        DnsStore.servers(this, o.dnsId).forEach { b.addDnsServer(it) }
-        // The core's own sockets go to Cloudflare directly, never back into the TUN.
-        runCatching { b.addDisallowedApplication(packageName) }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) b.setMetered(false)
-        val fd = b.establish() ?: error("اجازهٔ VPN داده نشده")
-        tun = fd
-        return fd
-    }
-
-    private fun startWatch(mine: Int, o: Options) {
-        watch?.cancel()
-        watch = scope.launch {
-            var tick = 0
-            while (isActive && session.get() == mine) {
-                Engine.pushStats()
-                Engine.pumpLog()
-                if (tick % 2 == 0) {
-                    val r = Engine.poll()
-                    if (!r.running) {
-                        shutdown(r.error?.takeIf { it.isNotBlank() } ?: "هسته متوقف شد")
-                        return@launch
-                    }
-                }
-                if (tick > 0 && tick % 30 == 0) {
-                    Probe.trace(o.port, 5000)?.let { e -> Engine.update { it.copy(egress = e) } }
-                }
-                tick++
-                delay(1000)
-            }
-        }
-    }
-
     /**
      * Takes everything down; with [error] the screen keeps the reason. The phone's traffic is
      * released first (tun2socks, then the TUN) and the screen says «وصل نیستی» right then; the
@@ -566,14 +433,12 @@ class WarpService : VpnService() {
         worker = null
         scope.launch {
             w?.cancel()
-            Engine.stopHev()
             Kanki.stop()
             runCatching { tun?.close() }
             tun = null
             Engine.gameOnCore = false
             if (error == null) Engine.update { ConnState() }
             stopForeground(STOP_FOREGROUND_REMOVE)
-            Engine.stopCore()
             Engine.pumpLog()
             stopSelf()
         }
@@ -612,13 +477,10 @@ class WarpService : VpnService() {
 
     companion object {
         private const val CHANNEL = "conn"
-        private const val CORE_LISTEN_MS = 15_000L
         // The account is made before these start; they cover the gateway search and the tunnel.
         private const val FIRST_PROBE_MS = 60_000L
         // A pinned gateway: no scan to wait for, so it either answers soon or not at all.
         private const val PIN_PROBE_MS = 30_000L
-        // Psiphon finds and tries its own servers the first time: it gets two minutes.
-        private const val PSIPHON_MS = 120_000L
         // Iran mode scans thoroughly and fragments the handshake: slower to find a gateway, given more time.
         private const val IRAN_FIRST_MS = 90_000L
         private const val IRAN_NEXT_MS = 50_000L

@@ -145,9 +145,6 @@ class PhaseOneTest {
     }
 
     @Test fun theChosenDnsReachesTheCoreAndOldSettingsCarryOver() {
-        val a = Options(transport = Transport.WIREGUARD).toArgs("/x/i.toml", listOf("178.22.122.100", "185.51.200.2"))
-        assertEquals("178.22.122.100,185.51.200.2", a[a.indexOf("--dns") + 1])
-        assertTrue("--dns" !in Options().toArgs("/x/i.toml"))
         assertEquals("adguard", Options.fromJson("{\"dns\":\"ADGUARD\"}").dnsId)
         assertEquals("u-1", Options.fromJson(Options(dnsId = "u-1").toJson()).dnsId)
     }

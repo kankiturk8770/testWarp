@@ -105,19 +105,13 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
             ZeroTrustCard(locked)
         }
 
-        Fold("کاربر عادی", Ic.shield, K.gold, listOfNotNull(if (options.iran) "حالت ایران" else null, if (options.autoFallback) "جایگزین خودکار" else null,
-            "Psiphon: " + (PSIPHON_REGIONS.firstOrNull { it.first == options.psiphonRegion }?.second ?: "خودکار")).joinToString(" · "),
+        Fold("کاربر عادی", Ic.shield, K.gold, listOfNotNull(if (options.iran) "حالت ایران" else null, if (options.autoFallback) "جایگزین خودکار" else "بی جایگزین").joinToString(" · "),
             open and NORMAL != 0, { toggle(NORMAL) }) {
             Toggle("حالت ایران", options.iran, on) { onOptions(options.copy(iran = it)) }
-            Hint("اول MASQUE · HTTP/2 روی ۴۴۳ با تکه‌تکه؛ نشد Amnezia، Gool و آخر Psiphon.")
+            Hint("اول MASQUE · HTTP/2 روی ۴۴۳ با تکه‌تکه؛ نشد Amnezia و بعد Gool.")
             Spacer(Modifier.height(10.dp))
             Toggle("پروتکل جایگزین خودکار", options.autoFallback, on && !options.iran) { onOptions(options.copy(autoFallback = it)) }
             Hint("اگر پروتکل انتخابی وصل نشد، تا دو پروتکل دیگر خودش امتحان می‌شود.")
-            Spacer(Modifier.height(10.dp))
-            Section("کشور خروج Psiphon") {
-                Choice(PSIPHON_REGIONS, PSIPHON_REGIONS.firstOrNull { it.first == options.psiphonRegion } ?: PSIPHON_REGIONS[0],
-                    { it.second }, on) { onOptions(options.copy(psiphonRegion = it.first)) }
-            }
         }
 
         Fold("ضد فیلترینگ", Ic.lock, K.ember, antiSummary(options), open and ANTI != 0, { toggle(ANTI) }) {
@@ -264,7 +258,6 @@ private fun Fold(title: String, icon: ImageVector, color: Color, summary: String
 @Composable
 private fun Hint(text: String) = Text(text, style = T.small.copy(fontSize = 11.sp), color = K.rose.copy(alpha = 0.85f))
 
-internal val PSIPHON_REGIONS = listOf("" to "خودکار", "DE" to "آلمان", "TR" to "ترکیه", "NL" to "هلند", "FR" to "فرانسه")
 
 @Composable
 private fun KeyLine(label: String, value: String) {

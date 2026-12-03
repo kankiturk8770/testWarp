@@ -33,8 +33,9 @@ object Kanki {
 
     fun dir(ctx: Context): File = File(ctx.filesDir, "kanki").apply { mkdirs() }
 
-    /** Psiphon is a network of its own; it stays with the old core. */
-    fun handles(t: Transport): Boolean = t != Transport.PSIPHON
+    /** Every transport runs on our core. */
+    @Suppress("UNUSED_PARAMETER")
+    fun handles(t: Transport): Boolean = true
 
     /** (kind, file) of every account [t] needs. */
     fun files(t: Transport): List<Pair<String, String>> = when (t) {
@@ -42,7 +43,6 @@ object Kanki {
         Transport.MASQUE_H2, Transport.MASQUE_H3 -> listOf("masque" to MASQUE)
         Transport.GOOL -> listOf("masque" to MASQUE, "wg" to WG)
         Transport.MIM -> listOf("masque" to MASQUE, "masque" to MASQUE2)
-        Transport.PSIPHON -> emptyList()
     }
 
     /** What the app needs to know of a saved account. */
@@ -151,7 +151,6 @@ object Kanki {
         // two layers: in Iran mode the outer hop goes over TCP 443, which UDP blocking leaves alone
         Transport.GOOL -> "gool" to o.iran
         Transport.MIM -> "mim" to o.iran
-        Transport.PSIPHON -> error("Psiphon is not ours")
     }
 
     /** The I1..I4 signature packets in the tags our engine reads (b, t, r): CRLF CRLF, «POST», «GET», random. */

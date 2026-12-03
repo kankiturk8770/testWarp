@@ -1,7 +1,7 @@
 # Kanki Warp — راهنمای Claude
 
 کلاینت شخصی اندروید برای Cloudflare WARP (Kotlin + Compose، پکیج `cafe.kankipro.warp`). هسته‌ی خودمان در `core/` (Go ← `libkanki.so`).
-هسته‌ی قدیمی Aether (Rust) و hev-socks5-tunnel فقط برای Psiphon مانده‌اند و داخل ریپو نیستند: CI از سورس می‌سازد (`.github/workflows/build.yml`، نسخه‌ی ثابت `AETHER_REF`). مسیر کامل اتصال و نقشه‌ی فایل‌ها در `README.md`.
+**از 0.17.0 فقط هسته‌ی خودمان:** Aether (با hev خودش) و Psiphon کامل حذف شدند (کد، `bridge.c`، CI). `libhev-socks5-tunnel.so` داخل APK مال کتابخانه‌ی `amneziawg-android` است (وابستگی `hevtunnel`، موتور قدیمی گیمر `GameEngine` صدایش می‌زند) و فقط با حذف آن موتور می‌رود. مسیر کامل اتصال و نقشه‌ی فایل‌ها در `README.md`.
 
 ## قانون‌ها
 - **قبل از هر کار، آخرین نسخه را پیدا کن** (`git fetch` همه‌ی برنچ‌ها، `versionName` هر کدام و بالای `CHANGES.md`؛ آخرین نسخه ممکن است روی main نباشد). کار را روی همان بساز و نسخه را از همان بالا ببر.
@@ -9,8 +9,7 @@
 - برنامه برای پخش است. کلید امضا (`app/kankiwarp.jks`) فعلاً داخل ریپوست؛ قبل از عمومی شدن ریپو باید به GitHub Secrets برود.
 - **هیچ اطلاعات شخصی صاحب پروژه در ریپو ننویس** (ایمیل، اسم تیم Zero Trust، آی‌پی اینترنت خودش، توکن‌ها). در گزارش‌ها کلی بنویس: «تیم صاحب پروژه».
 - هسته‌ی مستقل خودمان در راه است (`PLAN-CORE.md`): از Aether و RIX هیچ کدی کپی نمی‌شود؛ فقط کتابخانه‌های MIT/Apache/BSD با ذکر اسم در `NOTICE`.
-- هسته‌ی Aether تنظیمات را در متغیرهای محیطی `AETHER_*` می‌گذارد و پاک نمی‌کند؛ `Engine.clearCoreEnv` قبل از هر شروع لازم است.
-- hev: `stop` فقط وقتی یک `run` در جریان است (وگرنه اجرای بعدی فوراً تمام می‌شود). `fd` تونل را خود ما بعد از توقف hev می‌بندیم.
+- CI بررسی می‌کند `libkanki.so` و `libkwarp.so` در APK باشند و `libaether.so`/`libpsiphon.so` نباشند.
 - «وصل» فقط بعد از جواب واقعی `Probe.trace`. عددهای ترافیک روی flow جدا (`Engine.traffic`) تا کل صفحه هر ثانیه دوباره کشیده نشود.
 - متن‌ها فارسی؛ `T.*` جهت راست‌به‌چپ دارد، آی‌پی و آدرس با `TextDirection.Ltr`.
 
@@ -29,7 +28,7 @@
 | خط گزارش | یعنی | کار |
 |---|---|---|
 | `kanki core loaded 0.15.0` | هسته‌ی ما بار شد (مورد ۱ `PLAN-CORE.md` حل) | برو سراغ خط‌های اتصال |
-| `kanki core NOT loaded: <دلیل>` | هنوز Aether کار می‌کند | دلیل از `bridge.c` (`load_kanki`: `dlopen` و `KSYM`) می‌آید؛ اسم نماد ← نسخه‌ی `.so`، `TLS`/`TPREL` ← Go، `libkwarp.so` ← خود پل |
+| `kanki core NOT loaded: <دلیل>` | هیچ هسته‌ای نیست، اتصال نمی‌شود | دلیل از `bridge.c` (`load_kanki`: `dlopen` و `KSYM`) می‌آید؛ اسم نماد ← نسخه‌ی `.so`، `TLS`/`TPREL` ← Go، `libkwarp.so` ← خود پل |
 | هیچ خط `kanki` | `Engine.announceCore` صدا نخورده | از `Engine.prepareAll` (در `MainActivity.onCreate`) |
 | `kanki import: N account(s)` | اکانت‌های Aether منتقل شد | — |
 | `kanki scan wg/h2/h3: …` | اسکن هسته جواب نداد؛ اسکن قدیمی Kotlin رفت | `core/scan.go` |
@@ -44,6 +43,10 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-03 — همان 0.17.0، پیش از بیلد: به خواست صاحب پروژه **Aether (و hev خودش) و Psiphon کامل حذف شد**: `bridge.c` فقط `load_kanki` و لوله‌ی stderr (`start_log` حالا در `kankiLoad`)،
+  `Native` بی `ensure`/`core*`/`job*`/`hev*`، `Engine` بی `startCore`/`poll`/`hev`/`clearCoreEnv`/`registerSet`، `WarpService.bringUp` فقط `tryKanki` (هسته بار نشد = خطای روشن)،
+  `Transport.PSIPHON`، `Options.toArgs`/`Scan`/`psiphonRegion` حذف (تنظیمات قدیمی با PSIPHON ← Amnezia)، Zero Trust فقط با `Kanki.register`، CI بی Rust/hev/Psiphon.
+  مجوز (`LICENSE`، AGPL) دست نخورد؛ عوض کردنش تصمیم صاحب پروژه است. تست: ۸۹ سبز.
 - 2026-12-03 — نسخه‌ی 0.17.0 «فاز ۳» (روی 0.16.0، همان برنچ `ccr-0a752a6c-9fqwzo`، فقط CI، به main نرفته). `core/` و `bridge.c` دست نخورد.
   چه شد: `Category` هفت‌تایی (`NORMAL_WG/H3/H2`، `GAME_NORMAL_WG/H3`، `GAME_Z_WG/H3`؛ کلیدهای 0.16.0 با `migrateLegacy` منتقل)؛ `EndpointStore` دو لایه (`TOP` ۵۰ + `reserve_` تا ۳۰۰۰، `backup_`/`backup_reserve_`، `sel_`، `promote`/`demote`/`drop`)؛
   `Failover` (راه رفتن روی انتخابی ← برتر ← مخزن، دسته‌های ۱۶تایی با `probeLive`) در `Kanki.peers` و `WarpService.bringUpGame`؛ **علت قاطی شدن دروازه:** `memory.json` هسته یک «آخرین دروازه» برای هر `transport` دارد،

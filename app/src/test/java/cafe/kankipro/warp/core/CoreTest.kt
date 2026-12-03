@@ -24,22 +24,8 @@ class CoreTest {
         assertEquals(1, Options.chain(o.copy(autoFallback = false), null).size)
     }
 
-    @Test fun argsNameTheTransportAndTheLoopbackPort() {
-        val a = Options(transport = Transport.MASQUE_H2, scan = Scan.TURBO).toArgs("/x/identity.toml")
-        assertEquals("127.0.0.1:1819", a[a.indexOf("--bind") + 1])
-        assertTrue("--masque" in a && "--h2" in a && "--fragment" in a)
-        assertEquals("turbo", a[a.indexOf("--scan") + 1])
-    }
-
-    @Test fun amneziaIsWireGuardWithItsOwnStrongDisguise() {
-        val a = Options(transport = Transport.AMNEZIA).toArgs("/x/identity.toml")
-        assertTrue("--wg" in a && "--no-profile-retry" !in a) // falls back to the balanced profiles
-        assertEquals("aggressive", a[a.indexOf("--noize") + 1])
-        assertTrue("--noize" !in Options(transport = Transport.WIREGUARD).toArgs("/x/identity.toml"))
-    }
-
     @Test fun optionsSurviveJson() {
-        val o = Options(transport = Transport.GOOL, scan = Scan.IRONCLAD, ip = IpFamily.BOTH, fragment = false)
+        val o = Options(transport = Transport.GOOL, ip = IpFamily.BOTH, fragment = false)
         assertEquals(o, Options.fromJson(o.toJson()))
     }
 
@@ -88,12 +74,6 @@ class CoreTest {
     @Test fun pinnedGatewaysGoToTheCore() {
         val o = Options(transport = Transport.AMNEZIA, pins = mapOf(Transport.AMNEZIA to "188.114.97.3:4500",
             Transport.MASQUE_H2 to "162.159.198.2:443"))
-        val a = o.toArgs("/x/identity.toml")
-        assertEquals("188.114.97.3:4500", a[a.indexOf("--wg-peer") + 1])
-        // pinned: no quick reconnect to an old gateway
-        assertTrue("--no-quick-reconnect" in a && "--quick-reconnect" !in a)
-        val h2 = o.copy(transport = Transport.MASQUE_H2).toArgs("/x/identity.toml")
-        assertEquals("162.159.198.2:443", h2[h2.indexOf("--peer") + 1])
         val back = Options.fromJson(o.copy(gamer = true, gameTransport = Transport.WIREGUARD).toJson())
         assertEquals(o.pins, back.pins)
         assertTrue(back.gamer)
@@ -109,17 +89,6 @@ class CoreTest {
         assertTrue(WgScan.Hit("x:1", 60, 4, 0).gameReady)
         assertTrue(!WgScan.Hit("x:1", 60, 4, 10).gameReady)
         assertTrue(!WgScan.Hit("x:1", 130, 4, 0).gameReady)
-    }
-
-    @Test fun theConnectionSaysWhatReallyCarriesIt() {
-        Engine.wgProfile = "aggressive"
-        assertEquals("Amnezia · پوشش aggressive", Engine.actualOf(Transport.AMNEZIA))
-        Engine.wgProfile = "off"
-        assertEquals("WireGuard ساده (بی‌پوشش)", Engine.actualOf(Transport.AMNEZIA))
-        Engine.wgProfile = "balanced"
-        assertEquals("WireGuard · پوشش balanced", Engine.actualOf(Transport.WIREGUARD))
-        assertEquals(Transport.MASQUE_H2.title, Engine.actualOf(Transport.MASQUE_H2))
-        Engine.wgProfile = ""
     }
 
     /** The same rules as the engine's parser (wgtunnel/amneziawg-go device/obf.go), so a bad tag never reaches the phone. */
@@ -144,22 +113,9 @@ class CoreTest {
 
     @Test fun iranModeIsHttp2FirstWithFragmentsAndAFullScan() {
         val o = Options(transport = Transport.WIREGUARD, iran = true, fragment = false, autoFallback = false)
-        assertEquals(listOf(Transport.MASQUE_H2, Transport.AMNEZIA, Transport.GOOL, Transport.PSIPHON), Options.chain(o, Transport.WIREGUARD).map { it.transport })
-        val a = Options.chain(o, null)[0].toArgs("/x/identity.toml")
-        assertTrue("--masque" in a && "--h2" in a && "--fragment" in a)
-        assertEquals("40", a[a.indexOf("--fragment-size") + 1])
-        assertEquals("thorough", a[a.indexOf("--scan") + 1])
+        assertEquals(listOf(Transport.MASQUE_H2, Transport.AMNEZIA, Transport.GOOL), Options.chain(o, Transport.WIREGUARD).map { it.transport })
+        assertTrue(Options.chain(o, null).all { it.fragment })
         assertTrue(Options.fromJson(o.toJson()).iran)
-    }
-
-    @Test fun psiphonIsTheLastIranStepAndTakesItsRegion() {
-        val o = Options(iran = true)
-        assertEquals(Transport.PSIPHON, Options.chain(o, null).last().transport)
-        val a = Options(transport = Transport.PSIPHON, psiphonRegion = "DE").toArgs("/x/identity.toml")
-        assertTrue("--psiphon-only" in a)
-        assertEquals("DE", a[a.indexOf("--psiphon-region") + 1])
-        assertTrue("--psiphon-region" !in Options(transport = Transport.WIREGUARD, psiphonRegion = "DE").toArgs("/x/i.toml"))
-        assertEquals("DE", Options.fromJson(Options(psiphonRegion = "DE").toJson()).psiphonRegion)
     }
 
     @Test fun zeroTrustTakesTheTeamFromTheLinkOrTheToken() {
@@ -206,14 +162,6 @@ class CoreTest {
         assertTrue(a.take(20).map { it.substringBeforeLast('.') }.toSet().size > 3)
     }
 
-    @Test fun eachScanKindPinsOnlyTheProtocolsThatCanUseIt() {
-        val gool = Options(transport = Transport.GOOL, pins = mapOf(Transport.GOOL to "162.159.198.1:443")).toArgs("/x")
-        assertEquals("162.159.198.1:443", gool[gool.indexOf("--peer") + 1])
-        assertTrue("--wg-peer" !in gool)
-        val mim = Options(transport = Transport.MIM, pins = mapOf(Transport.MIM to "162.159.198.1:443")).toArgs("/x")
-        assertEquals("162.159.198.1:443", mim[mim.indexOf("--mim-outer") + 1])
-    }
-
     @Test fun quicProbeIsAnswerableWithoutCrypto() {
         val p = H3Scan.probe(kotlin.random.Random(3))
         assertEquals(1200, p.packet.size)
@@ -239,23 +187,7 @@ class CoreTest {
         assertTrue("162.159.198.2:443" in IpTest.parseList(post, Proto.H2))
     }
 
-    @Test fun antiFilterSettingsReachTheCore() {
-        val a = Options(transport = Transport.MASQUE_H2, frag = Frag.TINY, noize = Noize.GFW, sni = Sni.WARP, ech = true, quicV2 = false)
-            .toArgs("/x")
-        assertEquals("1-5", a[a.indexOf("--fragment-size") + 1])
-        assertEquals("gfw", a[a.indexOf("--noize") + 1])
-        assertEquals("consumer-masque.cloudflareclient.com", a[a.indexOf("--masque-sni") + 1])
-        assertEquals("auto", a[a.indexOf("--ech") + 1])
-        assertTrue("--no-quic-v2" in a)
-        // a picked profile replaces Amnezia's own, once
-        val am = Options(transport = Transport.AMNEZIA, noize = Noize.LIGHT).toArgs("/x")
-        assertEquals(1, am.count { it == "--noize" })
-        assertEquals("light", am[am.indexOf("--noize") + 1])
-        // defaults add nothing new but QUIC v2 off; Iran mode cuts in 40-byte pieces
-        val d = Options(transport = Transport.MASQUE_H2).toArgs("/x")
-        assertTrue("--fragment-size" !in d && "--masque-sni" !in d && "--ech" !in d && "--no-quic-v2" in d)
-        val ir = Options(iran = true).toArgs("/x")
-        assertEquals("40", ir[ir.indexOf("--fragment-size") + 1])
+    @Test fun antiFilterSettingsSurviveSaving() {
         val o = Options(frag = Frag.LARGE, noize = Noize.OFF, gameJunk = GameJunk.HEAVY, mtu = 1420, ech = true)
         assertEquals(o, Options.fromJson(o.toJson()))
     }
@@ -297,8 +229,7 @@ class CoreTest {
         assertEquals(listOf(Kanki.WG), Kanki.files(Transport.AMNEZIA).map { it.second })
         assertEquals(listOf(Kanki.MASQUE, Kanki.WG), Kanki.files(Transport.GOOL).map { it.second })
         assertEquals(listOf(Kanki.MASQUE, Kanki.MASQUE2), Kanki.files(Transport.MIM).map { it.second })
-        assertTrue(Kanki.files(Transport.PSIPHON).isEmpty())
-        assertTrue(!Kanki.handles(Transport.PSIPHON))
+        assertTrue(Transport.entries.all { Kanki.handles(it) })
     }
 
     @Test fun ourWireGuardAccountIsRead() {
@@ -321,7 +252,5 @@ class CoreTest {
         val o = Options(fragMode = FragMode.BOTH, tlsPrint = TlsPrint.FIREFOX, doh = true, exitAllow = "DE", proxy = "socks5://h:1",
             apiShield = true, noize = Noize.LADDER)
         assertEquals(o, Options.fromJson(o.toJson()))
-        // «همه، قوی به ضعیف» is ours only: the old core is not given a value it does not know
-        assertTrue("--noize auto" !in o.toArgs("/x").joinToString(" "))
     }
 }

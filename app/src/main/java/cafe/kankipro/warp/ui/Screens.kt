@@ -92,7 +92,6 @@ import cafe.kankipro.warp.core.IpFamily
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Phase
-import cafe.kankipro.warp.core.Scan
 import cafe.kankipro.warp.core.Stage
 import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.WgScan
@@ -324,7 +323,7 @@ private fun Status(s: ConnState, options: Options, lists: IpTest.State) {
                     else -> "اول سرورهای گیم را اسکن کن"
                 }
             } else {
-                if (options.iran) "حالت ایران · Masque H2 ← Amnezia ← Gool ← Psiphon"
+                if (options.iran) "حالت ایران · Masque H2 ← Amnezia ← Gool"
                 else shortName(options.transport) + (options.pins[options.transport]?.let { "  ·  آی‌پی انتخابی" } ?: "  ·  خودکار")
             }
             Text(line, style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -460,10 +459,9 @@ private fun short(t: Transport) = when (t) {
     Transport.MASQUE_H3 -> "QUIC سریع"
     Transport.GOOL -> "دولایه WG"
     Transport.MIM -> "دولایه QUIC"
-    Transport.PSIPHON -> "حالت اضطراری · روی Aether"
 }
 
-/** The normal user's six tunnels as a symmetric 3×2 grid, Psiphon as one slim card under it. */
+/** The normal user's six tunnels as a symmetric 3×2 grid. */
 private val GRID = listOf(
     listOf(Transport.AMNEZIA, Transport.WIREGUARD),
     listOf(Transport.MASQUE_H3, Transport.MASQUE_H2),
@@ -483,7 +481,6 @@ private fun ProtocolGrid(options: Options, enabled: Boolean, onOptions: (Options
                 row.forEach { t -> ProtoTile(Modifier.weight(1f).fillMaxHeight(), t, options, enabled, onOptions) }
             }
         }
-        ProtoTile(Modifier.fillMaxWidth(), Transport.PSIPHON, options, enabled, onOptions, wide = true)
         val cat = cafe.kankipro.warp.core.Category.normal(options.transport)
         val reserve = cat?.let { lists.reserveOf(it).size } ?: 0
         if (reserve > 0 && !options.iran) {
@@ -503,34 +500,24 @@ private fun ProtocolGrid(options: Options, enabled: Boolean, onOptions: (Options
 }
 
 @Composable
-private fun ProtoTile(modifier: Modifier, t: Transport, options: Options, enabled: Boolean, onOptions: (Options) -> Unit, wide: Boolean = false) {
+private fun ProtoTile(modifier: Modifier, t: Transport, options: Options, enabled: Boolean, onOptions: (Options) -> Unit) {
     val iranLocked = options.iran
     val on = t == options.transport && !iranLocked
     val inIran = iranLocked && t in Options.IRAN
     val pin = options.pins[t]
-    val color = if (wide) K.warn else K.gold
+    val color = K.gold
     Column(
-        modifier.heightIn(min = if (wide) 50.dp else 68.dp).clip(RoundedCornerShape(16.dp))
+        modifier.heightIn(min = 68.dp).clip(RoundedCornerShape(16.dp))
             .background(if (on) color.copy(alpha = 0.12f) else K.wine)
             .border(if (on) 1.5.dp else 1.dp, when { on -> color; inIran -> K.ok.copy(alpha = 0.6f); else -> K.wineLine }, RoundedCornerShape(16.dp))
             .clickable(enabled = enabled && !iranLocked) { onOptions(options.copy(transport = t)) }
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (wide) {
-                Icon(Ic.globe, null, tint = if (on) color else K.rose, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(if (wide) "Psiphon · حالت اضطراری" else shortName(t), style = T.strong.copy(fontSize = 14.sp),
-                color = if (on) color else K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (wide) {
-                Spacer(Modifier.width(8.dp))
-                Text("بی کلادفلر", style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1)
-            }
-        }
-        if (!wide) Text(short(t), style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (pin != null && !wide) {
+        Text(shortName(t), style = T.strong.copy(fontSize = 14.sp),
+            color = if (on) color else K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(short(t), style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (pin != null) {
             Spacer(Modifier.height(4.dp))
             Row(
                 Modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.14f))
@@ -702,7 +689,7 @@ private fun LogScreen(options: Options) {
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Badge(if (loaded) "kanki core loaded" else "${Engine.coreName} core", if (loaded) K.ok else K.warn)
+                Badge(if (loaded) "kanki core loaded" else "kanki core NOT loaded", if (loaded) K.ok else K.warn)
                 Badge("v" + cafe.kankipro.warp.BuildConfig.VERSION_NAME, K.gold)
                 Badge(if (gamer) "گیمر" else "عادی", if (gamer) K.amber else K.gold)
                 Spacer(Modifier.weight(1f))

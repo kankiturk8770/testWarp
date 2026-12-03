@@ -292,7 +292,37 @@ class PhaseThreeTest {
         assertFalse(Options().quicV2)
         assertFalse(Options.fromJson("{\"quicV2\":true}").quicV2)
         assertTrue(Options.fromJson(Options(quicV2 = true).toJson()).quicV2) // a later manual choice stays
-        assertTrue("--no-quic-v2" in Options().toArgs("/x"))
+        assertFalse(Kanki.config(ctx, Options(), 9, emptyList()).getBoolean("quic_v2"))
+    }
+
+    // ------------------------------------------------------- settings reach our core
+
+    @Test fun antiFilterSettingsReachOurCore() {
+        val j = Kanki.config(ctx, Options(transport = Transport.MASQUE_H2, frag = Frag.TINY, noize = Noize.GFW, sni = Sni.WARP, ech = true,
+            fragMode = FragMode.BOTH, tlsPrint = TlsPrint.FIREFOX), 9, listOf("162.159.198.2:443"))
+        assertTrue(j.getBoolean("fragment"))
+        assertEquals("1-5", j.getString("frag_size"))
+        assertEquals("both", j.getString("frag_mode"))
+        assertEquals("gfw", j.getString("noize"))
+        assertEquals("consumer-masque.cloudflareclient.com", j.getString("sni"))
+        assertTrue(j.getBoolean("ech"))
+        assertEquals("firefox", j.getJSONObject("tls").getString("profile"))
+        assertEquals("162.159.198.2:443", j.getJSONArray("peers").getString(0))
+        // Iran mode cuts in 40-byte pieces 10 ms apart
+        val ir = Kanki.config(ctx, Options(iran = true, transport = Transport.MASQUE_H2), 9, emptyList())
+        assertEquals("40", ir.getString("frag_size"))
+        assertEquals("10", ir.getString("frag_delay"))
+        // the gamer: no fragmenting, no MASQUE junk
+        val g = Kanki.gameConfig(ctx, Options(gamer = true, frag = Frag.TINY), 9, emptyList(), Kanki.WG)
+        assertFalse(g.has("fragment") || g.has("noize"))
+    }
+
+    @Test fun onlyOurCoreIsLeft() {
+        // Psiphon and the old core are gone: every transport is ours, and old settings still read
+        assertEquals(6, Transport.entries.size)
+        assertTrue(Transport.entries.all { Kanki.handles(it) && Kanki.files(it).isNotEmpty() })
+        assertEquals(Transport.AMNEZIA, Options.fromJson("{\"transport\":\"PSIPHON\",\"psiphonRegion\":\"DE\"}").transport)
+        assertTrue(Options.IRAN.none { it.name == "PSIPHON" })
     }
 
     // ------------------------------------------------------------ network switch

@@ -1,6 +1,5 @@
-# Kanki Warp JNI bridge: loads libaether.so (WARP/MASQUE core) and
-# libhev-socks5-tunnel.so (TUN -> SOCKS5) at runtime and forwards calls.
-# Both are built in CI and copied into jniLibs; dlopen keeps a missing one
+# Kanki Warp JNI bridge: loads our core libkanki.so (built from core/ in CI and
+# copied into jniLibs) at runtime and forwards calls; dlopen keeps a missing one
 # a readable error instead of a crash at System.loadLibrary.
 cmake_minimum_required(VERSION 3.22.1)
 project(kwarp C)

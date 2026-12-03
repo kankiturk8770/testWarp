@@ -1,28 +1,7 @@
 package cafe.kankipro.warp.core
 
-/** JNI functions of libkwarp.so (src/main/cpp/bridge.c): Aether + hev, and our own core libkanki.so. */
+/** JNI functions of libkwarp.so (src/main/cpp/bridge.c): our own core libkanki.so, loaded through it. */
 object Native {
-    private var loaded: Boolean? = null
-    var loadError: String? = null
-        private set
-
-    /** Loads the bridge and, through it, libaether.so and libhev-socks5-tunnel.so. */
-    @Synchronized
-    fun ensure(): Boolean {
-        loaded?.let { return it }
-        val ok = try {
-            System.loadLibrary("kwarp")
-            bridge = true
-            loadError = nativeLoad()
-            loadError == null
-        } catch (t: Throwable) {
-            loadError = t.message ?: t.javaClass.simpleName
-            false
-        }
-        loaded = ok
-        return ok
-    }
-
     private var bridge: Boolean? = null
     private var kanki: Boolean? = null
     var kankiError: String? = null
@@ -31,7 +10,7 @@ object Native {
     /** True once our core (a Go runtime) is in this process: then no second Go library may load. */
     val kankiLoaded: Boolean get() = kanki == true
 
-    /** Loads the bridge and, through it, our own core libkanki.so (on its own: Aether is not needed). */
+    /** Loads the bridge and, through it, our own core libkanki.so. */
     @Synchronized
     fun kankiEnsure(): Boolean {
         kanki?.let { return it }
@@ -49,7 +28,6 @@ object Native {
         return ok
     }
 
-    @JvmStatic private external fun nativeLoad(): String?
     @JvmStatic private external fun kankiLoad(): String?
     @JvmStatic external fun kankiVersion(): String?
     /** Starts a session from its JSON config; {"ok":true} or {"ok":false,"error":…}. */
@@ -66,14 +44,6 @@ object Native {
     @JvmStatic external fun kankiImport(requestJson: String): String?
     /** A short tunnel to one gateway and one request through it: where it comes out. */
     @JvmStatic external fun kankiProbe(requestJson: String): String?
-    @JvmStatic external fun coreVersion(): String?
-    @JvmStatic external fun coreStart(argsJson: String): String
-    @JvmStatic external fun jobPoll(id: Long): String?
-    @JvmStatic external fun jobCancel(id: Long): String?
-    @JvmStatic external fun jobFree(id: Long): String?
-    @JvmStatic external fun hevRun(configPath: String, tunFd: Int): Int
-    @JvmStatic external fun hevStop()
-    /** tx packets, tx bytes, rx packets, rx bytes. */
-    @JvmStatic external fun hevStats(): LongArray?
+    /** What the process wrote to stderr since the last call (a Go panic lands there). */
     @JvmStatic external fun drainLog(): String?
 }
