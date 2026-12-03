@@ -91,7 +91,7 @@ private fun KeyLineSmall(label: String, value: String) {
 
 /** A one-line field in the card's style; text inside is left to right (team, email, code). */
 @Composable
-private fun Field(hint: String, value: String, type: KeyboardType, onChange: (String) -> Unit) {
+internal fun Field(hint: String, value: String, type: KeyboardType, onChange: (String) -> Unit) {
     Column {
         Text(hint, style = T.small, color = K.rose)
         Spacer(Modifier.height(4.dp))

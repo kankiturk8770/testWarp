@@ -191,8 +191,12 @@ object GameEngine {
     /** Makes [hit] this network's first choice (the one connect uses). */
     fun pick(ctx: Context, hit: WgScan.Hit) {
         val net = networkKey(ctx)
-        val hits = listOf(hit) + Prefs.gameHits(ctx, net).filter { it.endpoint != hit.endpoint }
-        Prefs.saveGameHits(ctx, net, hits)
+        val store = EndpointStore.of(ctx)
+        val kind = EndpointStore.netOf(net)
+        // reordering is not a new scan: the backup stays as it is
+        if (store.list(Category.GAME_NORMAL, kind).none { it.endpoint == hit.endpoint })
+            Prefs.saveGameHits(ctx, net, listOf(hit) + Prefs.gameHits(ctx, net))
+        val hits = store.promote(Category.GAME_NORMAL, kind, hit.endpoint)
         _scan.value = _scan.value.copy(hits = hits, network = net)
     }
 
@@ -285,7 +289,7 @@ object GameEngine {
                         }) }
                     // Zero Trust's gateway answers only plain WireGuard handshakes (checked on a phone), so no Amnezia junk there
                     Prefs.options(ctx).let { o ->
-                        up(ctx, acct.config(ep, transport == Transport.AMNEZIA && (!acct.team || ztDisguise), mtu = o.gameMtu, dns = o.dns.servers, junk = o.gameJunk))
+                        up(ctx, acct.config(ep, transport == Transport.AMNEZIA && (!acct.team || ztDisguise), mtu = o.gameMtu, dns = DnsStore.servers(ctx, o.dnsId), junk = o.gameJunk))
                     }
                     Engine.update { it.copy(proven = 2, message = "دست دادن با کلادفلر…") }
                     // Gateway proven = data came back from it; internet proven = a real request answered.

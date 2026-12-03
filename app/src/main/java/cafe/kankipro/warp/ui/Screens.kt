@@ -80,7 +80,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cafe.kankipro.warp.core.Colos
 import cafe.kankipro.warp.core.ConnState
-import cafe.kankipro.warp.core.Dns
 import cafe.kankipro.warp.core.Frag
 import cafe.kankipro.warp.core.FragMode
 import cafe.kankipro.warp.core.TlsPrint
@@ -557,6 +556,7 @@ private fun GamerPanel(options: Options, enabled: Boolean, onOptions: (Options) 
                 SmallButton("کامل", K.rose, enabled) { onGameScan(false) }
             }
         }
+        BackupRow(enabled && !scan.running) { GameEngine.loadSaved(ctx) }
         if (scan.running) {
             Spacer(Modifier.height(6.dp))
             val frac = if (scan.total > 0) scan.done.toFloat() / scan.total else 0f
@@ -589,7 +589,7 @@ private fun GamerPanel(options: Options, enabled: Boolean, onOptions: (Options) 
         Spacer(Modifier.height(12.dp))
         // the engine
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(Transport.AMNEZIA to "پوشش کامل", Transport.WIREGUARD to "سبک‌ترین").forEach { (t, sub) ->
+            listOf(Transport.AMNEZIA to "پوشش کامل", Transport.WIREGUARD to "سبک‌ترین", Transport.MASQUE_H3 to "QUIC").forEach { (t, sub) ->
                 val on = t == options.gameTransport
                 Row(
                     Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if (on) K.wine else Color.Transparent)
@@ -688,7 +688,9 @@ private fun Settings(options: Options, onOptions: (Options) -> Unit, onForget: (
         val on = !locked
 
         Group("همه‌ی حالت‌ها", Ic.globe, K.champagne, null) {
-            Section("DNS") { Choice(Dns.entries, options.dns, { it.title }, on) { onOptions(options.copy(dns = it)) } }
+            Section("DNS") { DnsCard(options.dnsId, on) { onOptions(options.copy(dnsId = it)) } }
+            Section("MTU تونل") { Choice(Options.MTU_CHOICES, options.mtu.takeIf { it in Options.MTU_CHOICES } ?: 0, { if (it == 0) "خودکار" else fa(it) }, on) { onOptions(options.copy(mtu = it)) } }
+            Hint("خودکار: ۱۲۸۰ برای یک لایه، ۱۱۸۰ برای Gool و MIM (تونل داخل تونل). عدد دستی برای همه‌ی حالت‌ها، گیمر هم.")
             Section("نوع آی‌پی") { Choice(IpFamily.entries, options.ip, { it.title }, on) { onOptions(options.copy(ip = it)) } }
             Toggle("DNS رمزشده (DoH) داخل تونل", options.doh, on) { onOptions(options.copy(doh = it)) }
             Hint("پرسش‌های DNS گوشی با HTTPS به کلادفلر می‌رود؛ هیچ DNS بی‌رمزی بیرون نمی‌رود. فقط با هسته‌ی کانکی.")

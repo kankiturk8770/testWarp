@@ -394,7 +394,7 @@ object Engine {
         val pin = options.pins[options.transport]?.takeIf { options.pinnable }
         update { it.copy(gateway = pin.orEmpty()) }
         pin?.let { note("pinned gateway: $it (no scan)") }
-        val args = options.toArgs(identityPath(ctx)).toMutableList()
+        val args = options.toArgs(identityPath(ctx), DnsStore.servers(ctx, options.dnsId)).toMutableList()
         if (options.transport == Transport.PSIPHON) {
             // the psiphon-tunnel-core program, shipped as a native library so Android installs it executable
             val bin = File(ctx.applicationInfo.nativeLibraryDir, "libpsiphon.so")
@@ -507,7 +507,7 @@ object Engine {
         f.writeText(
             """
             tunnel:
-              mtu: ${options.mtu}
+              mtu: ${options.mtuFor(options.transport)}
             socks5:
               port: ${options.port}
               address: 127.0.0.1

@@ -184,9 +184,9 @@ object Kanki {
             .put("accounts", dir(ctx).absolutePath)
             .put("peers", JSONArray(peers))
             .put("tun_fd", tunFd)
-            .put("mtu", MTU)
+            .put("mtu", o.mtuFor(o.transport))
             .put("socks", "127.0.0.1:${o.port}")
-            .put("dns", JSONArray(o.dns.servers))
+            .put("dns", JSONArray(DnsStore.servers(ctx, o.dnsId)))
             .put("keepalive", 20)
             .put("peer_wait", if (o.iran) 10 else 7)
             .put("quic_v2", o.quicV2)
@@ -222,7 +222,7 @@ object Kanki {
         val g = o.copy(transport = o.gameTransport, iran = false, fragment = false, noize = Noize.OFF)
         val j = config(ctx, g, tunFd, peers)
             .put("wg_account", account)
-            .put("mtu", o.gameMtu)
+            .put("mtu", if (o.mtu in Options.MTU_MIN..Options.MTU_MAX) o.mtu else o.gameMtu)
             .put("keepalive", 15)
             .put("peer_wait", 6)
             // a game notices a dead tunnel quickly: check every 10 s, two misses and it reconnects
@@ -263,7 +263,7 @@ object Kanki {
 
     /** A few well-known gateways of each kind, for when nothing else answered. */
     private val WG_DEFAULTS = listOf("162.159.192.1:2408", "162.159.195.1:2408", "188.114.97.1:2408", "162.159.192.1:500")
-    private val MASQUE_DEFAULTS = listOf("162.159.198.1:443", "162.159.198.2:443", "162.159.199.2:443")
+    private val MASQUE_DEFAULTS = listOf("162.159.198.1:443", "162.159.198.2:443", "162.159.198.3:443")
 
     /**
      * The gateways the core tries, in order. A pinned one is all there is (the user asked for it);
@@ -278,16 +278,18 @@ object Kanki {
         onScan()
         val found = withTimeoutOrNull(if (o.iran) 20_000L else 12_000L) { quickScan(ctx, o) }.orEmpty()
         out += found.take(6)
-        val kinds = when {
-            t == Transport.AMNEZIA || t == Transport.WIREGUARD -> setOf(IpTest.Kind.GAMING, IpTest.Kind.AMNEZIA, IpTest.Kind.WIREGUARD)
-            mode(o).second -> setOf(IpTest.Kind.H2)
-            else -> setOf(IpTest.Kind.H3)
-        }
-        out += runCatching { IpTest.archive(ctx) }.getOrDefault(emptyList())
-            .filter { it.kind in kinds && it.proto }
-            .sortedWith(compareByDescending<IpTest.Found> { it.seenAt / 86_400_000 }.thenBy { it.score })
-            .take(3).map { withPort(it.endpoint, defaultPort(t)) }
-        out += if (t == Transport.AMNEZIA || t == Transport.WIREGUARD) WG_DEFAULTS else MASQUE_DEFAULTS
+        val wg = t == Transport.AMNEZIA || t == Transport.WIREGUARD
+        val proto = when { wg -> Proto.WG; mode(o).second -> Proto.H2; else -> Proto.H3 }
+        // this network's verified list (the IP test) before the built-in ones
+        val cat = when (proto) { Proto.WG -> Category.NORMAL_WG; Proto.H2 -> Category.NORMAL_H2; Proto.H3 -> Category.NORMAL_H3 }
+        val kind = NetKind.of(ctx)
+        out += runCatching { EndpointStore.of(ctx).list(cat, kind).take(3).map { it.endpoint } }.getOrDefault(emptyList())
+        if (wg) out += runCatching { Prefs.gameHits(ctx, GameEngine.networkKey(ctx)).take(2).map { it.endpoint } }.getOrDefault(emptyList())
+        out += if (wg) WG_DEFAULTS else MASQUE_DEFAULTS
+        // personal WARP only on its own ranges and ports; anything else is dropped
+        val before = out.size
+        out.retainAll { EndpointPools.allows(Route.PERSONAL, proto, it) }
+        if (out.size < before) Engine.note("kanki peers: ${before - out.size} outside the ${proto.name} pool dropped")
         Engine.note("kanki peers: ${out.size} (scan found ${found.size})")
         return out.take(10).toList()
     }

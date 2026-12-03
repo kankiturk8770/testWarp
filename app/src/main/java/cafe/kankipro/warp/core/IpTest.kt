@@ -112,6 +112,9 @@ object IpTest {
      * [n] distinct «ip:port» from [prefixes] (each a /24 like «162.159.192»), in random order: the
      * ranges shuffled, then a random range, a random address 1..254 and a random port each time.
      */
+    /** The screen's own record of recent results; the lists connect uses are EndpointStore's (40 each). */
+    const val ARCHIVE_CAP = 400
+
     fun randomTargets(prefixes: List<String>, ports: List<Int>, n: Int, rnd: Random): List<String> {
         val ranges = prefixes.shuffled(rnd)
         val out = LinkedHashSet<String>()
@@ -166,7 +169,7 @@ object IpTest {
             .groupBy { it.range }.mapValues { it.value.first().colo }
 
     /** Old and new results together: the newest of each kind+address+network wins, at most [cap], newest first. */
-    fun merge(old: List<Found>, new: List<Found>, cap: Int = 5000): List<Found> =
+    fun merge(old: List<Found>, new: List<Found>, cap: Int = ARCHIVE_CAP): List<Found> =
         (new + old).sortedByDescending { it.seenAt }
             .distinctBy { Triple(it.kind, it.endpoint, it.network) }.take(cap)
 
@@ -245,6 +248,7 @@ object IpTest {
                     continue
                 }
                 val all = save(ctx, found)
+                keep(ctx, kind, found)
                 val ok = working(found).size
                 val alive = found.count { !it.proto && it.tcp }
                 Engine.note("ip test ${kind.name.lowercase()}: ${found.count { it.proto }} answered, $ok working, $alive tcp only; archive ${all.size}")
@@ -260,17 +264,61 @@ object IpTest {
         _state.value = _state.value.copy(stage = stage, done = done, total = total, found = found)
     }
 
-    /** [given]: addresses pasted from a channel, tested instead of random ones (in random order all the same). */
+    /** The personal pool of each kind (EndpointPools): nothing outside it is scanned or kept. */
+    fun proto(kind: Kind): Proto = when (kind) {
+        Kind.GAMING, Kind.AMNEZIA, Kind.WIREGUARD -> Proto.WG
+        Kind.H2 -> Proto.H2
+        Kind.H3 -> Proto.H3
+    }
+
+    /** Where a kind's verified endpoints are kept (at most 40 per network kind, with a backup). */
+    fun category(kind: Kind): Category = when (kind) {
+        Kind.GAMING -> Category.GAME_NORMAL
+        Kind.AMNEZIA, Kind.WIREGUARD -> Category.NORMAL_WG
+        Kind.H2 -> Category.NORMAL_H2
+        Kind.H3 -> Category.NORMAL_H3
+    }
+
+    /** The account's own gateway address (endpoint_v4), the first seed of every scan. */
+    private fun seed(ctx: Context, kind: Kind): String? =
+        Kanki.account(ctx, if (proto(kind) == Proto.WG) Kanki.WG else Kanki.MASQUE)?.endpoint
+            ?.takeIf { it.isNotBlank() }?.let { if (it.count { c -> c == ':' } == 1) it.substringBefore(':') else it }
+
+    /**
+     * [given]: addresses pasted from a channel, tested instead of random ones (in random order all
+     * the same), the ones outside this kind's pool dropped. Otherwise a stratified draw over the pool.
+     */
     private suspend fun run(ctx: Context, kind: Kind, net: String, gamingDisguise: Boolean, rnd: Random, given: List<String>?): List<Found> {
-        val list = given?.shuffled(rnd)
-        return when (kind) {
-            Kind.GAMING -> wireguard(ctx, kind, net, gamingDisguise, rnd, list ?: randomTargets(WgScan.PREFIXES, WgScan.PORTS, 700, rnd), sample = 200, samples = 6)
-            Kind.AMNEZIA -> wireguard(ctx, kind, net, true, rnd, list ?: randomTargets(WgScan.PREFIXES, WgScan.PORTS, 500, rnd), sample = 150, samples = 4)
-            Kind.WIREGUARD -> wireguard(ctx, kind, net, false, rnd, list ?: randomTargets(WgScan.PREFIXES, WgScan.PORTS, 500, rnd), sample = 150, samples = 4)
-            Kind.H2 -> h2(ctx, net, rnd, list?.map { it.substringBeforeLast(':') }
-                ?: randomTargets(H2Scan.PREFIXES, listOf(443), 240, rnd).map { it.substringBeforeLast(':') })
-            Kind.H3 -> h3(ctx, net, rnd, list ?: randomTargets(H2Scan.PREFIXES, H3Scan.PORTS, 500, rnd))
+        val p = proto(kind)
+        val list = given?.shuffled(rnd)?.let { g ->
+            val port = if (p == Proto.WG) 2408 else 443
+            g.map { if (':' in it) it else "$it:$port" }.filter { EndpointPools.allows(Route.PERSONAL, p, it) }
         }
+        if (given != null && list.isNullOrEmpty()) error("هیچ‌کدام از آی‌پی‌ها در بازه‌ی این پروتکل نبود")
+        fun draw(n: Int) = EndpointPools.stratified(Route.PERSONAL, p, n, seed(ctx, kind), rnd)
+        return when (kind) {
+            Kind.GAMING -> wireguard(ctx, kind, net, gamingDisguise, rnd, list ?: draw(700), sample = 200, samples = 6)
+            Kind.AMNEZIA -> wireguard(ctx, kind, net, true, rnd, list ?: draw(500), sample = 150, samples = 4)
+            Kind.WIREGUARD -> wireguard(ctx, kind, net, false, rnd, list ?: draw(500), sample = 150, samples = 4)
+            Kind.H2 -> h2(ctx, net, rnd, (list ?: draw(240)).map { it.substringBeforeLast(':') })
+            Kind.H3 -> h3(ctx, net, rnd, list ?: draw(500))
+        }
+    }
+
+    /**
+     * A scan's verified endpoints (the protocol answered, measured) go to the kind's list; the list
+     * they replace becomes its backup. Amnezia and WireGuard share one list, so the other's entries stay.
+     */
+    internal fun keep(ctx: Context, kind: Kind, found: List<Found>) {
+        val p = proto(kind)
+        val good = found.filter { it.proto && it.pingMs > 0 && it.lossPct >= 0 && EndpointPools.allows(Route.PERSONAL, p, it.endpoint) }
+            .map { it.hit() }
+        if (good.isEmpty()) return
+        val store = EndpointStore.of(ctx)
+        val cat = category(kind)
+        val n = NetKind.of(ctx)
+        val other = if (cat == Category.NORMAL_WG) store.list(cat, n).filter { o -> good.none { it.endpoint == o.endpoint } } else emptyList()
+        store.save(cat, n, good + other)
     }
 
     private suspend fun wireguard(

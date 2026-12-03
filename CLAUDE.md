@@ -42,6 +42,13 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-03 — نسخه‌ی 0.15.2 (برنچ `ccr-f814898a-nx6bj7`، فقط CI، به main نرفته؛ صاحب پروژه گفت ادغام نکن، جلسه‌ی بعد ادامه): کار «فاز ۱» که اول اشتباهی روی 0.10.4
+  ساخته شد (0.11.0، صاحب پروژه تستش کرد) حالا روی 0.15.1. چه شد: `EndpointPools` (بازه‌ی هر پروتکل/اکانت، `stratified` با دروازه‌ی اکانت اول)، `Scanner` (رتبه: افت صفر،
+  بعد RTT، بعد jitter؛ مرحله‌ی ۱ با ۴۰۰ms و ۴۰ کارگر، مرحله‌ی ۲ پنج نمونه)، `EndpointStore` (۴۰ تا برای هر دسته و wifi/mobile، `backup_`، `restoreBackup`/`clearCategory`/`clearBackup`،
+  کلیدهای قدیمی `game:` منتقل)، `DnsStore`/`DnsCard` (enum قدیمی `Dns` حذف، `dnsId`)، `Options.mtuFor`، گیمر `MASQUE_H3` در `WarpService.bringUpGame` (هر اکانت فقط بازه‌ی خودش)،
+  `Kanki.peers` فیلتر بازه (`162.159.199.2` حذف شد). تست: ۶۴ تست سبز. **مانده برای جلسه‌ی بعد:** ۱) `NetWatch` (عوض شدن وای‌فای↔همراه) هنوز به حلقه‌های `startKankiWatch`/`startWatch`
+  وصل نیست؛ ۲) مرحله‌های داخلی `IpTest` (wireguard/h2/h3) هنوز وقت و تعداد کارگر خودشان را دارند، `Scanner.stage1/stage2` فقط در تست؛ ۳) شهر MASQUE در تست آی‌پی با `Kanki.probe`؛
+  ۴) لیست Zero Trust گیمر (`GAME_Z`) هنوز پر نمی‌شود؛ ۵) گیمر H3 و بازه‌ی سخت MASQUE (فقط `198.x`) روی گوشی امتحان نشده (0.6.1 از `199.x` هم وصل شده بود).
 - 2026-12-03 — **تأیید روی گوشی (ترکیه، 0.15.1): همه به‌جز Psiphon روی هسته‌ی ما وصل شد، گیمر دیگر کرش نمی‌کند.** Amnezia فقط «junk» (پوشش کامل روی
   `162.159.193.1:2408` جواب نداد) ۹۶ms؛ WireGuard ۹۱ms؛ H2 ۹۵ms؛ H3 ۹۲ms؛ گیمر Zero Trust با **پوشش کامل** روی `162.159.193.10:2408` ۸۳–۱۱۵ms؛ Gool (VIE) و MIM (FCO)
   وصل ولی هاپ داخلی ~۲۰ ثانیه. خروج تقریباً همیشه FRA. Psiphon (هنوز Aether): `lookup s3.amazonaws.com … connection refused` (DNS).

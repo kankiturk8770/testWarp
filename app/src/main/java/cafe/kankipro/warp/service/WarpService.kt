@@ -14,6 +14,13 @@ import android.os.SystemClock
 import cafe.kankipro.warp.MainActivity
 import cafe.kankipro.warp.R
 import cafe.kankipro.warp.core.ConnState
+import cafe.kankipro.warp.core.Category
+import cafe.kankipro.warp.core.DnsStore
+import cafe.kankipro.warp.core.EndpointPools
+import cafe.kankipro.warp.core.EndpointStore
+import cafe.kankipro.warp.core.NetKind
+import cafe.kankipro.warp.core.Proto
+import cafe.kankipro.warp.core.Route
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.GameEngine
 import cafe.kankipro.warp.core.ZeroTrust
@@ -221,7 +228,7 @@ class WarpService : VpnService() {
         }
         if (!alive()) return null
         Engine.update { it.copy(gateway = pinned.orEmpty(), message = "روشن کردن هسته…") }
-        val pfd = openKankiTun(c, acc)
+        val pfd = openKankiTun(c, acc, c.mtuFor(c.transport))
         val coreFd = pfd.dup().detachFd()
         // the core owns coreFd from here, and closes it even when it fails to start
         Kanki.start(Kanki.config(this, c, coreFd, peers))?.let { return it }
@@ -288,26 +295,37 @@ class WarpService : VpnService() {
         Engine.update { ConnState(phase = Phase.CONNECTING, transport = t, attempt = 1, attempts = 1,
             message = "آماده کردن اکانت…", gamer = true) }
         try {
-            Kanki.ensure(this, Transport.WIREGUARD)?.let { error("اکانت WireGuard ساخته نشد: $it") }
+            val h3 = t == Transport.MASQUE_H3
+            val proto = if (h3) Proto.H3 else Proto.WG
+            Kanki.ensure(this, if (h3) Transport.MASQUE_H3 else Transport.WIREGUARD)
+                ?.let { error("اکانت ${if (h3) "MASQUE" else "WireGuard"} ساخته نشد: $it") }
             val net = GameEngine.networkKey(this)
-            val saved = Prefs.gameHits(this, net).map { it.endpoint }
+            val saved = if (h3) EndpointStore.of(this).list(Category.NORMAL_H3, NetKind.of(this)).map { it.endpoint }
+                else Prefs.gameHits(this, net).map { it.endpoint }
             var tries = (listOfNotNull(endpoint) + saved).distinct().take(4)
             if (tries.isEmpty()) {
                 Engine.update { it.copy(message = "اسکن دروازه‌ها برای بازی…") }
                 tries = Kanki.peers(this, o.copy(transport = t, pins = emptyMap())) {}.take(6)
             }
-            val team = ZeroTrust.team(this)?.takeIf { Kanki.account(this, "team-$it.json") != null }
-            val accounts = listOfNotNull(team?.let { "team-$it.json" to " · Zero Trust ($it)" }) + (Kanki.WG to "")
+            // our core has Zero Trust only over WireGuard: MASQUE in the gamer mode is personal WARP
+            val team = if (h3) null else ZeroTrust.team(this)?.takeIf { Kanki.account(this, "team-$it.json") != null }
+            val accounts = listOfNotNull(team?.let { "team-$it.json" to " · Zero Trust ($it)" }) +
+                ((if (h3) Kanki.MASQUE else Kanki.WG) to "")
             var last: String? = null
             for ((file, label) in accounts) {
                 if (!alive()) return
                 val acc = Kanki.account(this, file) ?: continue
                 // the team's own gateway first (Cloudflare gives each team one)
-                val peers = (listOfNotNull(acc.endpoint.takeIf { label.isNotEmpty() && it.isNotBlank() }) + tries).distinct()
+                // each account only on its own ranges (a team on 162.159.193.x, personal never there),
+                // the account's own gateway always first
+                val route = if (label.isNotEmpty()) Route.ZERO_TRUST else Route.PERSONAL
+                val peers = (listOfNotNull(acc.endpoint.takeIf { it.isNotBlank() }) + tries)
+                    .filter { EndpointPools.allows(route, proto, it) }.distinct()
+                if (peers.isEmpty()) { last = "هیچ دروازه‌ای در بازه‌ی این اکانت نیست"; continue }
                 if (label.isNotEmpty()) Engine.note("game (kanki): trying$label first")
                 Engine.update { it.copy(message = if (label.isNotEmpty()) "روشن کردن موتور بازی با Zero Trust…" else "روشن کردن موتور بازی…",
                     gateway = peers.firstOrNull().orEmpty(), proven = 1) }
-                val pfd = openKankiTun(o, acc, o.gameMtu)
+                val pfd = openKankiTun(o, acc, if (o.mtu in Options.MTU_MIN..Options.MTU_MAX) o.mtu else o.gameMtu)
                 val coreFd = pfd.dup().detachFd()
                 val refused = Kanki.start(Kanki.gameConfig(this, o, coreFd, peers, file))
                 if (refused != null) { last = refused; continue }
@@ -369,7 +387,7 @@ class WarpService : VpnService() {
     }
 
     /** The TUN for our core: the WARP account's own addresses, so packets go to Cloudflare unchanged. */
-    private fun openKankiTun(o: Options, acc: Kanki.Account, mtu: Int = Kanki.MTU): ParcelFileDescriptor {
+    private fun openKankiTun(o: Options, acc: Kanki.Account, mtu: Int): ParcelFileDescriptor {
         val old = tun
         val b = Builder()
             .setSession("Kanki Warp")
@@ -380,7 +398,7 @@ class WarpService : VpnService() {
             b.addAddress(acc.v6.substringBefore('/'), 128)
             b.addRoute("::", 0)
         }
-        o.dns.servers.forEach { b.addDnsServer(it) }
+        DnsStore.servers(this, o.dnsId).forEach { b.addDnsServer(it) }
         // the core's own sockets go to Cloudflare directly, never back into the TUN
         runCatching { b.addDisallowedApplication(packageName) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) b.setMetered(false)
@@ -431,13 +449,13 @@ class WarpService : VpnService() {
         runCatching { tun?.close() }
         val b = Builder()
             .setSession("Kanki Warp")
-            .setMtu(o.mtu)
+            .setMtu(o.mtuFor(o.transport))
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
             .addAddress("fdfe:dcba:9876::1", 126)
             .addRoute("::", 0)
 
-        o.dns.servers.forEach { b.addDnsServer(it) }
+        DnsStore.servers(this, o.dnsId).forEach { b.addDnsServer(it) }
         // The core's own sockets go to Cloudflare directly, never back into the TUN.
         runCatching { b.addDisallowedApplication(packageName) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) b.setMetered(false)
