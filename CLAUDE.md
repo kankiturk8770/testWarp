@@ -45,7 +45,7 @@ APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d94
 - 2026-12-03 — نسخه‌ی 0.18.3 (برنچ `ccr-deae6d08-s38v1x`، fast-forward از 0.18.2 `ccr-754bcae0-kz0kvo`). `core/` و `bridge.c` دست نخورد. Split-Tunnel DNS رفع تحریم:
   `core/SplitTunnel.kt` (`Cidr`، `SplitTunnelRoutes.plan`/`complement`/`logLine`، `PrivateDns`)، `Options.dnsDirect` (پیش‌فرض روشن)، `Kanki.split` (`dnsFor` از آن؛ با split: `"ip": "v4"` و بی `doh`)،
   `WarpService.openKankiTun` (API 33+ `excludeRoute`، پایین‌تر بلوک‌های مکمل؛ بی IPv6؛ خط `dns split-tunnel: …`)، `DnsCard` (سوییچ و هشدار Private DNS). **دانستنی:** وقتی VPN هیچ آدرس/روت IPv6 ندارد اندروید
-  IPv6 را می‌بندد (نشت نمی‌کند). `private_dns_mode` خالی از اندروید ۹ یعنی «خودکار». **روی گوشی هنوز نه** (باید در ایران با PUBG امتحان شود).
+  IPv6 را می‌بندد (نشت نمی‌کند). `private_dns_mode` خالی از اندروید ۹ یعنی «خودکار». تست: ۱۶۳ سبز + Go. **روی گوشی هنوز نه** (باید در ایران با PUBG امتحان شود).
 - 2026-12-03 — نسخه‌ی 0.18.2 (برنچ `ccr-754bcae0-kz0kvo`، fast-forward از 0.18.1 `ccr-0bbecefb-ficg6l`). `core/` و `bridge.c` دست نخورد. اسکنر: مرحله‌ی ۰/`narrow`/`budget` حذف ← `EndpointPools.scanTargets` (کامل = کل استخر روی همه‌ی پورت‌ها، انیکست هر آدرس یک بار با پورت‌های به نوبت)؛
   `Scanner.Pacer` (۲۸/s)، `stage1` با ۲۴ کارگر و `PROBE_TIMEOUT_MS` ۲۵۰۰، `Scanner.roundRobin` (۳ دور، ≥۲s برای هر IP:Port) به‌جای `stage2`؛ `MAX_LOSS` ۳۴؛ `RANK`: تایید هسته اول؛ `EndpointStore.split` برتر را از مخزن تا ۵۰ پر می‌کند (`samples` 1)؛
   `IpTest.stop` (ذخیره‌ی نیمه‌کاره)، `ScanEta` (درصد و زمان مانده)، `ListShare` (فایل `.txt`)، `IpTest.stripComments`/`foreign`، `addUnmeasured(front)`. UI: `ScanProgress`، `ImportSheet` (OpenDocument)، `TxtExportSheet`.

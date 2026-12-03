@@ -47,7 +47,7 @@ class SplitTunnelTest {
         listOf("178.22.121.255", "178.22.123.0", "185.51.199.255", "185.51.201.0", "78.157.41.255", "78.157.43.0", "10.201.255.255", "10.203.0.0")
             .forEach { assertTrue(it, tunnelled(routes, it)) }
         // one block per bit at most for each exclusion
-        assertTrue(routes.size <= 24 + 24 + 16)
+        assertTrue(routes.size <= 24 + 24 + 24 + 16)
     }
 
     @Test fun shecanPlan() {
