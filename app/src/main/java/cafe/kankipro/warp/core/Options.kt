@@ -33,12 +33,6 @@ enum class Scan(val title: String, val value: String) {
     IRONCLAD("با تونل واقعی", "ironclad");
 }
 
-/** The DNS the phone asks through the tunnel. AdGuard answers ad and tracker names with nothing: fewer ads, less data. */
-enum class Dns(val title: String, val servers: List<String>) {
-    CLOUDFLARE("کلادفلر", listOf("1.1.1.1", "1.0.0.1")),
-    ADGUARD("AdGuard · بدون تبلیغ", listOf("94.140.14.14", "94.140.15.15")),
-}
-
 enum class IpFamily(val title: String, val value: String) {
     V4("IPv4", "v4"), V6("IPv6", "v6"), BOTH("هر دو", "both");
 }
@@ -49,7 +43,8 @@ data class Options(
     val ip: IpFamily = IpFamily.V4,
     val fragment: Boolean = true,
     val autoFallback: Boolean = true,
-    val mtu: Int = 1500,
+    /** The TUN's MTU; 0 = automatic ([mtuFor]): 1280 for one layer, 1180 for two (Gool, MASQUE in MASQUE). */
+    val mtu: Int = 0,
     val port: Int = 1819,
     /** Normal mode: a gateway the white-list scan found for a transport, used instead of the core's own scan. */
     val pins: Map<Transport, String> = emptyMap(),
@@ -63,13 +58,22 @@ data class Options(
      * 40-byte pieces 10 ms apart, a full gateway scan, then Amnezia and Gool if it does not answer.
      */
     val iran: Boolean = false,
-    val dns: Dns = Dns.CLOUDFLARE,
+    /** The chosen DnsProfile (DnsStore). */
+    val dnsId: String = DnsStore.DEFAULT_ID,
     /** Psiphon's exit country (two letters), "" = Psiphon picks. */
     val psiphonRegion: String = "",
     val gameTransport: Transport = Transport.AMNEZIA,
+    /** A Zero Trust team the core connects with (--team; its saved enrolment), "" = the personal account. */
+    val team: String = "",
 ) {
-    /** The core's arguments: one SOCKS5 listener on the loopback, identity kept in [configPath]. */
-    fun toArgs(configPath: String): List<String> = buildList {
+    /** The MTU for [t]: the user's own when set, else 1280 for one tunnel layer and 1180 for two. */
+    fun mtuFor(t: Transport): Int = if (mtu in MTU_MIN..MTU_MAX) mtu else if (t in DOUBLE_LAYER) 1180 else 1280
+
+    /**
+     * The core's arguments: one SOCKS5 listener on the loopback, identity kept in [configPath], its
+     * resolver asking [dns] (the chosen DnsProfile) through the tunnel.
+     */
+    fun toArgs(configPath: String, dns: List<String> = emptyList()): List<String> = buildList {
         add("--bind"); add("127.0.0.1:$port")
         add("--config"); add(configPath)
         add("--log-level"); add("info")
@@ -81,6 +85,8 @@ data class Options(
         // Reuse the gateway that worked last time without rescanning, when it still answers; with a
         // pinned gateway nothing else is tried: the core goes to that one only and never scans.
         add(if (pins[transport] != null && pinnable) "--no-quick-reconnect" else "--quick-reconnect")
+        if (dns.isNotEmpty()) { add("--dns"); add(dns.joinToString(",")) }
+        if (team.isNotBlank() && transport != Transport.PSIPHON) { add("--team"); add(team) }
         if (transport == Transport.PSIPHON && psiphonRegion.isNotBlank()) { add("--psiphon-region"); add(psiphonRegion) }
         pins[transport]?.let { pin ->
             when (transport) {
@@ -104,7 +110,8 @@ data class Options(
         .put("pinPing", JSONObject().apply { pinPing.forEach { (t, v) -> put(t.name, v) } })
         .put("gamer", gamer)
         .put("iran", iran)
-        .put("dns", dns.name)
+        .put("dnsId", dnsId)
+        .put("mtu", mtu)
         .put("psiphonRegion", psiphonRegion)
         .put("gameTransport", gameTransport.name)
         .toString()
@@ -129,15 +136,32 @@ data class Options(
                     } ?: emptyMap(),
                     gamer = j.optBoolean("gamer", false),
                     iran = j.optBoolean("iran", false),
-                    dns = Dns.entries.firstOrNull { it.name == j.optString("dns") } ?: Dns.CLOUDFLARE,
+                    // before profiles, «dns» was CLOUDFLARE or ADGUARD
+                    dnsId = j.optString("dnsId").ifBlank { j.optString("dns").lowercase() }.ifBlank { DnsStore.DEFAULT_ID },
+                    mtu = j.optInt("mtu", 0).takeIf { it in MTU_MIN..MTU_MAX } ?: 0,
                     psiphonRegion = j.optString("psiphonRegion", ""),
                     gameTransport = Transport.of(j.optString("gameTransport"))
-                        ?.takeIf { it == Transport.AMNEZIA || it == Transport.WIREGUARD } ?: Transport.AMNEZIA,
+                        ?.takeIf { it in GAME_TRANSPORTS } ?: Transport.AMNEZIA,
                 )
             } catch (_: Exception) {
                 Options()
             }
         }
+
+        const val MTU_MIN = 1000
+        const val MTU_MAX = 1500
+
+        /** Choices offered for the MTU; 0 = automatic. */
+        val MTU_CHOICES = listOf(0, 1180, 1280, 1380, 1420)
+
+        /** Tunnels inside a tunnel: each layer costs header room. */
+        val DOUBLE_LAYER = setOf(Transport.GOOL, Transport.MIM)
+
+        /** What the gamer mode can connect with: the AmneziaWG engine (Amnezia, WireGuard) or the core (MASQUE over QUIC). */
+        val GAME_TRANSPORTS = listOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H3)
+
+        /** One MTU for a whole chain: the TUN is opened once, so the smallest any of its tunnels needs. */
+        fun chainMtu(chain: List<Options>): Int = chain.minOfOrNull { it.mtuFor(it.transport) } ?: 1280
 
         val PINNABLE = setOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H2, Transport.MASQUE_H3)
 
@@ -153,17 +177,31 @@ data class Options(
         /** Iran mode's fixed order: what survives DPI and UDP blocking first. */
         val IRAN = listOf(Transport.MASQUE_H2, Transport.AMNEZIA, Transport.GOOL, Transport.PSIPHON)
 
-        fun chain(options: Options, remembered: Transport?, limit: Int = 3): List<Options> {
+        /**
+         * Smart fallback: [saved] gives this network's best verified endpoint of a transport (the scans'
+         * lists). The user's choice goes first, pinned to that endpoint when there is one and no pin
+         * of their own; then the same transport with the core's own scan, in case the saved one died;
+         * then the one that worked last time, then [RANKING] with the transports that have a verified
+         * endpoint here first. At most [limit]; the fallbacks always fragment the handshake.
+         */
+        fun chain(options: Options, remembered: Transport?, limit: Int = 3, saved: (Transport) -> String? = { null }): List<Options> {
             if (options.iran) return IRAN.map { options.copy(transport = it, fragment = true) }
-            if (!options.autoFallback) return listOf(options)
-            val out = mutableListOf(options)
-            val order = listOfNotNull(remembered) + RANKING
-            for (t in order) {
+            fun withSaved(o: Options): Options {
+                if (o.pins[o.transport] != null || o.transport !in PINNABLE) return o
+                val ep = saved(o.transport) ?: return o
+                return o.copy(pins = o.pins + (o.transport to ep))
+            }
+            val first = withSaved(options)
+            if (!options.autoFallback) return listOf(first)
+            val out = mutableListOf(first)
+            if (first !== options && first.pins != options.pins) out += options
+            val ranked = RANKING.sortedBy { if (saved(it) != null) 0 else 1 }
+            for (t in listOfNotNull(remembered) + ranked) {
                 if (out.size >= limit) break
                 if (out.any { it.transport == t }) continue
-                out += options.copy(transport = t, fragment = true)
+                out += withSaved(options.copy(transport = t, fragment = true))
             }
-            return out
+            return out.take(limit)
         }
     }
 }

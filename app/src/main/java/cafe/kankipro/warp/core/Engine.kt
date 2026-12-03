@@ -353,7 +353,7 @@ object Engine {
         val pin = options.pins[options.transport]?.takeIf { options.pinnable }
         update { it.copy(gateway = pin.orEmpty()) }
         pin?.let { note("pinned gateway: $it (no scan)") }
-        val args = options.toArgs(identityPath(ctx)).toMutableList()
+        val args = options.toArgs(identityPath(ctx), DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId).servers).toMutableList()
         if (options.transport == Transport.PSIPHON) {
             // the psiphon-tunnel-core program, shipped as a native library so Android installs it executable
             val bin = File(ctx.applicationInfo.nativeLibraryDir, "libpsiphon.so")
@@ -367,6 +367,36 @@ object Engine {
         if (id <= 0) error("هسته شناسهٔ کار نداد")
         jobId = id
         id
+    }
+
+    /** Whether the core is free for a scan's check: no connection at all, and no account being made. */
+    fun coreFree(): Boolean {
+        val st = state.value
+        return jobId <= 0 && !accountBusy && (st.phase == Phase.IDLE || st.phase == Phase.ERROR)
+    }
+
+    /**
+     * A scan's second look at one endpoint through the core itself: [options] pin it (and name the
+     * team for Zero Trust), the core makes the real tunnel with the account's keys or certificate on
+     * its own loopback port, and a request through it says which data centre answered. Null when the
+     * tunnel did not carry a request in [budgetMs]. The core is stopped again either way.
+     */
+    suspend fun coreCheck(ctx: Context, options: Options, budgetMs: Long): Probe.Egress? {
+        if (!coreFree()) return null
+        return try {
+            startCore(ctx, options)
+            if (!awaitSocks(options.port, 10_000)) null
+            else awaitInternet(options.port, budgetMs) {}.egress
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            note("check ${options.pins[options.transport]}: ${e.message}")
+            null
+        } finally {
+            stopCore()
+            pumpLog()
+            update { if (it.phase == Phase.IDLE || it.phase == Phase.ERROR) it.copy(gateway = "") else it }
+        }
     }
 
     data class Report(val running: Boolean, val error: String?)
@@ -461,12 +491,12 @@ object Engine {
     @Volatile private var hevInFlight = false
     @Volatile private var hevStopAsked = false
 
-    private fun hevConfig(ctx: Context, options: Options): String {
+    private fun hevConfig(ctx: Context, options: Options, mtu: Int): String {
         val f = File(File(ctx.filesDir, "hev").apply { mkdirs() }, "tunnel.yml")
         f.writeText(
             """
             tunnel:
-              mtu: ${options.mtu}
+              mtu: $mtu
             socks5:
               port: ${options.port}
               address: 127.0.0.1
@@ -486,8 +516,8 @@ object Engine {
      * leaves set, which makes the next run return 0 at once; so stop() is only called while a run
      * is in flight, and a run that returns 0 without being asked to is started once more.
      */
-    fun startHev(ctx: Context, options: Options, fd: Int, onExit: (Int) -> Unit) {
-        val config = hevConfig(ctx, options)
+    fun startHev(ctx: Context, options: Options, fd: Int, mtu: Int, onExit: (Int) -> Unit) {
+        val config = hevConfig(ctx, options, mtu)
         synchronized(hevLock) {
             hevStopAsked = false
             val t = Thread({

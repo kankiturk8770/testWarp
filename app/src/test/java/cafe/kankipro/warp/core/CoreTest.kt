@@ -75,14 +75,11 @@ class CoreTest {
     }
 
     @Test fun scanSummaryAndScore() {
-        val h = WgScan.summarize("1.2.3.4:2408", listOf(50, 60, 50, 70), sent = 5)
+        val h = Scanner.summarize("1.2.3.4:2408", listOf(50, 60, 50, 70), sent = 5)
         assertEquals(57, h.pingMs)
         assertEquals(13, h.jitterMs)
         assertEquals(20, h.lossPct)
         assertEquals(57 + 13 * 3 + 20 * 20, h.score)
-        val c = WgScan.candidates(100)
-        assertEquals(100, c.size)
-        assertTrue("162.159.192.1:2408" in c)
     }
 
     @Test fun pinnedGatewaysGoToTheCore() {
@@ -190,6 +187,6 @@ class CoreTest {
         assertEquals(1 + (1 shl 8) + (2 shl 16) + (3 shl 24).toLong(), zt.header(1))
         assertEquals("162.159.193.10:2408", zt.ownGateways().first())
         assertTrue(WarpWg.parse(toml)!!.ownGateways().isEmpty())
-        assertTrue(443 in WgScan.PORTS && 8443 in WgScan.PORTS)
+        assertTrue(zt.ownGateways().all { EndpointPools.allows(Route.ZERO_TRUST, Proto.WG, it) })
     }
 }

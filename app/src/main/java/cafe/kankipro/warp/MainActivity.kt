@@ -23,6 +23,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.GameEngine
+import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.Phase
 import cafe.kankipro.warp.core.Prefs
 import cafe.kankipro.warp.service.WarpService
@@ -81,7 +82,9 @@ class MainActivity : ComponentActivity() {
     private fun toggle() {
         val s = Engine.state.value
         when (s.phase) {
-            Phase.RUNNING, Phase.CONNECTING -> if (s.gamer) GameEngine.disconnect(this) else WarpService.stop(this)
+            // the gamer's MASQUE over QUIC runs in the core (WarpService), the rest in the AmneziaWG engine
+            Phase.RUNNING, Phase.CONNECTING ->
+                if (s.gamer && s.transport != Transport.MASQUE_H3) GameEngine.disconnect(this) else WarpService.stop(this)
             Phase.STOPPING -> Unit
             else -> {
                 withVpn { start() }
@@ -97,6 +100,7 @@ class MainActivity : ComponentActivity() {
     /** The mode picked on the home screen decides the engine: the core (normal) or straight WireGuard (gamer). */
     private fun start() {
         val o = Prefs.options(this)
-        if (o.gamer) GameEngine.connect(applicationContext, o.gameTransport, null) else WarpService.start(this)
+        if (o.gamer && o.gameTransport != Transport.MASQUE_H3) GameEngine.connect(applicationContext, o.gameTransport, null)
+        else WarpService.start(this)
     }
 }

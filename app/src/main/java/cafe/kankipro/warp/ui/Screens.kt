@@ -78,7 +78,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cafe.kankipro.warp.core.Colos
 import cafe.kankipro.warp.core.ConnState
-import cafe.kankipro.warp.core.Dns
+import cafe.kankipro.warp.core.Category
+import cafe.kankipro.warp.core.EndpointStore
+import cafe.kankipro.warp.core.NetKind
+import cafe.kankipro.warp.core.Proto
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.GameEngine
 import cafe.kankipro.warp.core.IpFamily
@@ -296,9 +299,10 @@ private fun Status(s: ConnState, options: Options) {
         else -> {
             // what the button will connect to
             val line = if (options.gamer) {
-                val best = remember(options.gamer) { cafe.kankipro.warp.core.Prefs.gameHits(ctx, GameEngine.networkKey(ctx)).firstOrNull() }
+                val proto = if (options.gameTransport == Transport.MASQUE_H3) Proto.H3 else Proto.WG
+                val best = remember(options.gamer, proto) { GameEngine.saved(ctx).firstOrNull { it.proto == proto } }
                 val scan by GameEngine.scan.collectAsState()
-                val top = scan.hits.firstOrNull() ?: best
+                val top = scan.hits.firstOrNull { it.proto == proto } ?: best
                 if (top == null) "اول مسیر بازی را اسکن کن" else destination(top.colo, top.pingMs) + "  ·  ${options.gameTransport.title}"
             } else {
                 val pin = options.pins[options.transport]
@@ -472,7 +476,11 @@ private fun ProtocolGrid(options: Options, enabled: Boolean, onOptions: (Options
                         }
                         when {
                             busy -> Text(
-                                "${percent(scan.done, scan.total)} · ${fa(scan.found)} جواب",
+                                when (scan.stage) {
+                                    1 -> "${percent(scan.done, scan.total)} · ${fa(scan.found)} جواب"
+                                    2 -> "سنجش ×۵ · ${fa(scan.done)} از ${fa(scan.total)}"
+                                    else -> "تشخیص شهر · ${fa(scan.done)} از ${fa(scan.total)}"
+                                },
                                 style = T.small.copy(fontSize = 11.sp), color = K.gold, maxLines = 1,
                             )
                             pin != null -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -538,7 +546,9 @@ private fun GamerPanel(options: Options, enabled: Boolean, onOptions: (Options) 
     val ctx = LocalContext.current
     val scan by GameEngine.scan.collectAsState()
     LaunchedEffect(Unit) { GameEngine.loadSaved(ctx) }
-    val chosen = scan.hits.firstOrNull()?.endpoint
+    val proto = if (options.gameTransport == Transport.MASQUE_H3) Proto.H3 else Proto.WG
+    val shown = scan.hits.filter { it.proto == proto }
+    val chosen = shown.firstOrNull()?.endpoint
     Column(Modifier.fillMaxWidth()) {
         // the scan bar
         Row(
@@ -553,11 +563,13 @@ private fun GamerPanel(options: Options, enabled: Boolean, onOptions: (Options) 
                 Text(if (scan.running) (if (scan.fast) "اسکن سریع…" else "اسکن کامل…") else "اسکن مسیر بازی", style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
                 Text(
                     when {
-                        scan.running && scan.phase == 1 -> "پیدا کردن گره‌ها · ${percent(scan.done, scan.total)} · ${fa(scan.found)} جواب"
-                        scan.running -> "تشخیص شهر · ${fa(scan.done)} از ${fa(scan.total)}"
+                        scan.running && scan.phase == 1 -> "${scan.route.ifEmpty { "WARP" }} · نگاه اول · ${percent(scan.done, scan.total)} · ${fa(scan.found)} جواب"
+                        scan.running && scan.phase == 2 -> "${scan.route.ifEmpty { "WARP" }} · سنجش ×۵ · ${fa(scan.done)} از ${fa(scan.total)}"
+                        scan.running -> "${scan.route.ifEmpty { "WARP" }} · تشخیص شهر · ${fa(scan.done)} از ${fa(scan.total)}"
                         scan.error != null -> scan.error!!
                         scan.hits.isEmpty() -> "سریع: حدود یک دقیقه · کامل: دقیق‌تر"
-                        else -> "شبکه: " + scan.network.removePrefix("cell:").replace("wifi", "وای‌فای")
+                        else -> "شبکه: " + (NetKind.entries.firstOrNull { it.key == scan.network }?.title ?: scan.network) +
+                            " · ${fa(shown.size)} دروازه"
                     },
                     style = T.small.copy(fontSize = 11.sp), color = if (scan.error != null && !scan.running) K.ember else K.rose, maxLines = 1,
                 )
@@ -571,16 +583,16 @@ private fun GamerPanel(options: Options, enabled: Boolean, onOptions: (Options) 
         if (scan.running) {
             Spacer(Modifier.height(6.dp))
             val frac = if (scan.total > 0) scan.done.toFloat() / scan.total else 0f
-            val half = if (scan.phase == 1) frac / 2 else 0.5f + frac / 2
+            val half = (scan.phase - 1 + frac) / 3
             Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(K.wineLine)) {
                 Box(Modifier.fillMaxWidth(half.coerceIn(0f, 1f)).fillMaxHeight().background(K.amber))
             }
         }
         // results: Turkey | Germany
-        val tr = Colos.turkey(scan.hits)
-        val de = Colos.germanyFirst(scan.hits)
-        val rest = Colos.otherCountries(scan.hits)
-        if (scan.hits.isNotEmpty()) {
+        val tr = Colos.turkey(shown)
+        val de = Colos.germanyFirst(shown)
+        val rest = Colos.otherCountries(shown)
+        if (shown.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CountryColumn(Modifier.weight(1f), "TR", "ترکیه", tr, chosen, enabled && !scan.running) { GameEngine.pick(ctx, it) }
@@ -597,10 +609,11 @@ private fun GamerPanel(options: Options, enabled: Boolean, onOptions: (Options) 
                 }
             }
         }
+        if (!scan.running) BackupRow(enabled) { GameEngine.loadSaved(ctx) }
         Spacer(Modifier.height(12.dp))
         // the engine
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(Transport.AMNEZIA to "پوشش کامل", Transport.WIREGUARD to "سبک‌ترین").forEach { (t, sub) ->
+            listOf(Transport.AMNEZIA to "پوشش کامل", Transport.WIREGUARD to "سبک‌ترین", Transport.MASQUE_H3 to "QUIC").forEach { (t, sub) ->
                 val on = t == options.gameTransport
                 Row(
                     Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if (on) K.wine else Color.Transparent)
@@ -610,7 +623,8 @@ private fun GamerPanel(options: Options, enabled: Boolean, onOptions: (Options) 
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(t.title, style = T.strong.copy(fontSize = 14.sp), color = if (on) K.amber else K.champagne)
+                        Text(if (t == Transport.MASQUE_H3) "MASQUE H3" else t.title, style = T.strong.copy(fontSize = 14.sp),
+                            color = if (on) K.amber else K.champagne, maxLines = 1)
                         Text(sub, style = T.small.copy(fontSize = 11.sp), color = K.rose)
                     }
                     Radio(on, K.amber)
@@ -681,7 +695,12 @@ private fun Settings(options: Options, onOptions: (Options) -> Unit, onForget: (
         Spacer(Modifier.height(16.dp))
         Section("پیدا کردن گره") { Choice(Scan.entries, options.scan, { it.title }, !locked) { onOptions(options.copy(scan = it)) } }
         Section("نوع آی‌پی") { Choice(IpFamily.entries, options.ip, { it.title }, !locked) { onOptions(options.copy(ip = it)) } }
-        Section("DNS") { Choice(Dns.entries, options.dns, { it.title }, !locked) { onOptions(options.copy(dns = it)) } }
+        Section("DNS") { DnsCard(options.dnsId, !locked) { onOptions(options.copy(dnsId = it)) } }
+        Section("MTU") {
+            Choice(Options.MTU_CHOICES, options.mtu, { if (it == 0) "خودکار" else fa(it) }, !locked) { onOptions(options.copy(mtu = it)) }
+            Spacer(Modifier.height(4.dp))
+            Text("خودکار: ۱۲۸۰ برای یک لایه، ۱۱۸۰ برای Gool و MASQUE در MASQUE", style = T.small.copy(fontSize = 11.sp), color = K.rose)
+        }
         if (!options.gamer) Section("کشور خروج Psiphon") {
             Choice(PSIPHON_REGIONS, PSIPHON_REGIONS.firstOrNull { it.first == options.psiphonRegion } ?: PSIPHON_REGIONS[0],
                 { it.second }, !locked) { onOptions(options.copy(psiphonRegion = it.first)) }
