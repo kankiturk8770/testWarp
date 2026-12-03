@@ -1,7 +1,7 @@
 # Kanki Warp — راهنمای Claude
 
 کلاینت شخصی اندروید برای Cloudflare WARP (Kotlin + Compose، پکیج `cafe.kankipro.warp`). هسته‌ی خودمان در `core/` (Go ← `libkanki.so`).
-**از 0.17.0 فقط هسته‌ی خودمان:** Aether (با hev خودش) و Psiphon کامل حذف شدند (کد، `bridge.c`، CI). `libhev-socks5-tunnel.so` داخل APK مال کتابخانه‌ی `amneziawg-android` است (وابستگی `hevtunnel`، موتور قدیمی گیمر `GameEngine` صدایش می‌زند) و فقط با حذف آن موتور می‌رود. مسیر کامل اتصال و نقشه‌ی فایل‌ها در `README.md`.
+**از 0.17.1 فقط هسته‌ی خودمان:** Aether (با hev خودش)، Psiphon و موتور قدیمی گیمر (`amneziawg-android`، `GameEngine`، `libam-go.so`، hev آن) کامل حذف شدند. گیمر و عادی هر دو روی `libkanki.so` (`WarpService`). مسیر کامل اتصال و نقشه‌ی فایل‌ها در `README.md`.
 
 ## قانون‌ها
 - **قبل از هر کار، آخرین نسخه را پیدا کن** (`git fetch` همه‌ی برنچ‌ها، `versionName` هر کدام و بالای `CHANGES.md`؛ آخرین نسخه ممکن است روی main نباشد). کار را روی همان بساز و نسخه را از همان بالا ببر.
@@ -9,7 +9,7 @@
 - برنامه برای پخش است. کلید امضا (`app/kankiwarp.jks`) فعلاً داخل ریپوست؛ قبل از عمومی شدن ریپو باید به GitHub Secrets برود.
 - **هیچ اطلاعات شخصی صاحب پروژه در ریپو ننویس** (ایمیل، اسم تیم Zero Trust، آی‌پی اینترنت خودش، توکن‌ها). در گزارش‌ها کلی بنویس: «تیم صاحب پروژه».
 - هسته‌ی مستقل خودمان در راه است (`PLAN-CORE.md`): از Aether و RIX هیچ کدی کپی نمی‌شود؛ فقط کتابخانه‌های MIT/Apache/BSD با ذکر اسم در `NOTICE`.
-- CI بررسی می‌کند `libkanki.so` و `libkwarp.so` در APK باشند و `libaether.so`/`libpsiphon.so` نباشند.
+- CI بررسی می‌کند `libkanki.so` و `libkwarp.so` در APK باشند و `libaether.so`/`libpsiphon.so`/`libam-go.so`/`libwg-go.so`/`libhev-socks5-tunnel.so` نباشند.
 - «وصل» فقط بعد از جواب واقعی `Probe.trace`. عددهای ترافیک روی flow جدا (`Engine.traffic`) تا کل صفحه هر ثانیه دوباره کشیده نشود.
 - متن‌ها فارسی؛ `T.*` جهت راست‌به‌چپ دارد، آی‌پی و آدرس با `TextDirection.Ltr`.
 
@@ -35,7 +35,6 @@
 | `kanki {…}` | پیکربندی‌ای که به هسته رفت (بی `tun_fd`) | کلیدها در `core/session.go` `Config` |
 | `verified via … colo` و `✓ وصل با: …` | حالت عادی وصل شد | — |
 | `game (kanki): verified …` | گیمر روی هسته‌ی ما وصل شد | — |
-| `game: our core did not connect (…); the amneziawg engine takes over` | گیمر روی هسته‌ی ما نشد، موتور قبلی رفت | دلیل داخل پرانتز؛ `WarpService.bringUpGame` |
 | `scan: … (kanki)` | شهرسنجی اسکن گیمر با `kanki_probe` | `core/scan.go` `ProbeThrough` |
 | خطای فارسی کوتاه روی صفحه | از `core/errors_fa.go` | متن انگلیسی کامل در گزارش است |
 چیزهای مشکوک برای چک: پینگ گیمر حالا از راه پورت SOCKS هسته اندازه گرفته می‌شود (نه DNS)؛ اگر عدد عجیب بود ← `Probe.traceOnce`.
@@ -43,6 +42,9 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-03 — نسخه‌ی 0.17.1 (برنچ `ccr-b7213118-fl4isz` از main 0.17.0): به خواست صاحب پروژه موتور قدیمی گیمر حذف شد: `GameEngine.kt`، وابستگی `com.zaneschepke:amneziawg-android`
+  (و با آن `hevtunnel`)، `Engine.gameOnCore`، `Native.kankiLoaded`؛ `MainActivity` همیشه `WarpService.startGame`/`stop`، `bringUpGame` اول چک می‌کند هسته بار شده. کد مرده: `Probe.direct`/`dnsPing`،
+  `WgScan.raw`، `Scanner.tcpConnect`، `Colos.germanyFirst`/`turkey`، `EndpointStore.backupReserve`/`listBytes`، `Engine.coreVersion`، `Kanki.cancelScan`، `Ic.star`. تست: ۸۹ سبز (`onlyOurCoreIsLeft` نبودن کلاس‌های قدیمی را چک می‌کند).
 - 2026-12-03 — همان 0.17.0، پیش از بیلد: به خواست صاحب پروژه **Aether (و hev خودش) و Psiphon کامل حذف شد**: `bridge.c` فقط `load_kanki` و لوله‌ی stderr (`start_log` حالا در `kankiLoad`)،
   `Native` بی `ensure`/`core*`/`job*`/`hev*`، `Engine` بی `startCore`/`poll`/`hev`/`clearCoreEnv`/`registerSet`، `WarpService.bringUp` فقط `tryKanki` (هسته بار نشد = خطای روشن)،
   `Transport.PSIPHON`، `Options.toArgs`/`Scan`/`psiphonRegion` حذف (تنظیمات قدیمی با PSIPHON ← Amnezia)، Zero Trust فقط با `Kanki.register`، CI بی Rust/hev/Psiphon.

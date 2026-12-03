@@ -35,7 +35,7 @@ data class ConnState(
     val egress: Probe.Egress? = null,
     val gateway: String = "",
     val startedAt: Long = 0,
-    /** This connection is the gamer mode's (GameEngine), not the core's (WarpService). */
+    /** This connection is the gamer mode's (WarpService.bringUpGame). */
     val gamer: Boolean = false,
     /** What really carries the traffic, said plainly («Amnezia · پوشش aggressive» / «WireGuard ساده»). */
     val actual: String = "",
@@ -113,13 +113,7 @@ object Engine {
         return AccountInfo(device = wg?.id ?: mq?.id ?: "", wireguard = wg != null, masque = mq != null, ipv4 = wg?.v4 ?: mq?.v4 ?: "")
     }
 
-    /** Our core's version, for the log screen's chip (null until the library loads). */
-    val coreVersion: String? get() = Kanki.version()
-
     @Volatile private var announced = false
-
-    /** The gamer mode runs on our core (WarpService) rather than the amneziawg engine. */
-    @Volatile var gameOnCore = false
 
     /**
      * Once per app start: whether our core loaded (and why not), in the log, and the accounts of

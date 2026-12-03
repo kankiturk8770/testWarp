@@ -1,7 +1,6 @@
 Kanki Warp — a personal WARP client for Android.
 
 Since 0.17.0 it carries no other core (Aether, with its hev-socks5-tunnel, and Psiphon were removed).
-The old gamer engine uses amneziawg-android by Zane Schepke (Apache-2.0), which bundles its own hev-socks5-tunnel (MIT).
 Our own core, libkanki.so (the Go module in core/, written for this app), links these libraries:
   * connect-ip-go by Diniboy1123 — https://github.com/Diniboy1123/connect-ip-go (MIT)
   * quic-go and qpack — https://github.com/quic-go (MIT)

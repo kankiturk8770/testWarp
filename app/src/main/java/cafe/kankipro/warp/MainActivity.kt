@@ -26,7 +26,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import cafe.kankipro.warp.core.ScanJob
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.Kanki
-import cafe.kankipro.warp.core.GameEngine
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.Phase
@@ -90,7 +89,7 @@ class MainActivity : ComponentActivity() {
     private fun toggle() {
         val s = Engine.state.value
         when (s.phase) {
-            Phase.RUNNING, Phase.CONNECTING -> if (s.gamer && !Engine.gameOnCore) GameEngine.disconnect(this) else WarpService.stop(this)
+            Phase.RUNNING, Phase.CONNECTING -> WarpService.stop(this)
             Phase.STOPPING -> Unit
             else -> {
                 withVpn { start() }
@@ -108,7 +107,7 @@ class MainActivity : ComponentActivity() {
             IpTest.start(applicationContext, job, list)
             return
         }
-        if (s.gamer && !Engine.gameOnCore) GameEngine.disconnect(this) else WarpService.stop(this)
+        WarpService.stop(this)
         lifecycleScope.launch {
             withTimeoutOrNull(15_000) { Engine.state.first { it.phase == Phase.IDLE || it.phase == Phase.ERROR } }
             IpTest.start(applicationContext, job, list)
@@ -124,9 +123,8 @@ class MainActivity : ComponentActivity() {
         if (s.phase == Phase.RUNNING || s.phase == Phase.CONNECTING || s.phase == Phase.STOPPING) return
         withVpn {
             val o = Prefs.options(this)
-            if (o.gamer && Kanki.available()) WarpService.startGame(this, null, reserve = true)
-            else if (!o.gamer) WarpService.start(this, reserve = true)
-            else start()
+            if (o.gamer) WarpService.startGame(this, null, reserve = true)
+            else WarpService.start(this, reserve = true)
         }
     }
 
@@ -141,13 +139,8 @@ class MainActivity : ComponentActivity() {
         if (o.gamer) startGame(o, null) else WarpService.start(this)
     }
 
-    /**
-     * Gamer mode: on our own core when it loaded, else the amneziawg engine. Never both: each is a
-     * Go runtime and two in one process close the app (0.15.0 did this on the connect button).
-     */
+    /** Gamer mode on our core; when the core did not load, WarpService says so plainly. */
     private fun startGame(o: cafe.kankipro.warp.core.Options, endpoint: String?) {
-        if (Kanki.available()) {
-            WarpService.startGame(this, endpoint)
-        } else GameEngine.connect(applicationContext, o.gameTransport, endpoint)
+        WarpService.startGame(this, endpoint)
     }
 }

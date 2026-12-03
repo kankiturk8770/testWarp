@@ -25,7 +25,7 @@
 | تأیید واقعی تونل | `core/Probe.kt` |
 | پروتکل‌ها و تنظیمات | `core/Options.kt`، `core/Prefs.kt` |
 | پل C (بارگذاری `libkanki.so`، گزارش) | `app/src/main/cpp/bridge.c` |
-| حالت گیمر: Amnezia/WireGuard مستقیم روی TUN | `core/GameEngine.kt`، `core/WarpWg.kt` |
+| حالت گیمر: Amnezia/WireGuard/H3 روی هسته‌ی ما | `service/WarpService.kt` (`bringUpGame`)، `core/WarpWg.kt` |
 | اسکن دروازه‌ها (گیمر و آی‌پی سفید) | `core/WgScan.kt` (با `WgHello.kt`، `Crypto.kt`)، `core/H2Scan.kt`، `core/H3Scan.kt` |
 | صفحه‌ی «تست آی‌پی» (اسکن تصادفی، بایگانی، فهرست طلایی) | `core/IpTest.kt`، `ui/IpTestScreen.kt` |
 | شهر دیتاسنترها (آلمان، ترکیه) | `core/Colos.kt` |

@@ -400,11 +400,6 @@ object Kanki {
         return (0 until hits.length()).map { hits.getJSONObject(it).optString("endpoint") }.filter { it.isNotBlank() }
     }
 
-    /** Stops a scan of ours under way (the user left the page or connected). */
-    fun cancelScan() {
-        if (available()) runCatching { Native.kankiScanCancel() }
-    }
-
     /**
      * A short real tunnel to [endpoint] with the account [file] and one request through it:
      * where the traffic came out (colo, country) and how long the request took. Null if it

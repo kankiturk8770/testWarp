@@ -76,7 +76,7 @@ data class Options(
     val pins: Map<Transport, String> = emptyMap(),
     /** The handshake time the scan measured for each pin, for its badge. */
     val pinPing: Map<Transport, Int> = emptyMap(),
-    /** «کاربر گیمر»: Amnezia/WireGuard straight on the TUN (GameEngine) instead of the core. */
+    /** «کاربر گیمر»: Amnezia/WireGuard on our core with gaming settings (WarpService.bringUpGame). */
     val gamer: Boolean = false,
     /**
      * «حالت ایران»: the setup the core's Android client (RIX) ships for Iran: MASQUE over HTTP/2 on TCP 443

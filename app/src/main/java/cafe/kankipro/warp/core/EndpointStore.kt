@@ -110,7 +110,7 @@ class EndpointStore(private val kv: Kv) {
             if (p.size < 2) null else p[1].toIntOrNull()?.let { ReserveHit(p[0], it, p.getOrNull(2).orEmpty()) }
         }
 
-        /** «wifi» or «cell:<operator>» (GameEngine.networkKey) → the kind of network it is. */
+        /** «wifi» or «cell:<operator>» (the network key) → the kind of network it is. */
         fun netOf(networkKey: String): NetKind = if (networkKey.startsWith("cell")) NetKind.MOBILE else NetKind.WIFI
 
         /**
@@ -141,7 +141,6 @@ class EndpointStore(private val kv: Kv) {
     fun list(c: Category, n: NetKind): List<WgScan.Hit> = decode(kv.get(key(c, n))).filter { c.allows(it.endpoint) }
     fun reserve(c: Category, n: NetKind): List<ReserveHit> = decodeReserve(kv.get(reserveKey(c, n))).filter { c.allows(it.endpoint) }
     fun backup(c: Category, n: NetKind): List<WgScan.Hit> = decode(kv.get(backupKey(c, n)))
-    fun backupReserve(c: Category, n: NetKind): List<ReserveHit> = decodeReserve(kv.get(backupReserveKey(c, n)))
     fun hasBackup(c: Category, n: NetKind): Boolean =
         !kv.get(backupKey(c, n)).isNullOrBlank() || !kv.get(backupReserveKey(c, n)).isNullOrBlank()
 
@@ -244,10 +243,6 @@ class EndpointStore(private val kv: Kv) {
 
     /** The size of every backup, in bytes as stored. */
     fun backupBytes(): Int = kv.keys().filter { it.startsWith("backup_") }.sumOf { kv.get(it)?.toByteArray()?.size ?: 0 }
-
-    /** The size of every list (top and reserve), in bytes as stored. */
-    fun listBytes(): Int = kv.keys().filter { k -> Category.entries.any { k.startsWith(it.key + "@") || k.startsWith("reserve_" + it.key + "@") } }
-        .sumOf { kv.get(it)?.toByteArray()?.size ?: 0 }
 
     fun clearAllReserves() = kv.keys().filter { it.startsWith("reserve_") }.forEach { kv.put(it, null) }
     fun clearAllBackups() = kv.keys().filter { it.startsWith("backup_") }.forEach { kv.put(it, null) }

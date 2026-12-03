@@ -125,12 +125,7 @@ object Colos {
 
     fun countryName(cc: String): String = COUNTRY_NAMES[cc] ?: "نامعلوم"
 
-    /** Best first: Frankfurt, then the rest of Germany, by gaming score inside each. */
-    fun germanyFirst(hits: List<WgScan.Hit>): List<WgScan.Hit> =
-        hits.filter { it.country == "DE" }.sortedWith(compareBy<WgScan.Hit> { it.colo != "FRA" }.then(Scanner.RANK))
-
-    fun turkey(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.filter { it.country == "TR" }.sortedWith(Scanner.RANK)
-    fun others(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.filter { it.country != "DE" && it.country != "TR" }.sortedWith(Scanner.RANK)
+    private fun others(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.filter { it.country != "DE" && it.country != "TR" }.sortedWith(Scanner.RANK)
 
     /** Every other country found, each with its gateways best first, the countries by their best score. */
     fun otherCountries(hits: List<WgScan.Hit>): List<Pair<String, List<WgScan.Hit>>> =

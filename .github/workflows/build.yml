@@ -5,7 +5,7 @@ name: Kanki Warp build
 #   2. the app (Kotlin + our JNI bridge)                                     -> APK
 #   3. the APK goes to Releases and, on main, to Telegram
 # Since 0.17.0 there is no other core: Aether (with its hev-socks5-tunnel) and Psiphon are gone.
-# (libhev-socks5-tunnel.so in the APK is the amneziawg-android library's own, for the old gamer engine.)
+# Since 0.17.1 the old gamer engine (amneziawg-android, with libam-go.so and its own hev) is gone too.
 on:
   push:
   workflow_dispatch:
@@ -89,7 +89,7 @@ jobs:
           for need in libkanki.so libkwarp.so; do
             unzip -l "$apk" | grep -q "lib/$ABI/$need" || { echo "::error::$need is missing from the APK"; exit 1; }
           done
-          for gone in libaether.so libpsiphon.so; do
+          for gone in libaether.so libpsiphon.so libam-go.so libhev-socks5-tunnel.so libwg-go.so; do
             if unzip -l "$apk" | grep -q "lib/$ABI/$gone"; then echo "::error::$gone is still in the APK"; exit 1; fi
           done
           ver=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')

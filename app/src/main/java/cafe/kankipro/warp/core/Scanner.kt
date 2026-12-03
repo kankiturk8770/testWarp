@@ -231,18 +231,6 @@ object Scanner {
 
     // --------------------------------------------------------------- TCP/TLS (H2)
 
-    /** The time a TCP connection to [endpoint] takes to open (one round trip), or null. */
-    suspend fun tcpConnect(endpoint: String, timeoutMs: Int): Int? = withContext(Dispatchers.IO) {
-        val to = address(endpoint) ?: return@withContext null
-        runCatching {
-            Socket().use { s ->
-                val t0 = System.nanoTime()
-                s.connect(to, timeoutMs)
-                ms(t0)
-            }
-        }.getOrNull()
-    }
-
     // --------------------------------------------------------------- shared
 
     private fun address(endpoint: String): InetSocketAddress? {

@@ -22,7 +22,6 @@ import cafe.kankipro.warp.core.NetKind
 import cafe.kankipro.warp.core.Proto
 import cafe.kankipro.warp.core.Route
 import cafe.kankipro.warp.core.Engine
-import cafe.kankipro.warp.core.GameEngine
 import cafe.kankipro.warp.core.ZeroTrust
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Kanki
@@ -220,10 +219,10 @@ class WarpService : VpnService() {
         watch?.cancel()
         Kanki.stop()
         Engine.resetStats()
-        Engine.gameOnCore = true
         Engine.update { ConnState(phase = Phase.CONNECTING, transport = t, attempt = 1, attempts = 1,
             message = "آماده کردن اکانت…", gamer = true) }
         try {
+            if (!Kanki.available()) error("هسته‌ی کانکی بار نشد: ${cafe.kankipro.warp.core.Native.kankiError ?: "نامعلوم"}")
             val h3 = t == Transport.MASQUE_H3
             val proto = if (h3) Proto.H3 else Proto.WG
             val team = ZeroTrust.team(this)?.takeIf { Kanki.account(this, "team-$it.json") != null }
@@ -436,7 +435,6 @@ class WarpService : VpnService() {
             Kanki.stop()
             runCatching { tun?.close() }
             tun = null
-            Engine.gameOnCore = false
             if (error == null) Engine.update { ConnState() }
             stopForeground(STOP_FOREGROUND_REMOVE)
             Engine.pumpLog()

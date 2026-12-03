@@ -323,6 +323,9 @@ class PhaseThreeTest {
         assertTrue(Transport.entries.all { Kanki.handles(it) && Kanki.files(it).isNotEmpty() })
         assertEquals(Transport.AMNEZIA, Options.fromJson("{\"transport\":\"PSIPHON\",\"psiphonRegion\":\"DE\"}").transport)
         assertTrue(Options.IRAN.none { it.name == "PSIPHON" })
+        // the old gamer engine (amneziawg-android, a second Go runtime) is not in the app any more
+        for (gone in listOf("cafe.kankipro.warp.core.GameEngine", "org.amnezia.awg.backend.GoBackend", "com.zaneschepke.hevtunnel.TProxyService"))
+            assertTrue(gone, runCatching { Class.forName(gone) }.isFailure)
     }
 
     // ------------------------------------------------------------ network switch
