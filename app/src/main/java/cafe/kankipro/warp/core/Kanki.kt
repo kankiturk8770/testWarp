@@ -256,13 +256,17 @@ object Kanki {
         val learnt = if (o.transport == Transport.AMNEZIA) Prefs.awgLevel(ctx, gamer = false) else null
         AwgMemory.apply(awg(o), learnt)?.let { j.put("awg", it) }
         j.put("tls", JSONObject().put("profile", o.tlsPrint.value))
-        when (o.ip) {
-            IpFamily.V4 -> j.put("ip", "v4")
-            IpFamily.V6 -> j.put("ip", "v6")
+        val split = split(ctx, o)
+        when {
+            // Shecan / Electro / a direct DNS of the user's: IPv4 only, so nothing AAAA comes through WARP
+            split.active -> j.put("ip", "v4")
+            o.ip == IpFamily.V4 -> j.put("ip", "v4")
+            o.ip == IpFamily.V6 -> j.put("ip", "v6")
             else -> {}
         }
         if (o.proxy.isNotBlank()) j.put("proxy", o.proxy.trim())
-        dohFor(dnsFor(ctx, o), o.doh)?.let { j.put("doh", it) }
+        // the core's DoH relay would take every UDP 53 question (the split DNS's too): never with a split
+        (if (split.dohAllowed) dohFor(dnsFor(ctx, o), o.doh) else null)?.let { j.put("doh", it) }
             ?: run { if (o.doh) Engine.note("dns: DoH stays off: the DNS chosen is not Cloudflare's, and it must answer the games itself") }
         exitList(o.exitAllow).takeIf { it.isNotEmpty() }?.let { j.put("exit", JSONObject().put("allow", JSONArray(it))) }
         j.put("verify_wait", if (o.iran) 15 else 10)
@@ -295,7 +299,11 @@ object Kanki {
     }
 
     /** The DNS the phone (VpnService.Builder) and the core (its «dns») both use: the profile the user chose, never another. */
-    fun dnsFor(ctx: Context, o: Options): List<String> = DnsStore.servers(ctx, o.dnsId)
+    fun dnsFor(ctx: Context, o: Options): List<String> = split(ctx, o).dns
+
+    /** The split tunnel for the DNS chosen (Shecan, Electro, a direct DNS of the user's), or the full tunnel. */
+    fun split(ctx: Context, o: Options): SplitTunnelRoutes.Plan =
+        SplitTunnelRoutes.plan(DnsStore(SharedPrefsKv.of(ctx)).byId(o.dnsId), o.dnsDirect)
 
     private val CLOUDFLARE_DNS = setOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
 

@@ -26,6 +26,8 @@ import cafe.kankipro.warp.core.ZeroTrust
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.fail
 import cafe.kankipro.warp.core.Kanki
+import cafe.kankipro.warp.core.PrivateDns
+import cafe.kankipro.warp.core.SplitTunnelRoutes
 import cafe.kankipro.warp.core.Traffic
 import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.Options
@@ -363,13 +365,22 @@ class WarpService : VpnService() {
             // never under 1280 (Options.tunMtu): the kernel refuses the IPv6 address on a smaller TUN
             .setMtu(maxOf(Options.TUN_MIN, mtu))
             .addAddress(acc.v4.substringBefore('/'), 32)
-            .addRoute("0.0.0.0", 0)
-        if (acc.v6.isNotBlank()) {
+        // Shecan / Electro / a direct DNS of the user's are SNI proxies for Iranian addresses only:
+        // their subnets leave by the phone's own network, everything else (the game's UDP too) stays in the tunnel
+        val split = Kanki.split(this, o)
+        if (split.active && Build.VERSION.SDK_INT >= 33) {
+            b.addRoute("0.0.0.0", 0)
+            split.excluded.forEach { b.excludeRoute(android.net.IpPrefix(java.net.InetAddress.getByName(it.host), it.prefix)) }
+        } else split.routes.forEach { b.addRoute(it.host, it.prefix) }
+        // with a split no IPv6 at all: no address, no ::/0, so no AAAA lookup or game lobby goes through WARP
+        if (split.ipv6 && acc.v6.isNotBlank()) {
             b.addAddress(acc.v6.substringBefore('/'), 128)
             b.addRoute("::", 0)
         }
         // the DNS the user chose and nothing else (no Cloudflare fallback): the same list goes to the core
-        Kanki.dnsFor(this, o).forEach { b.addDnsServer(it) }
+        split.dns.forEach { b.addDnsServer(it) }
+        Engine.note(SplitTunnelRoutes.logLine(split, PrivateDns.mode(this)) +
+            if (split.active) " | routes: ${if (Build.VERSION.SDK_INT >= 33) "excludeRoute" else "${split.routes.size} blocks"}" else "")
         // the core's own sockets go to Cloudflare directly, never back into the TUN
         runCatching { b.addDisallowedApplication(packageName) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) b.setMetered(false)

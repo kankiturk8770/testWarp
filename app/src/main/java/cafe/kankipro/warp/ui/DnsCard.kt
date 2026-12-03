@@ -36,6 +36,8 @@ import cafe.kankipro.warp.core.DnsProfile
 import cafe.kankipro.warp.core.DnsStore
 import cafe.kankipro.warp.core.EndpointStore
 import cafe.kankipro.warp.core.NetKind
+import cafe.kankipro.warp.core.PrivateDns
+import cafe.kankipro.warp.core.SplitTunnelRoutes
 import cafe.kankipro.warp.core.SharedPrefsKv
 
 /**
@@ -43,11 +45,22 @@ import cafe.kankipro.warp.core.SharedPrefsKv
  * addresses; the user's own can be edited or deleted, and a small form adds one (checked before saving).
  */
 @Composable
-fun DnsCard(selected: String, enabled: Boolean, onPick: (String) -> Unit) {
+fun DnsCard(
+    selected: String,
+    enabled: Boolean,
+    direct: Boolean,
+    onDirect: (Boolean) -> Unit,
+    privateDns: String? = null,
+    onPick: (String) -> Unit,
+) {
     val ctx = LocalContext.current
     val store = remember { DnsStore(SharedPrefsKv.of(ctx)) }
     var version by remember { mutableIntStateOf(0) }
     val all = remember(version) { store.all() }
+    val chosen = all.firstOrNull { it.id == selected } ?: DnsStore.BUILT_IN[0]
+    val plan = remember(chosen, direct) { SplitTunnelRoutes.plan(chosen, direct) }
+    // read again every time the card is drawn: the user may have just come back from the phone's settings
+    val pdns = privateDns ?: remember(selected, version) { PrivateDns.mode(ctx) }
     var editing by remember { mutableStateOf<DnsProfile?>(null) }
     var adding by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -88,6 +101,19 @@ fun DnsCard(selected: String, enabled: Boolean, onPick: (String) -> Unit) {
                 }
                 Box16(on)
             }
+        }
+        if (!chosen.isBuiltIn) {
+            Spacer(Modifier.height(4.dp))
+            Toggle("مسیر مستقیم (رفع تحریم بازی)", direct, enabled, onDirect)
+        }
+        if (plan.active) {
+            Text(ltr(plan.excluded.joinToString("  ")), style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.ok)
+            Text("این آدرس‌ها مستقیم از اینترنت خود گوشی می‌روند؛ بقیه (بازی هم) داخل تونل. IPv6 خاموش.",
+                style = T.small.copy(fontSize = 11.sp), color = K.rose)
+        }
+        if (chosen.id != DnsStore.DEFAULT_ID && chosen.id != "adguard" && PrivateDns.blocks(pdns)) {
+            Spacer(Modifier.height(4.dp))
+            Text(PrivateDns.WARNING, style = T.small.copy(fontSize = 11.sp), color = K.ember)
         }
         Spacer(Modifier.height(6.dp))
         if (adding || editing != null) {

@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
@@ -232,6 +233,28 @@ class ShotsTest {
 
     @Test fun settingsDns() = shot("5a-settings-dns", ConnState(), Tab.SETTINGS) {
         rule.onNodeWithText("DNS").performClick()
+    }
+
+    @Test fun dnsSplitCard() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val custom = cafe.kankipro.warp.core.DnsStore(cafe.kankipro.warp.core.SharedPrefsKv.of(ctx)).add("رادار گیم", "10.202.10.10", "10.202.10.11").getOrThrow()
+        part("5e-dns-split") { DnsCard(custom.id, true, true, {}, privateDns = "hostname") {} }
+        rule.onNodeWithText("مسیر مستقیم (رفع تحریم بازی)").assertExists()
+        rule.onNodeWithText("10.202.0.0/16", substring = true).assertExists()
+        rule.onNodeWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertExists()
+    }
+
+    @Test fun dnsElectroPrivateOff() {
+        part("5f-dns-electro") { DnsCard("electro", true, true, {}, privateDns = "off") {} }
+        rule.onNodeWithText("78.157.42.0/24", substring = true).assertExists()
+        // a built-in has no switch, and Private DNS off means no warning
+        rule.onAllNodesWithText("مسیر مستقیم (رفع تحریم بازی)").assertCountEquals(0)
+        rule.onAllNodesWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertCountEquals(0)
+    }
+
+    @Test fun dnsCloudflareNoSplit() {
+        part("5g-dns-cloudflare") { DnsCard("cloudflare", true, true, {}, privateDns = "hostname") {} }
+        rule.onAllNodesWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertCountEquals(0)
     }
 
     @Test fun settingsAntiFilter() = shot("5c-settings-filter", ConnState(), Tab.SETTINGS, Options(fragment = true, frag = cafe.kankipro.warp.core.Frag.TINY)) {

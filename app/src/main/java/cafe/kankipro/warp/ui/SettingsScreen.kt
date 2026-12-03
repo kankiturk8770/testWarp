@@ -87,11 +87,11 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
         Spacer(Modifier.height(14.dp))
 
         Fold("DNS", Ic.globe, K.gold, "${dns.name} · ${options.ip.title}${if (options.doh) " · DoH" else ""}", open and DNS != 0, { toggle(DNS) }) {
-            DnsCard(options.dnsId, on) { onOptions(options.copy(dnsId = it)) }
+            DnsCard(options.dnsId, on, options.dnsDirect, { onOptions(options.copy(dnsDirect = it)) }) { onOptions(options.copy(dnsId = it)) }
             Spacer(Modifier.height(10.dp))
             Section("نوع آی‌پی") { Choice(IpFamily.entries, options.ip, { it.title }, on) { onOptions(options.copy(ip = it)) } }
             Toggle("DNS رمزشده (DoH) داخل تونل", options.doh, on) { onOptions(options.copy(doh = it)) }
-            Hint("پرسش‌های DNS گوشی با HTTPS داخل تونل می‌رود؛ هیچ DNS بی‌رمزی بیرون نمی‌رود.")
+            Hint("پرسش‌های DNS گوشی با HTTPS داخل تونل می‌رود؛ هیچ DNS بی‌رمزی بیرون نمی‌رود. فقط با DNS کلادفلر؛ با شکن، الکترو و DNS دلخواه مستقیم خاموش می‌ماند.")
         }
 
         Fold("تنظیمات گیمر", Ic.gamepad, K.amber, "${options.gameJunk.title} · MTU ${mtuTitle(options.mtu)}", open and GAMER != 0, { toggle(GAMER) }) {
@@ -317,7 +317,7 @@ private fun <E> Choice(items: List<E>, selected: E, name: (E) -> String, enabled
 }
 
 @Composable
-private fun Toggle(title: String, value: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+internal fun Toggle(title: String, value: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = T.body, color = K.champagne, modifier = Modifier.weight(1f))
         Switch(
