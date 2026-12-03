@@ -60,8 +60,11 @@ object Scanner {
     /** The reserved QUIC version of the probe (RFC 9000 §15: 0x?a?a?a?a never names a real one). */
     const val PROBE_VERSION = 0x0a0a0a0a
 
-    /** Packet loss 0 first, then the lowest round trip, then the lowest jitter; the endpoint breaks a tie. */
-    val RANK: Comparator<WgScan.Hit> = compareBy<WgScan.Hit>({ it.lossPct != 0 }, { it.pingMs }, { it.jitterMs }, { it.endpoint })
+    /**
+     * Measured rows before rows added by hand and never measured (samples 0), then packet loss 0 first,
+     * the lowest round trip, the lowest jitter; the endpoint breaks a tie.
+     */
+    val RANK: Comparator<WgScan.Hit> = compareBy<WgScan.Hit>({ it.samples == 0 }, { it.lossPct != 0 }, { it.pingMs }, { it.jitterMs }, { it.endpoint })
 
     fun rank(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.sortedWith(RANK)
 

@@ -9,9 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -69,62 +67,6 @@ func withAPIDial(ctx context.Context, d func(context.Context, string, string) (n
 func apiDialFrom(ctx context.Context) func(context.Context, string, string) (net.Conn, error) {
 	d, _ := ctx.Value(apiDialKey{}).(func(context.Context, string, string) (net.Conn, error))
 	return d
-}
-
-// ------------------------------------------------------------ Zero Trust: service token
-
-// TeamTokenFromService signs in to a Zero Trust team with a service token (the Client ID and
-// Secret made under Access → Service Auth) and returns the enrolment token the WARP client
-// would get from the team's login page. team is the team's name (<team>.cloudflareaccess.com).
-func TeamTokenFromService(ctx context.Context, team, clientID, secret string) (string, error) {
-	team = strings.TrimSuffix(strings.TrimSpace(team), ".cloudflareaccess.com")
-	if team == "" || clientID == "" || secret == "" {
-		return "", errors.New("team name, client id and client secret are all needed")
-	}
-	host := team + ".cloudflareaccess.com"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/warp", nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("CF-Access-Client-Id", clientID)
-	req.Header.Set("CF-Access-Client-Secret", secret)
-	req.Header.Set("User-Agent", "okhttp/3.12.1")
-	o := currentAPIOpts()
-	rsp, body, err := httpsDo(ctx, httpsTarget{Host: host, Print: o.Print, Frag: o.Frag, Dial: apiDialFrom(ctx)}, req, 256<<10)
-	if err != nil {
-		return "", err
-	}
-	if tok := tokenFromLocation(rsp.Header.Get("Location")); tok != "" {
-		return tok, nil
-	}
-	for _, c := range rsp.Cookies() {
-		if c.Name == "CF_Authorization" && c.Value != "" {
-			return c.Value, nil
-		}
-	}
-	if tok := tokenFromLocation(string(body)); tok != "" {
-		return tok, nil
-	}
-	return "", fmt.Errorf("team %s did not hand out a token for this service token (http %d)", team, rsp.StatusCode)
-}
-
-// tokenFromLocation finds token=… in a redirect such as com.cloudflare.warp://…/auth?token=…
-func tokenFromLocation(s string) string {
-	i := strings.Index(s, "token=")
-	if i < 0 {
-		return ""
-	}
-	v := s[i+len("token="):]
-	if j := strings.IndexAny(v, "&\"' <\n"); j >= 0 {
-		v = v[:j]
-	}
-	if u, err := url.QueryUnescape(v); err == nil {
-		v = u
-	}
-	if strings.Count(v, ".") != 2 {
-		return ""
-	}
-	return v
 }
 
 // ------------------------------------------------------------ the old core's accounts

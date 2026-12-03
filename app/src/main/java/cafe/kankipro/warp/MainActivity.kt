@@ -59,7 +59,11 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize().background(K.night).safeDrawingPadding()) {
                     App(
                         options = options,
-                        onOptions = { options = it; Prefs.save(this@MainActivity, it) },
+                        onOptions = {
+                            // another mode, protocol or Z switch: the last error was not about this one
+                            if (Engine.scopeChanged(options, it)) { Engine.clearError(); ZeroTrust.clearError() }
+                            options = it; Prefs.save(this@MainActivity, it)
+                        },
                         onToggle = { toggle() },
                         initialTab = if (fromLink) Tab.SETTINGS else Tab.HOME,
                         // every scan (IP test and the gamer bar): our core checks the best ones in the app itself, no VPN needed
@@ -103,6 +107,7 @@ class MainActivity : ComponentActivity() {
      */
     private fun scan(job: ScanJob, list: List<String>?) {
         val s = Engine.state.value
+        if (s.phase == Phase.ERROR) Engine.clearError()
         if (s.phase != Phase.RUNNING && s.phase != Phase.CONNECTING) {
             IpTest.start(applicationContext, job, list)
             return

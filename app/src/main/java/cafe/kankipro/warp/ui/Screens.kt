@@ -125,7 +125,8 @@ fun App(
                     Tab.LOG -> LogScreen(options)
                 }
             }
-            NavBar(tab, options.gamer) { tab = it }
+            // an error belongs to the screen it happened on: another tab clears it
+            NavBar(tab, options.gamer) { if (it != tab) Engine.clearError(); tab = it }
         }
     }
 }
@@ -162,10 +163,13 @@ private fun Home(
     options: Options, onOptions: (Options) -> Unit, onToggle: () -> Unit, onScan: (ScanJob, List<String>?) -> Unit,
     onReserve: () -> Unit, onIpTest: () -> Unit,
 ) {
-    val s by Engine.state.collectAsState()
+    val raw by Engine.state.collectAsState()
     val ctx = LocalContext.current
     val lists by IpTest.state.collectAsState()
     LaunchedEffect(Unit) { IpTest.load(ctx) }
+    // the error shows only on the mode, protocol and route it happened on (never Z's on the normal screen)
+    val here = cafe.kankipro.warp.core.ErrScope.of(options, gameZ(options, ctx))
+    val s = if (raw.phase == Phase.ERROR && raw.errorFor(here) == null) ConnState() else raw
     val running = s.phase == Phase.RUNNING
     val free = s.phase == Phase.IDLE || s.phase == Phase.ERROR
     val gamer = if (running || s.phase == Phase.CONNECTING) s.gamer else options.gamer
@@ -198,7 +202,7 @@ private fun Home(
                 InfoGrid(s)
                 Spacer(Modifier.height(14.dp))
             }
-            if (gamer) GamerControls(options, free, onOptions, lists, onScan) { sheet = true }
+            if (gamer) GamerControls(options, free, onOptions, lists, onIpTest) { sheet = true }
             else ProtocolGrid(options, free, onOptions, lists, onReserve)
             Spacer(Modifier.height(20.dp))
         }
@@ -216,6 +220,13 @@ private fun Home(
     }
 }
 
+/** The list connect reads now: the gamer's engine and route, or the normal protocol (Iran mode starts on Masque H2). */
+internal fun activeCategory(o: Options, z: Boolean): cafe.kankipro.warp.core.Category? = when {
+    o.gamer -> cafe.kankipro.warp.core.Category.gamer(o.gameTransport, z)
+    o.iran -> cafe.kankipro.warp.core.Category.NORMAL_H2
+    else -> cafe.kankipro.warp.core.Category.normal(o.transport)
+}
+
 /** «مسیر Z» is on: the switch is on and a Zero Trust team is joined. */
 internal fun gameZ(o: Options, ctx: Context): Boolean = o.gameZ && ZeroTrust.team(ctx) != null
 
@@ -227,7 +238,7 @@ private fun StatusStrip(s: ConnState, options: Options) {
     val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId).name }
     val z = options.gamer && gameZ(options, ctx)
     val what = when {
-        options.gamer -> if (z) "مسیر Z" else "مسیر عادی"
+        options.gamer -> rtl(if (z) "مسیر Z" else "مسیر عادی")
         s.phase == Phase.RUNNING && s.transport != null -> shortName(s.transport)
         options.iran -> "حالت ایران"
         else -> shortName(options.transport)
@@ -310,16 +321,18 @@ private fun Status(s: ConnState, options: Options, lists: IpTest.State) {
                 style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Phase.CONNECTING -> Text(s.message, style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Phase.ERROR -> Text(s.error.orEmpty(), style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Phase.ERROR -> Text(s.error.orEmpty(), style = T.strong.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr), color = K.ember,
+            textAlign = TextAlign.Center, maxLines = 1)
         else -> {
             val line = if (options.gamer) {
                 val cat = cafe.kankipro.warp.core.Category.gamer(options.gameTransport, gameZ(options, ctx))
                 val ep = lists.chosen(cat)
                 val top = lists.of(cat).firstOrNull { it.endpoint == ep }
                 when {
+                    top != null && top.unmeasured -> ltr(top.endpoint) + "  ·  بدون سنجش"
                     top != null -> destination(top.colo, top.pingMs) + "  ·  لرزش ${fa(top.jitterMs)}"
                     lists.reserveOf(cat).isNotEmpty() -> "${fa(lists.reserveOf(cat).size)} آی‌پی در مخزن ذخیره"
-                    else -> "اول سرورهای گیم را اسکن کن"
+                    else -> "انتخاب خودکار هنگام اتصال"
                 }
             } else {
                 if (options.iran) "حالت ایران · Masque H2 ← Amnezia ← Gool"
@@ -538,7 +551,7 @@ internal fun percent(done: Int, total: Int) = if (total <= 0) "۰٪" else fa((do
 internal fun Badge(text: String, color: Color) {
     Box(
         Modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 1.dp)
-    ) { Text(text, style = T.small.copy(textDirection = TextDirection.Ltr, fontSize = 11.sp), color = color, maxLines = 1) }
+    ) { Text(text, style = T.small.copy(textDirection = TextDirection.Content, fontSize = 11.sp), color = color, maxLines = 1) }
 }
 
 @Composable
@@ -551,51 +564,70 @@ internal fun SmallButton(text: String, color: Color, enabled: Boolean, onClick: 
 }
 
 /**
- * The gamer's controls under the button, nothing of the scanner: the engine as capsules, «مسیر Z»
- * beside them once a team is joined, and one card with the chosen server (a tap opens the list).
+ * The gamer's controls under the button: the engine as capsules, one slim «مسیر Z» bar (locked 🔒 until
+ * a team is active: a tap opens «فعال‌سازی مسیر Z»), a small «تست آی‌پی» key to this route's list, and one
+ * card with the chosen server (a tap opens the list). No scan key here: connect fills an empty list itself.
  */
 @Composable
-private fun GamerControls(options: Options, enabled: Boolean, onOptions: (Options) -> Unit, lists: IpTest.State, onScan: (ScanJob, List<String>?) -> Unit, onOpen: () -> Unit) {
+private fun GamerControls(options: Options, enabled: Boolean, onOptions: (Options) -> Unit, lists: IpTest.State, onIpTest: () -> Unit, onOpen: () -> Unit) {
     val ctx = LocalContext.current
-    val team = remember(lists.lists) { ZeroTrust.team(ctx) }
+    val zt by ZeroTrust.state.collectAsState()
+    val team = remember(lists.lists, zt.step) { ZeroTrust.team(ctx) }
     val t = options.gameTransport
     val z = team != null && options.gameZ
-    val launch = scanLauncher(onScan)
+    var asking by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth()) {
         PillRow(listOf(Transport.WIREGUARD to "WireGuard", Transport.AMNEZIA to "Amnezia", Transport.MASQUE_H3 to "Masque H3"), t, if (z) K.z else K.amber, enabled) {
             onOptions(options.copy(gameTransport = it))
         }
-        if (team != null) {
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(if (z) K.z.copy(alpha = 0.14f) else K.wine)
-                    .border(1.dp, if (z) K.z else K.wineLine, RoundedCornerShape(19.dp))
-                    .clickable(enabled = enabled) { onOptions(options.copy(gameZ = !options.gameZ)) }
-                    .heightIn(min = 44.dp).padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Ic.lock, null, tint = if (z) K.z else K.rose, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("مسیر Z", style = T.strong.copy(fontSize = 14.sp), color = if (z) K.z else K.champagne)
-                Spacer(Modifier.width(6.dp))
-                Text(if (z) "سرورهای Zero Trust" else "خاموش", style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1,
-                    modifier = Modifier.weight(1f), overflow = TextOverflow.Ellipsis)
-                Switch(z, null, enabled = enabled, modifier = Modifier.size(width = 40.dp, height = 22.dp),
-                    colors = SwitchDefaults.colors(checkedTrackColor = K.z, checkedThumbColor = K.champagne, uncheckedTrackColor = K.wineLine, uncheckedThumbColor = K.rose, uncheckedBorderColor = K.wineLine))
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ZBar(Modifier.weight(1f), team != null, z, enabled) {
+                if (team == null) asking = true else onOptions(options.copy(gameZ = !options.gameZ))
             }
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier.height(36.dp).clip(RoundedCornerShape(18.dp)).border(1.dp, K.wineLine, RoundedCornerShape(18.dp))
+                    .clickable(onClick = onIpTest).padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text("تست آی‌پی", style = T.small.copy(fontSize = 12.sp), color = if (z) K.z else K.amber, maxLines = 1) }
         }
         Spacer(Modifier.height(12.dp))
         val cat = cafe.kankipro.warp.core.Category.gamer(t, z)
-        ServerCard(cat, lists, z, enabled, onOpen) { launch(ScanJob.gamer(t, z, fast = true), null) }
+        ServerCard(cat, lists, z, onOpen)
+    }
+    if (asking) ZDialog(onClose = { asking = false }) {
+        asking = false
+        onOptions(options.copy(gameZ = true))
+    }
+}
+
+/** «مسیر Z» in one slim line: a lock (closed until a team is active), the name kept right-to-left, a switch. */
+@Composable
+private fun ZBar(modifier: Modifier, unlocked: Boolean, on: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier.height(36.dp).clip(RoundedCornerShape(18.dp)).background(if (on) K.z.copy(alpha = 0.14f) else K.wine)
+            .border(1.dp, if (on) K.z else K.wineLine, RoundedCornerShape(18.dp))
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(if (unlocked) Ic.lockOpen else Ic.lock, null, tint = if (on) K.z else K.rose, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(rtl("مسیر Z"), style = T.strong.copy(fontSize = 13.sp, textDirection = TextDirection.Rtl), color = if (on) K.z else K.champagne,
+            maxLines = 1, modifier = Modifier.weight(1f))
+        Switch(on, null, enabled = enabled && unlocked, modifier = Modifier.size(width = 36.dp, height = 20.dp),
+            colors = SwitchDefaults.colors(checkedTrackColor = K.z, checkedThumbColor = K.champagne, uncheckedTrackColor = K.wineLine,
+                uncheckedThumbColor = K.rose, uncheckedBorderColor = K.wineLine, disabledUncheckedTrackColor = K.wineLine,
+                disabledUncheckedThumbColor = K.rose.copy(alpha = 0.6f), disabledUncheckedBorderColor = K.wineLine))
     }
 }
 
 /**
  * The chosen server, one glass card: flag, city, ip:port, a coloured ping chip, loss, and a small Z or
- * «عادی» tag. Nothing saved yet: one clean «اسکن سرورهای گیم» button instead.
+ * «عادی» tag. Nothing saved yet: «انتخاب خودکار هنگام اتصال» (connect scans this route's own pool).
  */
 @Composable
-private fun ServerCard(cat: cafe.kankipro.warp.core.Category, lists: IpTest.State, z: Boolean, enabled: Boolean, onOpen: () -> Unit, onScan: () -> Unit) {
+private fun ServerCard(cat: cafe.kankipro.warp.core.Category, lists: IpTest.State, z: Boolean, onOpen: () -> Unit) {
     val accent = if (z) K.z else K.amber
     val top = lists.of(cat)
     val reserve = lists.reserveOf(cat)
@@ -608,7 +640,7 @@ private fun ServerCard(cat: cafe.kankipro.warp.core.Category, lists: IpTest.Stat
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("سرور انتخابی", style = T.small.copy(fontSize = 11.sp), color = K.rose, modifier = Modifier.weight(1f))
-            Badge(if (z) "Z" else "عادی", accent)
+            Badge(if (z) rtl("مسیر Z") else "عادی", accent)
             Spacer(Modifier.width(6.dp))
             Icon(Ic.chevronDown, null, tint = K.rose, modifier = Modifier.size(18.dp))
         }
@@ -633,23 +665,25 @@ private fun ServerCard(cat: cafe.kankipro.warp.core.Category, lists: IpTest.Stat
                 }
             }
             reserve.isNotEmpty() -> Text("${fa(reserve.size)} آی‌پی در مخزن ذخیره؛ لمس کن", style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
-            else -> {
-                Text("هنوز سروری برای این مسیر ذخیره نشده", style = T.small, color = K.rose)
-                Spacer(Modifier.height(10.dp))
-                ActionButton("اسکن سرورهای گیم", Ic.radar, accent, filled = true, enabled = enabled, modifier = Modifier.fillMaxWidth(), onClick = onScan)
-            }
+            else -> Text("انتخاب خودکار هنگام اتصال", style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
         }
     }
 }
 
 /** «افت ۰٪ · لرزش ۳» for a measured row; a gateway known only from a real connection says so instead. */
-internal fun lossLine(h: WgScan.Hit): String =
-    if (h.lossMeasured) "افت ${fa(h.lossPct)}٪ · لرزش ${fa(h.jitterMs)}" else "وصل شده با اتصال واقعی"
+internal fun lossLine(h: WgScan.Hit): String = when {
+    h.unmeasured -> "اضافه‌شده بدون سنجش"
+    h.lossMeasured -> "افت ${fa(h.lossPct)}٪ · لرزش ${fa(h.jitterMs)}"
+    else -> "وصل شده با اتصال واقعی"
+}
 
+/** The round trip, coloured; a row added without measuring ([EndpointStore.UNMEASURED_RTT]) shows «—», never a number. */
 @Composable
 internal fun PingChip(ms: Int) {
-    Box(Modifier.clip(RoundedCornerShape(10.dp)).background(pingColor(ms).copy(alpha = 0.16f)).padding(horizontal = 10.dp, vertical = 4.dp)) {
-        Text("$ms ms", style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = pingColor(ms), maxLines = 1)
+    val known = ms < cafe.kankipro.warp.core.EndpointStore.UNMEASURED_RTT
+    val c = if (known) pingColor(ms) else K.rose
+    Box(Modifier.clip(RoundedCornerShape(10.dp)).background(c.copy(alpha = 0.16f)).padding(horizontal = 10.dp, vertical = 4.dp)) {
+        Text(if (known) "$ms ms" else "—", style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = c, maxLines = 1)
     }
 }
 
@@ -670,9 +704,13 @@ private fun LogScreen(options: Options) {
     }
     LaunchedEffect(lines.size) { if (lines.isNotEmpty()) list.scrollToItem(lines.size - 1) }
     val loaded = remember(lines.size) { lines.any { "kanki core loaded" in it } }
-    val reserve = remember(lines.size, s.phase) { cafe.kankipro.warp.core.EndpointStore.of(ctx).reserveCount() }
     val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId) }
     val gamer = s.gamer || options.gamer
+    // the reserve of the list connect uses now (this mode, protocol and route on this network), not all lists together
+    val active = activeCategory(options.copy(gamer = gamer), gamer && gameZ(options, ctx))
+    val reserve = remember(lines.size, s.phase, active) {
+        active?.let { cafe.kankipro.warp.core.EndpointStore.of(ctx).reserve(it, cafe.kankipro.warp.core.NetKind.of(ctx)).size } ?: 0
+    }
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("گزارش", style = T.title, color = K.champagne)
@@ -696,7 +734,7 @@ private fun LogScreen(options: Options) {
             EngLine("پروتکل", (s.transport ?: if (options.gamer) options.gameTransport else options.transport).let { shortName(it) } +
                 if (gamer && gameZ(options, ctx)) " · Z" else "")
             EngLine("دروازه", s.gateway.ifBlank { "—" }, ltr = true)
-            EngLine("مخزن ذخیره", "${fa(reserve)} آی‌پی")
+            EngLine("مخزن ذخیره", "${fa(reserve)} آی‌پی" + (active?.let { " · " + listName(it) } ?: ""))
             EngLine("DNS", "${dns.name} · ${dns.servers.joinToString(" ")}", ltr = false)
         }
         Spacer(Modifier.height(10.dp))
@@ -767,6 +805,9 @@ fun bytes(b: Long): String = when {
 
 /** Keeps a Latin run (a size, an address) in one piece inside Persian text. */
 fun ltr(s: String): String = "\u2066$s\u2069"
+
+/** Keeps a Persian label with a Latin letter («مسیر Z») right-to-left wherever it sits (never «Z مسیر»). */
+fun rtl(s: String): String = "\u2067$s\u2069"
 
 fun clock(sec: Long): String = "%02d:%02d:%02d".format(sec / 3600, sec / 60 % 60, sec % 60)
 

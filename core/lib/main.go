@@ -61,7 +61,7 @@ func asciiJSON(b []byte) string {
 }
 
 func fail(err error) *C.char {
-	return reply(map[string]any{"ok": false, "error": err.Error(), "error_fa": core.Persian(err.Error())})
+	return reply(map[string]any{"ok": false, "error": err.Error(), "error_fa": core.Persian(err.Error()), "code": core.ErrCode(err)})
 }
 
 //export kanki_free
@@ -115,10 +115,13 @@ func kanki_stop() {
 func kanki_log() *C.char { return C.CString(core.DrainLog()) }
 
 type regRequest struct {
-	Kind      string `json:"kind"`
-	Path      string `json:"path"`
-	TeamToken string `json:"team_token,omitempty"`
-	Team      string `json:"team,omitempty"`
+	// "wg", "masque", or "team": a Zero Trust team's WireGuard device at path and its MASQUE
+	// device at masque_path (either path empty: that one is skipped)
+	Kind       string `json:"kind"`
+	Path       string `json:"path"`
+	MasquePath string `json:"masque_path,omitempty"`
+	TeamToken  string `json:"team_token,omitempty"`
+	Team       string `json:"team,omitempty"`
 	// a Zero Trust service token instead of the login page's token
 	ServiceID     string `json:"service_id,omitempty"`
 	ServiceSecret string `json:"service_secret,omitempty"`
@@ -168,24 +171,51 @@ func kanki_register(req *C.char) *C.char {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.TimeoutS)*time.Second)
 	defer cancel()
-	if r.ServiceID != "" {
-		tok, err := core.TeamTokenFromService(ctx, r.Team, r.ServiceID, r.ServiceSecret)
-		if err != nil {
-			return fail(err)
+	regOne := func(ctx context.Context, kind, path, tok, team string) (*core.Account, error) {
+		if r.Via != "" {
+			return core.RegisterThrough(ctx, r.Via, r.ViaH2, kind, path, tok, team)
 		}
-		r.TeamToken = tok
+		return core.Register(ctx, kind, path, tok, team)
 	}
-	var a *core.Account
-	var err error
-	if r.Via != "" {
-		a, err = core.RegisterThrough(ctx, r.Via, r.ViaH2, r.Kind, r.Path, r.TeamToken, r.Team)
-	} else {
-		a, err = core.Register(ctx, r.Kind, r.Path, r.TeamToken, r.Team)
+	token := func(ctx context.Context) (string, error) {
+		if r.ServiceID != "" {
+			// a fresh enrolment token for every device
+			return core.TeamTokenFromService(ctx, r.Team, r.ServiceID, r.ServiceSecret)
+		}
+		return r.TeamToken, nil
 	}
+	if r.Kind == "team" {
+		res, err := core.RegisterTeam(ctx, r.Team, r.Path, r.MasquePath, token, regOne)
+		out := map[string]any{"ok": err == nil, "team": core.TeamName(r.Team)}
+		if res != nil {
+			out["wg"] = deviceReply(r.Path, res.WG, res.WGErr)
+			out["masque"] = deviceReply(r.MasquePath, res.Masque, res.MasqueErr)
+		}
+		if err != nil {
+			out["error"], out["error_fa"], out["code"] = err.Error(), core.Persian(err.Error()), core.ErrCode(err)
+		}
+		return reply(out)
+	}
+	tok, err := token(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	a, err := regOne(ctx, r.Kind, r.Path, tok, r.Team)
 	if err != nil {
 		return fail(err)
 	}
 	return reply(map[string]any{"ok": true, "v4": a.V4, "v6": a.V6})
+}
+
+// deviceReply says how one device of a team registration came out.
+func deviceReply(path string, a *core.Account, err error) map[string]any {
+	switch {
+	case path == "":
+		return map[string]any{"ok": false, "skipped": true}
+	case err != nil:
+		return map[string]any{"ok": false, "error": err.Error(), "code": core.ErrCode(err)}
+	}
+	return map[string]any{"ok": true, "v4": a.V4, "v6": a.V6, "endpoint": a.EndpointV4}
 }
 
 // kanki_scan probes gateways and answers with those that answered, fastest first. It blocks

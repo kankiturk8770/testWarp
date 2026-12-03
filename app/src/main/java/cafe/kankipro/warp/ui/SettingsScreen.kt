@@ -67,7 +67,7 @@ import cafe.kankipro.warp.core.TlsPrint
 
 /**
  * «تنظیمات»: five folding cards, each with its icon, title and a one-line summary of what is set,
- * so the page stays short: DNS and the gamer's open, the rest closed. One MTU for every mode (in
+ * so the page stays short: all closed at the start, and what is opened stays open across tabs. One MTU for every mode (in
  * the gamer's card, where it matters most); the account card shows what is saved and how big the
  * reserve pools and backups are, with clear buttons that ask first.
  */
@@ -77,8 +77,9 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
     val ctx = LocalContext.current
     val locked = s.phase == Phase.CONNECTING || s.phase == Phase.RUNNING
     val on = !locked
-    var open by rememberSaveable { mutableIntStateOf(OPEN_DEFAULT) }
-    fun toggle(bit: Int) { open = open xor bit }
+    // kept for the whole run of the app (not per visit), so going to another tab and back keeps it
+    val open = SettingsFolds.open
+    fun toggle(bit: Int) = SettingsFolds.toggle(bit)
     val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("تنظیمات", style = T.title, color = K.champagne)
@@ -145,7 +146,22 @@ private const val GAMER = 2
 private const val NORMAL = 4
 private const val ANTI = 8
 private const val ACCOUNT = 16
-private const val OPEN_DEFAULT = DNS or GAMER
+
+/** Which settings cards are open, for the whole app run; all five closed at the start. */
+internal object SettingsFolds {
+    const val DEFAULT = 0
+    var open by mutableIntStateOf(DEFAULT)
+        private set
+    fun toggle(bit: Int) { open = open xor bit }
+    fun isOpen(bit: Int) = open and bit != 0
+    /** For tests: back to the start. */
+    fun reset() { open = DEFAULT }
+    const val CARD_DNS = DNS
+    const val CARD_GAMER = GAMER
+    const val CARD_NORMAL = NORMAL
+    const val CARD_ANTI = ANTI
+    const val CARD_ACCOUNT = ACCOUNT
+}
 
 internal fun mtuTitle(m: Int): String = if (m == 0) "خودکار هوشمند" else fa(m)
 
@@ -244,8 +260,8 @@ private fun Fold(title: String, icon: ImageVector, color: Color, summary: String
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = T.strong, color = K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(summary, style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = T.strong, color = K.champagne)
+                Text(summary, style = T.small.copy(fontSize = 11.sp), color = K.rose)
             }
             Icon(if (expanded) Ic.up else Ic.down, null, tint = K.rose, modifier = Modifier.size(20.dp))
         }
@@ -262,7 +278,7 @@ private fun Hint(text: String) = Text(text, style = T.small.copy(fontSize = 11.s
 @Composable
 private fun KeyLine(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = T.small, color = K.rose, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, style = T.small, color = K.rose, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
         Text(value, style = T.small.copy(textDirection = TextDirection.Ltr), color = K.champagne, maxLines = 1)
     }
@@ -276,22 +292,26 @@ private fun Section(title: String, content: @Composable () -> Unit) {
     Spacer(Modifier.height(6.dp))
 }
 
-/** A capsule of equal segments; the chosen one is filled. */
+/**
+ * Chips that wrap onto the next line when they do not fit (never cut with «…»); the chosen one is
+ * filled. No frame around them: the card is the only frame.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun <E> Choice(items: List<E>, selected: E, name: (E) -> String, enabled: Boolean, onPick: (E) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(K.night)
-            .border(1.dp, K.wineLine, RoundedCornerShape(20.dp)).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         items.forEach { e ->
             val sel = e == selected
             Box(
-                Modifier.weight(1f).heightIn(min = 36.dp).clip(RoundedCornerShape(17.dp))
-                    .background(if (sel) K.gold else Color.Transparent)
-                    .clickable(enabled = enabled) { onPick(e) }.padding(horizontal = 2.dp),
+                Modifier.heightIn(min = 34.dp).clip(RoundedCornerShape(17.dp))
+                    .background(if (sel) K.gold else K.night)
+                    .clickable(enabled = enabled) { onPick(e) }.padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(name(e), style = T.small.copy(fontSize = 12.sp), color = if (sel) K.night else K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            ) { Text(name(e), style = T.small.copy(fontSize = 12.sp), color = if (sel) K.night else K.champagne, maxLines = 1, softWrap = false) }
         }
     }
 }

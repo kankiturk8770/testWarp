@@ -338,6 +338,9 @@ func apiCall(ctx context.Context, method, path, token string, headers map[string
 	if err != nil {
 		return err
 	}
+	if apiTest != nil {
+		return apiTest(ctx, method, path, token, headers, raw, out)
+	}
 	var last error
 	for _, t := range apiTargets() {
 		if ctx.Err() != nil {
@@ -356,6 +359,9 @@ func apiCall(ctx context.Context, method, path, token string, headers map[string
 	}
 	return fmt.Errorf("cloudflare api unreachable: %w", last)
 }
+
+// apiTest, set by tests only, answers the API calls from a local server instead of Cloudflare's.
+var apiTest func(ctx context.Context, method, path, token string, headers map[string]string, raw []byte, out any) error
 
 type apiError struct {
 	Status int

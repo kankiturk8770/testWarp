@@ -80,6 +80,47 @@ object Kanki {
         }
     }
 
+    /** How one device of a team registration came out. */
+    data class Device(val ok: Boolean, val skipped: Boolean, val v4: String, val endpoint: String, val code: String, val detail: String)
+
+    /** A team registration's reply: each device, and the error that stopped it (if one did). */
+    data class TeamReply(val ok: Boolean, val wg: Device?, val masque: Device?, val code: String, val detail: String)
+
+    /** Reads the core's reply of a team registration (pure, tested). */
+    fun teamReply(raw: String?): TeamReply {
+        val j = runCatching { JSONObject(raw ?: "{}") }.getOrElse { JSONObject() }
+        fun dev(o: JSONObject?): Device? = o?.let {
+            Device(it.optBoolean("ok"), it.optBoolean("skipped"), it.optString("v4"), it.optString("endpoint"),
+                it.optString("code"), it.optString("error"))
+        }
+        return TeamReply(j.optBoolean("ok"), dev(j.optJSONObject("wg")), dev(j.optJSONObject("masque")),
+            j.optString("code").ifBlank { if (j.optBoolean("ok")) "" else Err.CORE_ERROR }, j.optString("error"))
+    }
+
+    /**
+     * Registers a Zero Trust team's devices with our core: WireGuard (team-<team>.json) when [wg], MASQUE
+     * with its own certificate (team-<team>-masque.json) when [masque]. With a service token ([serviceId],
+     * [serviceSecret]) the core fetches a fresh enrolment token for each; else [token] (the browser's) is used.
+     */
+    suspend fun registerTeam(
+        ctx: Context, team: String, wg: Boolean, masque: Boolean,
+        token: String = "", serviceId: String = "", serviceSecret: String = "", timeoutS: Int = 150,
+    ): TeamReply = withContext(Dispatchers.IO) {
+        if (!available()) return@withContext TeamReply(false, null, null, Err.CORE_NOT_LOADED, "core not loaded: ${Native.kankiError}")
+        registering.withLock {
+            val req = JSONObject().put("kind", "team").put("team", team).put("timeout_s", timeoutS)
+                .put("path", if (wg) File(dir(ctx), ZeroTrust.wgName(team)).absolutePath else "")
+                .put("masque_path", if (masque) File(dir(ctx), ZeroTrust.masqueName(team)).absolutePath else "")
+            if (serviceId.isNotEmpty()) req.put("service_id", serviceId).put("service_secret", serviceSecret)
+            else req.put("team_token", token)
+            Engine.note("kanki register team $team: ${listOfNotNull(if (wg) "WireGuard" else null, if (masque) "MASQUE" else null).joinToString(" + ")}" +
+                if (serviceId.isNotEmpty()) " (service token)" else " (browser token)")
+            val reply = teamReply(runCatching { Native.kankiRegister(req.toString()) }.getOrNull())
+            pumpLog()
+            reply
+        }
+    }
+
     /** Every account [t] needs, made if missing. Null on success, else the first reason. */
     suspend fun ensure(ctx: Context, t: Transport, timeoutS: Int = 120): String? {
         for ((kind, file) in files(t)) {
@@ -97,6 +138,8 @@ object Kanki {
         val up: Long, val down: Long, val connects: Int,
         /** where the core's own check came out, and the junk level that passed */
         val colo: String = "", val loc: String = "", val exitIp: String = "", val level: String = "",
+        /** The core's short code of [error] and its whole English message (for the log). */
+        val code: String = "", val english: String = "",
     ) {
         val ready: Boolean get() = state == "ready"
         val ended: Boolean get() = state == "failed" || state == "stopped"
@@ -107,16 +150,20 @@ object Kanki {
         Status(j.optString("state", "stopped"), j.optString("gateway"), j.optString("inner"), j.optString("detail"),
             // the short Persian reason when the core has one, the English one in brackets for the log
             j.optString("error_fa").ifBlank { j.optString("error") }, j.optLong("up"), j.optLong("down"), j.optInt("connects"),
-            j.optString("colo"), j.optString("loc"), j.optString("exit_ip"), j.optString("level"))
-    }.getOrElse { Status("stopped", "", "", "", it.message.orEmpty(), 0, 0, 0) }
+            j.optString("colo"), j.optString("loc"), j.optString("exit_ip"), j.optString("level"),
+            j.optString("code"), j.optString("error"))
+    }.getOrElse { Status("stopped", "", "", "", it.message.orEmpty(), 0, 0, 0, code = Err.CORE_ERROR, english = it.message.orEmpty()) }
 
-    /** Starts a session; null on success, else the reason. */
-    fun start(cfg: JSONObject): String? {
-        if (!available()) return "هسته‌ی کانکی بارگذاری نشد: ${Native.kankiError}"
+    /** The status's failure as code and English detail, or null when there is none. */
+    fun Status.err(fallback: String): Err? = if (error.isBlank() && english.isBlank()) null else Err.fromCore(code, english.ifBlank { error }, fallback)
+
+    /** Starts a session; null on success, else why not (the core's code and English message). */
+    fun start(cfg: JSONObject): Err? {
+        if (!available()) return Err(Err.CORE_NOT_LOADED, "core not loaded: ${Native.kankiError}")
         val logged = JSONObject(cfg.toString()).apply { remove("tun_fd") }
         Engine.note("kanki ${logged}")
         val reply = runCatching { JSONObject(Native.kankiStart(cfg.toString()) ?: "{}") }.getOrElse { JSONObject() }
-        return if (reply.optBoolean("ok")) null else reply.optString("error_fa").ifBlank { reply.optString("error") }.ifBlank { "هسته شروع نشد" }
+        return if (reply.optBoolean("ok")) null else Err.fromCore(reply.optString("code"), reply.optString("error").ifBlank { "the core did not start" })
     }
 
     fun stop() {
@@ -185,7 +232,7 @@ object Kanki {
             .put("tun_fd", tunFd)
             .put("mtu", o.mtuFor(o.transport))
             .put("socks", "127.0.0.1:${o.port}")
-            .put("dns", JSONArray(DnsStore.servers(ctx, o.dnsId)))
+            .put("dns", JSONArray(dnsFor(ctx, o)))
             .put("keepalive", 20)
             .put("peer_wait", if (o.iran) 10 else 7)
             .put("quic_v2", o.quicV2)
@@ -208,7 +255,8 @@ object Kanki {
             else -> {}
         }
         if (o.proxy.isNotBlank()) j.put("proxy", o.proxy.trim())
-        if (o.doh) j.put("doh", "https://1.1.1.1/dns-query")
+        dohFor(dnsFor(ctx, o), o.doh)?.let { j.put("doh", it) }
+            ?: run { if (o.doh) Engine.note("dns: DoH stays off: the DNS chosen is not Cloudflare's, and it must answer the games itself") }
         exitList(o.exitAllow).takeIf { it.isNotEmpty() }?.let { j.put("exit", JSONObject().put("allow", JSONArray(it))) }
         j.put("verify_wait", if (o.iran) 15 else 10)
         return j
@@ -221,7 +269,7 @@ object Kanki {
     fun gameConfig(ctx: Context, o: Options, tunFd: Int, peers: List<String>, account: String): JSONObject {
         val g = o.copy(transport = o.gameTransport, iran = false, fragment = false, noize = Noize.OFF)
         val j = config(ctx, g, tunFd, peers)
-            .put("wg_account", account)
+            .put(if (o.gameTransport == Transport.MASQUE_H3) "masque_account" else "wg_account", account)
             .put("mtu", o.mtuFor(o.gameTransport))
             // the core's memory.json keeps one «last gateway» per tunnel kind («wg»), the normal user's
             // too: the gamer never reads or writes it, so the server picked here is the one used
@@ -238,6 +286,19 @@ object Kanki {
         } else j.remove("awg")
         return j
     }
+
+    /** The DNS the phone (VpnService.Builder) and the core (its «dns») both use: the profile the user chose, never another. */
+    fun dnsFor(ctx: Context, o: Options): List<String> = DnsStore.servers(ctx, o.dnsId)
+
+    private val CLOUDFLARE_DNS = setOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
+
+    /**
+     * The DoH server the core answers the phone's DNS with, or null. Only when the DNS chosen is
+     * Cloudflare's own: the core's DoH relay takes every UDP 53 question, so with Shecan, Electro or a
+     * DNS of the user's it would answer instead of them and a game's lobby (opened by that DNS) would not.
+     */
+    fun dohFor(servers: List<String>, doh: Boolean): String? =
+        if (doh && servers.isNotEmpty() && servers.all { it in CLOUDFLARE_DNS }) "https://1.1.1.1/dns-query" else null
 
     /** «DE, fra» → [DE, FRA]: countries and data centres, as the core reads them. */
     fun exitList(s: String): List<String> =

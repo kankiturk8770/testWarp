@@ -39,7 +39,14 @@ data class ConnState(
     val gamer: Boolean = false,
     /** What really carries the traffic, said plainly («Amnezia · پوشش aggressive» / «WireGuard ساده»). */
     val actual: String = "",
-)
+    /** The short code of [error] («HANDSHAKE_TIMEOUT», …); the whole story is in the log. */
+    val errCode: String? = null,
+    /** Whose screen [error] belongs to: shown only where the mode, protocol and route are the same. */
+    val errScope: ErrScope? = null,
+) {
+    /** The error line for the screen now showing [scope]: «ERR: <code>», or null when it is another screen's. */
+    fun errorFor(scope: ErrScope): String? = if (phase == Phase.ERROR && errScope == scope) error else null
+}
 
 /** Traffic counters on their own flow: they tick every second and must not redraw the screen. */
 data class Traffic(val up: Long = 0, val down: Long = 0, val upRate: Long = 0, val downRate: Long = 0)
@@ -64,6 +71,33 @@ object Engine {
 
     fun note(line: String) = append(listOf("· $line"))
 
+    private var lastErr: String? = null
+    private var repeats = 0
+
+    /**
+     * A failure in the log, whole: the time, where ([where]: mode, protocol, list, address) and what the
+     * core or the API said, under its short code. The same failure again right after is counted, not
+     * written again (a reconnect loop would fill the log).
+     */
+    fun noteError(where: String, err: Err) {
+        val body = "$where: ERR ${err.code}: ${err.detail}"
+        synchronized(this) {
+            if (body == lastErr) { repeats++; return }
+            if (repeats > 0) append(listOf("· (the error above came $repeats more time${if (repeats > 1) "s" else ""})"))
+            lastErr = body
+            repeats = 0
+        }
+        val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        append(listOf("✗ $t $body"))
+    }
+
+    /** Clears the error on the screen (the mode, protocol or route changed, or a new connect or scan began). */
+    fun clearError() = _state.update { if (it.phase == Phase.ERROR) ConnState() else it }
+
+    /** Whether going from [a] to [b] changes whose screen an error is on: the mode, the protocol or engine, or the Z switch. */
+    fun scopeChanged(a: Options, b: Options): Boolean =
+        a.gamer != b.gamer || a.transport != b.transport || a.gameTransport != b.gameTransport || a.gameZ != b.gameZ || a.iran != b.iran
+
     /** Pulls our core's new lines, and anything the process wrote to stderr (a Go panic, say). */
     fun pumpLog() {
         Kanki.pumpLog()
@@ -81,6 +115,7 @@ object Engine {
 
     fun clearLog() {
         _log.value = emptyList()
+        synchronized(this) { lastErr = null; repeats = 0 }
     }
 
     // ------------------------------------------------------------- accounts

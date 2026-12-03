@@ -5,7 +5,14 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import cafe.kankipro.warp.core.Proto
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import cafe.kankipro.warp.core.Category
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,7 +28,52 @@ class DialogProbeTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun import() {
-        rule.setContent { KankiTheme { ImportDialog(Proto.H2, {}) { } } }
-        rule.onNodeWithText("تست و ذخیره").assertIsDisplayed()
+        rule.setContent { KankiTheme { ImportSheet(Category.NORMAL_WG, true, {}, {}, {}) } }
+        rule.onNodeWithText("تست سریع و ذخیره").assertIsDisplayed()
+        rule.onNodeWithText("افزودن مستقیم به لیست").assertIsDisplayed()
+        rule.onNodeWithText("چسباندن از کلیپ‌بورد").assertIsDisplayed()
+    }
+
+    @Test fun zActivation() {
+        rule.setContent { KankiTheme { ZDialog({}, {}) } }
+        rule.onNodeWithText("کد فعال‌سازی").assertIsDisplayed()
+        rule.onNodeWithText("چسباندن").assertIsDisplayed()
+        rule.onNodeWithText("فعال‌سازی").assertIsDisplayed()
+        rule.onNodeWithText("ورود دستی با توکن مرورگر").assertIsDisplayed()
+    }
+
+    @Test fun export() {
+        val hits = (1..12).map { cafe.kankipro.warp.core.WgScan.Hit("162.159.192.$it:2408", 80 + it, 3, 0, "FRA", true, "AWG") }
+        rule.setContent { KankiTheme { ExportSheet(cafe.kankipro.warp.core.Options(), Category.NORMAL_WG, hits) {} } }
+        rule.onNodeWithText("۰/۱۰").assertExists()
+        // the sheet slides in, so a touch may land outside it in the test: the click action itself
+        rule.onNodeWithText("انتخاب ۱۰ تای اول").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        rule.waitForIdle()
+        rule.onNodeWithText("۱۰/۱۰").assertExists()
+    }
+
+    /** The settings cards start closed, and one opened stays open across tabs (the state lives with the app). */
+    @Test fun settingsCardsKeepTheirState() {
+        SettingsFolds.reset()
+        assertEquals(0, SettingsFolds.open)
+        var tab by mutableStateOf(Tab.SETTINGS)
+        rule.setContent {
+            KankiTheme {
+                androidx.compose.runtime.key(tab) {
+                    if (tab == Tab.SETTINGS) SettingsScreen(cafe.kankipro.warp.core.Options(), {}, {}) else androidx.compose.material3.Text("log")
+                }
+            }
+        }
+        rule.onNodeWithText("نوع آی‌پی").assertDoesNotExist()
+        rule.onNodeWithText("DNS").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("نوع آی‌پی").assertExists()
+        tab = Tab.LOG
+        rule.waitForIdle()
+        tab = Tab.SETTINGS
+        rule.waitForIdle()
+        rule.onNodeWithText("نوع آی‌پی").assertExists()
+        assertTrue(SettingsFolds.isOpen(SettingsFolds.CARD_DNS))
+        SettingsFolds.reset()
     }
 }

@@ -8,25 +8,38 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.Base64
 
 /**
- * Cloudflare Zero Trust for the gamer mode, the simplest way: the user signs in to their own team
- * in a browser (https://<team>.cloudflareaccess.com/warp). That page ends on a link,
- * com.cloudflare.warp://<team>.cloudflareaccess.com/auth?token=<jwt>, which opens this app; or the
- * link or the token alone is pasted into the card. The team comes from the link or from the token
- * itself (its «iss»), so nothing else is typed. The core then registers a WireGuard identity of the
- * team next to the personal one (identity-team-<team>.toml).
- *
- * The gamer connects with it first; if it fails, the personal WARP account takes over at once.
- * Removing deletes that file and the saved team; WARP is never touched.
+ * Cloudflare Zero Trust for the gamer's «مسیر Z», with no browser and no server of ours:
+ *  - an activation code (KZ1-…) carries the team, a service token's Client ID and Secret; our core
+ *    asks the team's /warp page with the token's two Access headers (a «Service Auth» enrolment rule
+ *    lets it in) and gets the enrolment token, a fresh one for each device;
+ *  - or, for the team's admin, the old way: the com.cloudflare.warp://…/auth?token=… link (or the
+ *    token) the team's sign-in page ends on in a browser.
+ * Either way the core registers both of the team's devices at once: WireGuard (team-<team>.json,
+ * 162.159.193.x) and MASQUE with its own P-256 certificate (team-<team>-masque.json, 162.159.197.x).
+ * If the team had WireGuard only (before 0.18.0), «تکمیل گواهی Masque تیم» adds the MASQUE one.
+ * Removing deletes the team's files and the saved code; personal WARP is never touched.
  */
 object ZeroTrust {
     enum class Step { OFF, WORKING, ON }
 
-    data class State(val step: Step = Step.OFF, val team: String = "", val message: String = "", val error: String = "")
+    data class State(
+        val step: Step = Step.OFF,
+        val team: String = "",
+        /** The team's MASQUE device is there (Z over Masque H3 possible). */
+        val masque: Boolean = false,
+        val message: String = "",
+        /** The short error code («INVALID_Z_CODE», «TEAM_AUTH_REJECTED», …), "" for none. */
+        val error: String = "",
+    )
+
+    /** A decoded activation code. */
+    data class Invite(val team: String, val clientId: String, val secret: String)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
@@ -35,11 +48,44 @@ object ZeroTrust {
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences("kwarp", Context.MODE_PRIVATE)
 
-    /** The team name as the core writes it: lower case, without https:// or .cloudflareaccess.com. */
+    // ------------------------------------------------------------ the KZ1 code (pure, tested)
+
+    const val PREFIX = "KZ1-"
+    private val TEAM = Regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+    private val CLIENT_ID = Regex("^[A-Za-z0-9._-]{8,128}$")
+    private val SECRET = Regex("^[A-Za-z0-9._~+/=-]{16,256}$")
+
+    /** The team name as Access names its host: lower case, without https:// or .cloudflareaccess.com. */
     fun normalize(raw: String): String = raw.trim().lowercase()
         .removePrefix("https://").removePrefix("http://").removePrefix("com.cloudflare.warp://")
         .substringBefore('/').substringBefore('?')
         .removeSuffix(".cloudflareaccess.com").trim('.')
+
+    /** «KZ1-» and base64url (no padding) of «team|client_id|client_secret» in UTF-8. */
+    fun encodeInvite(team: String, clientId: String, secret: String): String {
+        val i = Invite(normalize(team), clientId.trim(), secret.trim())
+        require(valid(i)) { "team, client id or secret is not well formed" }
+        return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString("${i.team}|${i.clientId}|${i.secret}".toByteArray(Charsets.UTF_8))
+    }
+
+    /**
+     * The code a user pasted: «KZ1-…» (spaces, line breaks and padding forgiven) or the plain
+     * «team|client_id|client_secret». Null when it is neither, or a part is not well formed.
+     */
+    fun decodeInvite(raw: String): Invite? {
+        val text = raw.trim()
+        val plain = if (text.startsWith(PREFIX, ignoreCase = true)) {
+            val body = text.substring(PREFIX.length).filterNot { it.isWhitespace() }.trimEnd('=')
+            if (body.isEmpty() || !body.all { it.isLetterOrDigit() || it == '-' || it == '_' }) return null
+            runCatching { String(Base64.getUrlDecoder().decode(body), Charsets.UTF_8) }.getOrNull() ?: return null
+        } else text
+        val parts = plain.trim().split('|')
+        if (parts.size != 3) return null
+        val i = Invite(normalize(parts[0]), parts[1].trim(), parts[2].trim())
+        return i.takeIf { valid(it) }
+    }
+
+    fun valid(i: Invite): Boolean = TEAM.matches(i.team) && CLIENT_ID.matches(i.clientId) && SECRET.matches(i.secret)
 
     /** (team, token) from a pasted link or token; team is "" when neither says it. */
     fun parse(raw: String): Pair<String, String> {
@@ -59,72 +105,144 @@ object ZeroTrust {
         json.optString("iss").takeIf { "cloudflareaccess.com" in it }
     }.getOrNull()
 
-    /** The team's account: the one already saved (either core's), else where the core in use writes it. */
+    // ------------------------------------------------------------ the team's files
+
+    fun wgName(team: String) = "team-$team.json"
+    fun masqueName(team: String) = "team-$team-masque.json"
+
+    /** The team's WireGuard account: ours, else the old core's file. */
     fun identityFile(ctx: Context, team: String): File {
-        val ours = File(File(ctx.filesDir, "kanki"), "team-$team.json")
+        val ours = File(Kanki.dir(ctx), wgName(team))
         val old = File(File(ctx.filesDir, "warp"), "identity-team-$team.toml")
-        return when {
-            ours.isFile -> ours
-            old.isFile -> old
-            Kanki.available() -> ours
-            else -> old
-        }
+        return if (!ours.isFile && old.isFile) old else ours
     }
 
-    /** The saved team whose identity is really there, or null. */
+    /** The saved team whose WireGuard identity is really there, or null. */
     fun team(ctx: Context): String? = sp(ctx).getString("zt_team", null)
         ?.takeIf { it.isNotBlank() && identityFile(ctx, it).isFile }
 
-    /** The team's WireGuard identity, or null when Zero Trust is off. */
-    /**
-     * The team's MASQUE account, if our core had one. It has none: a Zero Trust registration gives
-     * the team's WireGuard key only (team-<team>.json), so «مسیر Z» over Masque H3 stays off and is
-     * never pointed at the personal account's 162.159.198.x.
-     */
-    fun masqueFile(ctx: Context): File? = team(ctx)?.let { File(File(ctx.filesDir, "kanki"), "team-masque-$it.json") }
-        ?.takeIf { Kanki.account(it) != null }
-
-    const val Z_H3_OFF = "مسیر Z برای Masque H3 خاموش است: هسته برای تیم Zero Trust فقط اکانت WireGuard دارد (گواهی MASQUE تیم نیست). WireGuard یا Amnezia را با مسیر Z بزن."
+    /** The team's MASQUE account file (team-<team>-masque.json), or null when the team has none. */
+    fun masqueFile(ctx: Context): File? = team(ctx)?.let { t ->
+        listOf(File(Kanki.dir(ctx), masqueName(t)), File(Kanki.dir(ctx), "team-masque-$t.json"))
+            .firstOrNull { Kanki.account(it) != null }
+    }
 
     fun identity(ctx: Context): WarpWg? = team(ctx)?.let { WarpWg.load(identityFile(ctx, it)) }
 
-    fun refresh(ctx: Context) {
-        if (_state.value.step == Step.WORKING) return
-        _state.value = team(ctx)?.let { State(Step.ON, team = it) } ?: State()
+    /** Whether the saved code (service token) is here, so the MASQUE device can be added with no paste. */
+    fun hasServiceToken(ctx: Context): Boolean = savedInvite(ctx) != null
+
+    fun savedInvite(ctx: Context): Invite? {
+        val p = sp(ctx)
+        val t = p.getString("zt_team", null) ?: return null
+        val id = p.getString("zt_sid", null) ?: return null
+        val s = p.getString("zt_secret", null) ?: return null
+        return Invite(t, id, s).takeIf { valid(it) }
     }
 
-    /** Joins the team with a pasted link or token (or the link that opened the app). */
-    fun join(ctx: Context, raw: String) {
-        val (team, token) = parse(raw)
-        if (token.length < 32) { _state.value = State(error = "توکن پیدا نشد؛ کل لینک com.cloudflare.warp://… را بگذار"); return }
-        if (team.isEmpty()) { _state.value = State(error = "اسم تیم در توکن نیست؛ کل لینک را بگذار"); return }
-        job?.cancel()
-        _state.value = State(Step.WORKING, team, message = "ساختن اکانت WireGuard تیم $team…")
-        job = scope.launch {
-            // written only when Cloudflare answers, so a failed try keeps the old account
-            val err = if (Kanki.available()) Kanki.register(ctx, "wg", "team-$team.json", token = token, team = team)
-            else "هسته‌ی کانکی بار نشد: ${Native.kankiError ?: "نامعلوم"}"
-            if (err != null || WarpWg.load(identityFile(ctx, team)) == null) {
-                Engine.note("zero trust: $team failed: $err")
-                _state.value = State(team = team, error = "اکانت تیم ساخته نشد: ${err ?: "فایل خالی"} (توکن چند دقیقه اعتبار دارد؛ دوباره بگیر)")
-                return@launch
-            }
-            sp(ctx).edit().putString("zt_team", team).apply()
-            Engine.note("zero trust: joined team $team")
-            _state.value = State(Step.ON, team = team)
+    fun refresh(ctx: Context) {
+        if (_state.value.step == Step.WORKING) return
+        _state.value = team(ctx)?.let { State(Step.ON, team = it, masque = masqueFile(ctx) != null) } ?: State()
+    }
+
+    // ------------------------------------------------------------ joining
+
+    /**
+     * Activates «مسیر Z» with a code (KZ1-… or team|id|secret): both devices of the team. [onDone]
+     * runs on success (the gamer's popup closes and turns the switch on).
+     */
+    fun activate(ctx: Context, code: String, onDone: (() -> Unit)? = null) {
+        val inv = decodeInvite(code)
+        if (inv == null) {
+            Engine.note("zero trust: the activation code is not KZ1-… or team|client_id|client_secret (${code.trim().length} characters)")
+            _state.value = State(error = Err.INVALID_Z_CODE)
+            return
+        }
+        run(ctx, inv.team, "ثبت دستگاه‌های تیم ${inv.team}…", onDone, keep = inv) { masque ->
+            Kanki.registerTeam(ctx, inv.team, wg = true, masque = masque, serviceId = inv.clientId, serviceSecret = inv.secret)
         }
     }
 
-    /** Leaves the team on this phone: the identity file and the saved name go; WARP stays as it was. */
+    /** Joins with a pasted browser link or token (or the link that opened the app): both devices with that token. */
+    fun join(ctx: Context, raw: String, onDone: (() -> Unit)? = null) {
+        val (team, token) = parse(raw)
+        if (token.length < 32 || team.isEmpty()) {
+            Engine.note("zero trust: no token${if (team.isEmpty()) " and no team" else ""} in what was pasted; the whole com.cloudflare.warp://… link is needed")
+            _state.value = State(error = Err.INVALID_Z_CODE)
+            return
+        }
+        run(ctx, team, "ثبت دستگاه‌های تیم $team…", onDone, keep = null) { masque ->
+            Kanki.registerTeam(ctx, team, wg = true, masque = masque, token = token)
+        }
+    }
+
+    /**
+     * «تکمیل گواهی Masque تیم»: only the team's MASQUE device, with the saved code, or with a fresh
+     * browser token ([raw]) when the team was joined that way.
+     */
+    fun completeMasque(ctx: Context, raw: String = "", onDone: (() -> Unit)? = null) {
+        val team = team(ctx) ?: run { _state.value = State(error = Err.Z_NOT_ACTIVE); return }
+        val inv = savedInvite(ctx)
+        val (t2, token) = if (inv == null) parse(raw) else ("" to "")
+        if (inv == null && (token.length < 32 || (t2.isNotEmpty() && t2 != team))) {
+            Engine.note("zero trust: completing the MASQUE certificate needs a fresh token of team $team (no saved code)")
+            _state.value = State(Step.ON, team, masque = false, error = Err.INVALID_Z_CODE)
+            return
+        }
+        run(ctx, team, "ساخت گواهی MASQUE تیم $team…", onDone, keep = null, onlyMasque = true) { _ ->
+            if (inv != null) Kanki.registerTeam(ctx, team, wg = false, masque = true, serviceId = inv.clientId, serviceSecret = inv.secret)
+            else Kanki.registerTeam(ctx, team, wg = false, masque = true, token = token)
+        }
+    }
+
+    private fun run(
+        ctx: Context, team: String, message: String, onDone: (() -> Unit)?, keep: Invite?, onlyMasque: Boolean = false,
+        reg: suspend (masque: Boolean) -> Kanki.TeamReply,
+    ) {
+        job?.cancel()
+        val had = masqueFile(ctx) != null && team(ctx) == team
+        _state.value = State(Step.WORKING, team, masque = had, message = message)
+        job = scope.launch {
+            val r = reg(true)
+            val wgOk = if (onlyMasque) team(ctx) == team else r.wg?.ok == true && WarpWg.load(identityFile(ctx, team)) != null
+            val mqOk = r.masque?.ok == true
+            r.wg?.takeIf { !it.ok && !it.skipped }?.let { Engine.note("zero trust: $team WireGuard device: ERR ${it.code}: ${it.detail}") }
+            r.masque?.takeIf { !it.ok && !it.skipped }?.let { Engine.note("zero trust: $team MASQUE device: ERR ${it.code}: ${it.detail}") }
+            if (!wgOk) {
+                val code = r.code.ifBlank { r.wg?.code.orEmpty() }.ifBlank { Err.CORE_ERROR }
+                Engine.note("zero trust: $team failed: ERR $code: ${r.detail.ifBlank { r.wg?.detail.orEmpty() }}")
+                _state.value = if (onlyMasque) State(Step.ON, team, had, error = code) else State(team = team, error = code)
+                return@launch
+            }
+            val p = sp(ctx).edit().putString("zt_team", team)
+            if (keep != null) p.putString("zt_sid", keep.clientId).putString("zt_secret", keep.secret)
+            else if (!onlyMasque) p.remove("zt_sid").remove("zt_secret")
+            p.apply()
+            val masque = mqOk || masqueFile(ctx) != null
+            Engine.note("zero trust: team $team: WireGuard ${if (onlyMasque) "kept" else "registered (${r.wg?.v4}, gateway ${r.wg?.endpoint})"}; " +
+                "MASQUE ${if (mqOk) "registered (${r.masque?.v4}, gateway ${r.masque?.endpoint})" else "not made"}")
+            _state.value = State(Step.ON, team = team, masque = masque,
+                error = if (!masque) (r.masque?.code?.ifBlank { null } ?: Err.Z_MASQUE_NO_CERT) else "")
+            IpTest.load(ctx)
+            onDone?.let { withContext(Dispatchers.Main) { it() } }
+        }
+    }
+
+    /** Leaves the team on this phone: its files, the saved name and code go; WARP stays as it was. */
     fun remove(ctx: Context) {
         job?.cancel()
         val team = sp(ctx).getString("zt_team", null)
         if (team != null) {
-            File(File(ctx.filesDir, "kanki"), "team-$team.json").delete()
+            listOf(wgName(team), masqueName(team), "team-masque-$team.json").forEach { File(Kanki.dir(ctx), it).delete() }
             File(File(ctx.filesDir, "warp"), "identity-team-$team.toml").delete()
         }
-        sp(ctx).edit().remove("zt_team").apply()
+        sp(ctx).edit().remove("zt_team").remove("zt_sid").remove("zt_secret").apply()
         Engine.note("zero trust: removed${team?.let { " ($it)" } ?: ""}")
         _state.value = State()
+    }
+
+    /** Clears a shown error (the popup was closed). */
+    fun clearError() {
+        if (_state.value.error.isNotEmpty() && _state.value.step != Step.WORKING) _state.value = _state.value.copy(error = "")
     }
 }

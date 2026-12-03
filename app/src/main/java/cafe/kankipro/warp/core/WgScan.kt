@@ -46,6 +46,9 @@ object WgScan {
         /** Whether [lossPct] is a measurement (several samples), not just «it connected once». */
         val lossMeasured: Boolean get() = samples > 1
 
+        /** Added by hand from a pasted list and never probed: no ping, no loss is claimed for it. */
+        val unmeasured: Boolean get() = samples == 0
+
         val country: String get() = Colos.country(colo)
 
         /** Kanki's gaming score: lower is better. */

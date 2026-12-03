@@ -182,7 +182,9 @@ class CoreTest {
             [2606:4700:d0::a29f:c001]:2408
             162.159.192.7:2408
         """.trimIndent()
-        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:1002"), IpTest.parseList(post, Proto.WG))
+        // 0.18.0: [IPv6]:port is read too (the list's own pool decides later whether it is used)
+        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:1002", "[2606:4700:d0::a29f:c001]:2408"), IpTest.parseList(post, Proto.WG))
+        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:1002"), IpTest.splitForCategory(Category.NORMAL_WG, IpTest.parseList(post, Proto.WG)).first)
         // HTTP/2 takes a bare address on 443
         assertTrue("162.159.198.2:443" in IpTest.parseList(post, Proto.H2))
     }

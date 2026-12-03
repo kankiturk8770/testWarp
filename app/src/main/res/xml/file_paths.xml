@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shared with «اشتراک‌گذاری» of the WireGuard ZIP (ConfExport): Android 9 and older keep it in Downloads/KankiWarp. -->
+<paths>
+    <external-path name="downloads" path="Download/KankiWarp/" />
+    <cache-path name="export" path="export/" />
+</paths>

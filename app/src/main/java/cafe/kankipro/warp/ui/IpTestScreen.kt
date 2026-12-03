@@ -84,6 +84,7 @@ internal fun IpTestScreen(options: Options, onOptions: (Options) -> Unit, onScan
     var page by rememberSaveable { mutableStateOf(if (options.gamer) 1 else 0) }
     var normalProto by rememberSaveable { mutableStateOf(Category.normal(options.transport)?.proto ?: Proto.WG) }
     var importing by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
     val launch = scanLauncher(onScan)
     val teamJoined = remember(st.lists) { ZeroTrust.team(ctx) != null }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -114,10 +115,10 @@ internal fun IpTestScreen(options: Options, onOptions: (Options) -> Unit, onScan
             }
             Spacer(Modifier.height(10.dp))
             Label("منبع")
-            PillRow(listOf(false to "عادی", true to "مسیر Z"), z, accent, !st.running && teamJoined) { onOptions(options.copy(gameZ = it)) }
+            PillRow(listOf(false to "عادی", true to rtl("مسیر Z")), z, accent, !st.running && teamJoined) { onOptions(options.copy(gameZ = it)) }
             blocked = when {
-                !teamJoined -> "مسیر Z بعد از ثبت Zero Trust (تنظیمات › تنظیمات گیمر) فعال می‌شود"
-                z && t == Transport.MASQUE_H3 && ZeroTrust.masqueFile(ctx) == null -> ZeroTrust.Z_H3_OFF
+                !teamJoined -> rtl("مسیر Z") + " بعد از فعال‌سازی Zero Trust (قفل کنار دکمه‌ی اتصال) باز می‌شود"
+                z && t == Transport.MASQUE_H3 && ZeroTrust.masqueFile(ctx) == null -> "ERR: ${cafe.kankipro.warp.core.Err.Z_MASQUE_NO_CERT}"
                 else -> null
             }
             blocked?.let {
@@ -135,7 +136,7 @@ internal fun IpTestScreen(options: Options, onOptions: (Options) -> Unit, onScan
             ActionButton("اسکن کامل", Ic.radar, accent, filled = false, enabled = canScan, modifier = Modifier.weight(1f)) { launch(job(false), null) }
         }
         Spacer(Modifier.height(12.dp))
-        ScanProgress(st, accent)
+        ScanProgress(st, accent, category)
         Spacer(Modifier.height(12.dp))
         ServerList(
             hits = st.of(category), reserve = st.reserveOf(category), chosen = chosenOf(options, category, st),
@@ -145,6 +146,7 @@ internal fun IpTestScreen(options: Options, onOptions: (Options) -> Unit, onScan
             onRestore = { IpTest.restoreBackup(ctx, category) },
             onClear = { IpTest.clear(ctx, category) },
             onImport = { importing = true },
+            onExport = if (cafe.kankipro.warp.core.ConfExport.exportable(category)) ({ exporting = true }) else null,
             onReserve = {
                 // connect from this list's reserve: the mode and protocol of this list first
                 onOptions(reserveOptions(options, category))
@@ -155,7 +157,13 @@ internal fun IpTestScreen(options: Options, onOptions: (Options) -> Unit, onScan
     }
     if (importing) {
         val j = job0(page, normalProto, options, teamJoined)
-        ImportDialog(j.proto, onClose = { importing = false }) { list -> importing = false; launch(j, list) }
+        ImportSheet(j.category, enabled = !st.running, onClose = { importing = false },
+            onTest = { list -> importing = false; launch(j, list) },
+            onAdd = { list -> importing = false; IpTest.addDirect(ctx, j.category, list) })
+    }
+    if (exporting) {
+        val c = job0(page, normalProto, options, teamJoined).category
+        ExportSheet(options, c, st.of(c), onClose = { exporting = false })
     }
 }
 
@@ -266,7 +274,11 @@ internal fun <E> PillRow(items: List<Pair<E, String>>, selected: E, accent: Colo
                     .border(1.dp, if (on) accent else K.wineLine, RoundedCornerShape(19.dp))
                     .clickable(enabled = enabled) { onPick(v) }.padding(horizontal = 4.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(name, style = T.strong.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr), color = if (on) accent else K.champagne, textAlign = TextAlign.Center) }
+            ) {
+                // Content, not Ltr: «مسیر Z» starts with a Persian letter and must stay right-to-left
+                Text(name, style = T.strong.copy(fontSize = 13.sp, textDirection = TextDirection.Content), color = if (on) accent else K.champagne,
+                    textAlign = TextAlign.Center, maxLines = 1)
+            }
         }
     }
 }
@@ -291,7 +303,9 @@ private val STAGES = listOf("کشف پورت", "اسکن گسترده", "سنج�
 
 /** The scan under way: its four stages as segments, the current one filling; then the numbers; tap «توقف». */
 @Composable
-internal fun ScanProgress(st: IpTest.State, accent: Color) {
+internal fun ScanProgress(st: IpTest.State, accent: Color, category: Category) {
+    // only this list's scan and result: another category's numbers never show here
+    if (!st.about(category)) return
     if (!st.running) {
         st.result?.let {
             Text(it, style = T.small.copy(fontSize = 12.sp), color = if (st.failed) K.ember else K.ok,
@@ -307,7 +321,7 @@ internal fun ScanProgress(st: IpTest.State, accent: Color) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("مرحله‌ی ${fa(st.stage)}: ${STAGES[st.stage.coerceIn(0, 3)]}", style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
+                Text("مرحله‌ی ${fa(st.stage)}: ${STAGES[st.stage.coerceIn(0, 3)]} · ${percent(st.done, st.total)}", style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
                 job?.let { Text("${it.tag} · ${if (it.fast) "سریع" else "کامل"}", style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose) }
             }
             SmallButton("توقف", K.ember, true) { IpTest.cancel() }
@@ -329,8 +343,8 @@ internal fun ScanProgress(st: IpTest.State, accent: Color) {
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth()) {
             Stat(Modifier.weight(1f), "پورت باز", if (st.stage == 0) "…" else if (st.openPorts.isEmpty()) "همه" else fa(st.openPorts.size))
-            Stat(Modifier.weight(1f), "تست‌شده", "${fa(st.done)}/${fa(st.total)}")
-            Stat(Modifier.weight(1f), "زنده", fa(st.answered))
+            Stat(Modifier.weight(1f), "تست‌شده", fa(st.tested))
+            Stat(Modifier.weight(1f), "زنده", fa(minOf(st.answered, st.tested)))
             Stat(Modifier.weight(1f), "سالم", fa(st.healthy))
             Stat(Modifier.weight(1f), "تایید", fa(st.verified))
         }
@@ -365,7 +379,8 @@ private fun Stat(modifier: Modifier, label: String, value: String) {
 internal fun ServerList(
     hits: List<WgScan.Hit>, reserve: List<ReserveHit>, chosen: String?, category: Category, accent: Color, enabled: Boolean,
     hasBackup: Boolean, empty: String,
-    onRestore: () -> Unit, onClear: () -> Unit, onImport: () -> Unit, onReserve: () -> Unit, onPick: (WgScan.Hit) -> Unit,
+    onRestore: () -> Unit, onClear: () -> Unit, onImport: () -> Unit, onReserve: () -> Unit,
+    onExport: (() -> Unit)? = null, onPick: (WgScan.Hit) -> Unit,
 ) {
     var cc by rememberSaveable(category) { mutableStateOf("") }
     var asking by remember { mutableStateOf(false) }
@@ -375,6 +390,7 @@ internal fun ServerList(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         ToolIcon(Ic.inbox, "اتصال از مخزن", K.ok, enabled && reserve.isNotEmpty(), onReserve)
         ToolIcon(Ic.plane, "چسباندن آی‌پی از کانال", accent, enabled, onImport)
+        onExport?.let { ToolIcon(Ic.download, "خروجی ZIP کانفیگ WireGuard", K.champagne, enabled && hits.isNotEmpty(), it) }
         ToolIcon(Ic.restore, "بازیابی بکاپ قبلی", K.champagne, enabled && hasBackup, onRestore)
         ToolIcon(Ic.trash, "حذف لیست و مخزن این دسته", K.ember, enabled && (hits.isNotEmpty() || reserve.isNotEmpty())) { asking = true }
         Spacer(Modifier.weight(1f))
@@ -443,7 +459,9 @@ private fun ReserveRow(r: ReserveHit, onCopy: () -> Unit) {
             Text(r.endpoint, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose, maxLines = 1)
         }
         Spacer(Modifier.width(8.dp))
-        Text("${r.rttMs} ms", style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = pingColor(r.rttMs), maxLines = 1)
+        val known = r.rttMs < cafe.kankipro.warp.core.EndpointStore.UNMEASURED_RTT
+        Text(if (known) "${r.rttMs} ms" else "—", style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr),
+            color = if (known) pingColor(r.rttMs) else K.rose, maxLines = 1)
     }
 }
 
@@ -515,48 +533,4 @@ internal fun ServerRow(h: WgScan.Hit, chosen: Boolean, z: Boolean, accent: Color
             }
         }
     }
-}
-
-/** Paste what a channel posted: every «ip:port» in it (other words skipped) is tested like a scan. */
-@Composable
-internal fun ImportDialog(proto: Proto, onClose: () -> Unit, onGo: (List<String>) -> Unit) {
-    val ctx = LocalContext.current
-    var text by remember { mutableStateOf("") }
-    val found = remember(text, proto) { IpTest.parseList(text, proto) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        containerColor = K.wine,
-        title = { Text("آی‌پی از کانال", style = T.strong, color = K.champagne) },
-        text = {
-            Column {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    OutlinedTextField(
-                        text, { text = it }, minLines = 4, maxLines = 8,
-                        placeholder = { Text("162.159.192.7:2408\n188.114.97.3:1002\n…", color = K.rose.copy(alpha = 0.6f)) },
-                        textStyle = T.small.copy(textDirection = TextDirection.Ltr, color = K.champagne),
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        if (found.isEmpty()) (if (proto == Proto.H2) "آی‌پی یا آی‌پی:پورت بچسبان" else "آی‌پی:پورت بچسبان (پورت لازم است)")
-                        else "${fa(found.size)} آی‌پی:پورت پیدا شد",
-                        style = T.small.copy(fontSize = 11.sp), color = if (found.isEmpty()) K.rose else K.ok, modifier = Modifier.weight(1f),
-                    )
-                    SmallButton("چسباندن", K.gold, true) {
-                        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.let { text = if (text.isBlank()) it else text + "\n" + it }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton({ onGo(found) }, enabled = found.isNotEmpty()) {
-                Text("تست و ذخیره", style = T.strong, color = if (found.isNotEmpty()) K.gold else K.rose)
-            }
-        },
-        dismissButton = { TextButton(onClose) { Text("بستن", style = T.strong, color = K.champagne) } },
-    )
 }

@@ -39,6 +39,7 @@ class ShotsTest {
 
     private fun shot(name: String, state: ConnState, tab: Tab = Tab.HOME, options: Options = Options(), act: () -> Unit = {}) {
         Engine.update { state }
+        SettingsFolds.reset()
         rule.mainClock.autoAdvance = false
         rule.setContent {
             KankiTheme {
@@ -91,7 +92,16 @@ class ShotsTest {
 
     @Test fun failed() = shot(
         "4-error",
-        ConnState(phase = Phase.ERROR, proven = 1, error = "هیچ‌کدام از پروتکل‌ها جواب نداد. گزارش را ببین یا پروتکل دیگری امتحان کن."),
+        ConnState(phase = Phase.ERROR, proven = 1, error = "ERR: HANDSHAKE_TIMEOUT", errCode = "HANDSHAKE_TIMEOUT",
+            errScope = cafe.kankipro.warp.core.ErrScope.of(Options(), false)),
+    )
+
+    /** The same error is the normal user's: on the gamer's screen nothing of it shows. */
+    @Test fun failedElsewhere() = shot(
+        "4b-error-not-here",
+        ConnState(phase = Phase.ERROR, proven = 1, error = "ERR: HANDSHAKE_TIMEOUT", errCode = "HANDSHAKE_TIMEOUT",
+            errScope = cafe.kankipro.warp.core.ErrScope.of(Options(), false)),
+        options = Options(gamer = true, gameZ = false),
     )
 
     private fun save(c: cafe.kankipro.warp.core.Category, vararg hits: cafe.kankipro.warp.core.WgScan.Hit) {
@@ -162,17 +172,23 @@ class ShotsTest {
 
     @Test fun settings() = shot("5-settings", ConnState(), Tab.SETTINGS)
 
+    @Test fun settingsDns() = shot("5a-settings-dns", ConnState(), Tab.SETTINGS) {
+        rule.onNodeWithText("DNS").performClick()
+    }
+
     @Test fun settingsAntiFilter() = shot("5c-settings-filter", ConnState(), Tab.SETTINGS, Options(fragment = true, frag = cafe.kankipro.warp.core.Frag.TINY)) {
+        rule.onNodeWithText("ضد فیلترینگ").performClick()
+        rule.mainClock.advanceTimeBy(600)
         rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top, durationMillis = 300) }
     }
 
-    @Test fun gamerSettings() = shot("5b-gamer-settings", ConnState(), Tab.SETTINGS, Options(gamer = true))
-
-    @Test fun settingsAccount() = shot("5d-settings-account", ConnState(), Tab.SETTINGS) {
-        rule.onNodeWithText("DNS").performClick()
-        rule.mainClock.advanceTimeBy(600)
+    @Test fun gamerSettings() = shot("5b-gamer-settings", ConnState(), Tab.SETTINGS, Options(gamer = true)) {
         rule.onNodeWithText("تنظیمات گیمر").performClick()
         rule.mainClock.advanceTimeBy(600)
+        rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top, durationMillis = 300) }
+    }
+
+    @Test fun settingsAccount() = shot("5d-settings-account", ConnState(), Tab.SETTINGS) {
         rule.onNodeWithText("اکانت و پشتیبان").performClick()
     }
 

@@ -27,6 +27,8 @@ type Config struct {
 	Accounts string `json:"accounts"`
 	// the WireGuard account file in Accounts (a Zero Trust team's own, say); default wg.json
 	WgAccount string `json:"wg_account,omitempty"`
+	// the MASQUE account file in Accounts (a Zero Trust team's, team-<team>-masque.json); default masque.json
+	MasqueAccount string `json:"masque_account,omitempty"`
 	// gateways tried in order for the (outer) hop, and for the inner hop of gool / mim
 	Peers      []string `json:"peers,omitempty"`
 	InnerPeers []string `json:"inner_peers,omitempty"`
@@ -96,6 +98,8 @@ type Status struct {
 	Error   string `json:"error,omitempty"`
 	// the error in Persian, short, for the screen
 	ErrorFa string `json:"error_fa,omitempty"`
+	// the error as a short English code (ErrCode), what the app's screen shows
+	Code string `json:"code,omitempty"`
 	// where the traffic leaves Cloudflare, from the last real request through the tunnel
 	ExitIP   string `json:"exit_ip,omitempty"`
 	Colo     string `json:"colo,omitempty"`
@@ -140,6 +144,7 @@ func (s *Session) Status() Status {
 	st := s.st
 	s.mu.Unlock()
 	st.ErrorFa = Persian(st.Error)
+	st.Code = CodeOf(st.Error)
 	if s.tun != nil {
 		st.Up, st.Down = s.tun.Up.Load(), s.tun.Down.Load()
 	}
@@ -191,6 +196,9 @@ func Start(raw []byte) (*Session, error) {
 	if cfg.WgAccount == "" {
 		cfg.WgAccount = "wg.json"
 	}
+	if cfg.MasqueAccount == "" {
+		cfg.MasqueAccount = "masque.json"
+	}
 	if cfg.VerifyWait == 0 {
 		cfg.VerifyWait = 10
 	}
@@ -232,7 +240,7 @@ func Start(raw []byte) (*Session, error) {
 		block = append(block, p)
 	}
 	// the account whose addresses the phone's traffic carries
-	inner := map[string]string{"masque": "masque.json", "wg": cfg.WgAccount, "gool": cfg.WgAccount, "mim": "masque2.json", "wiw": "wg2.json"}[cfg.Transport]
+	inner := map[string]string{"masque": cfg.MasqueAccount, "wg": cfg.WgAccount, "gool": cfg.WgAccount, "mim": "masque2.json", "wiw": "wg2.json"}[cfg.Transport]
 	acc, err := LoadAccount(filepath.Join(cfg.Accounts, inner))
 	if err != nil {
 		return nil, err
@@ -424,7 +432,7 @@ func (s *Session) withMemory(peers []netip.AddrPort, inner bool) []netip.AddrPor
 func (s *Session) run(dev Device, st *Stack) error {
 	switch s.cfg.Transport {
 	case "masque":
-		acc, err := LoadAccount(filepath.Join(s.cfg.Accounts, "masque.json"))
+		acc, err := LoadAccount(filepath.Join(s.cfg.Accounts, s.cfg.MasqueAccount))
 		if err != nil {
 			return err
 		}
@@ -862,7 +870,7 @@ func orderProfiles(ps []wgProfile, first string) []wgProfile {
 // its own, and inside it WireGuard (gool, wiw) or a second MASQUE (mim) carrying the phone's
 // traffic.
 func (s *Session) twoLayers() error {
-	outerName := "masque.json"
+	outerName := s.cfg.MasqueAccount
 	if s.cfg.Transport == "wiw" {
 		outerName = s.cfg.WgAccount
 	}

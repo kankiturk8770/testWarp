@@ -1,0 +1,190 @@
+package cafe.kankipro.warp.ui
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import cafe.kankipro.warp.core.Category
+import cafe.kankipro.warp.core.ConfExport
+import cafe.kankipro.warp.core.Engine
+import cafe.kankipro.warp.core.IpTest
+import cafe.kankipro.warp.core.Options
+import cafe.kankipro.warp.core.Proto
+import cafe.kankipro.warp.core.Route
+import cafe.kankipro.warp.core.WgScan
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
+
+/** The short name of list [c] in a sheet's title: «WG · گیمر · مسیر Z». */
+internal fun listName(c: Category): String = listOfNotNull(
+    when (c.proto) { Proto.WG -> "WG / Amnezia"; Proto.H3 -> "Masque H3"; Proto.H2 -> "Masque H2" },
+    if (c.gamer) "گیمر" else "عادی",
+    if (c.route == Route.ZERO_TRUST) rtl("مسیر Z") else null,
+).joinToString(" · ")
+
+/**
+ * «آی‌پی از کانال تلگرام»: paste a whole channel post; every IPv4:port and [IPv6]:port in it is found
+ * (other words skipped, doubles once), and only those of list [c]'s pool are used. «تست سریع و ذخیره»
+ * measures them like stage 2 and keeps the healthy ones; «افزودن مستقیم به لیست» adds them unmeasured.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ImportSheet(c: Category, enabled: Boolean, onClose: () -> Unit, onTest: (List<String>) -> Unit, onAdd: (List<String>) -> Unit) {
+    val ctx = LocalContext.current
+    var text by remember { mutableStateOf("") }
+    val found = remember(text, c) { IpTest.parseList(text, c.proto) }
+    val (inside, outside) = remember(found, c) { IpTest.splitForCategory(c, found) }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Text("آی‌پی از کانال تلگرام", style = T.strong, color = K.champagne)
+            Text("فقط برای: ${listName(c)}", style = T.small.copy(fontSize = 11.sp), color = K.rose)
+            Spacer(Modifier.height(10.dp))
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                OutlinedTextField(
+                    text, { text = it }, minLines = 5, maxLines = 10,
+                    placeholder = { Text("162.159.192.7:2408\n[2606:4700:d0::a29f:c001]:2408\n…", color = K.rose.copy(alpha = 0.6f)) },
+                    textStyle = T.small.copy(textDirection = TextDirection.Ltr, color = K.champagne),
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        found.isEmpty() -> if (c.proto == Proto.H2) "آی‌پی یا آی‌پی:پورت بچسبان" else "آی‌پی:پورت بچسبان (پورت لازم است)"
+                        outside.isEmpty() -> "${fa(found.size)} آی‌پی:پورت پیدا شد"
+                        else -> "${fa(found.size)} پیدا شد · ${fa(inside.size)} در بازه‌ی این دسته"
+                    },
+                    style = T.small.copy(fontSize = 12.sp), color = if (inside.isEmpty()) K.rose else K.ok, modifier = Modifier.weight(1f),
+                )
+                SmallButton("چسباندن از کلیپ‌بورد", K.gold, true) {
+                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.let { text = if (text.isBlank()) it else text + "\n" + it }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton("تست سریع و ذخیره", Ic.bolt, K.gold, filled = true, enabled = enabled && inside.isNotEmpty(), modifier = Modifier.weight(1f)) { onTest(inside) }
+                ActionButton("افزودن مستقیم به لیست", Ic.inbox, K.gold, filled = false, enabled = enabled && inside.isNotEmpty(), modifier = Modifier.weight(1f)) { onAdd(inside) }
+            }
+        }
+    }
+}
+
+/**
+ * «خروجی ZIP»: up to ten servers of WG list [c] as WireGuard / Amnezia configs with this phone's own
+ * account keys, the user's DNS and MTU; saved in Downloads/KankiWarp, then «اشتراک‌گذاری».
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var picked by remember(c) { mutableStateOf(listOf<String>()) }
+    var saved by remember { mutableStateOf<ConfExport.Saved?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("خروجی ZIP کانفیگ", style = T.strong, color = K.champagne)
+                    Text(listName(c), style = T.small.copy(fontSize = 11.sp), color = K.rose)
+                }
+                Text("${fa(picked.size)}/${fa(ConfExport.MAX)}", style = T.strong.copy(fontSize = 15.sp),
+                    color = if (picked.size == ConfExport.MAX) K.warn else K.gold)
+            }
+            Spacer(Modifier.height(8.dp))
+            SmallButton("انتخاب ۱۰ تای اول", K.gold, hits.isNotEmpty()) { picked = hits.take(ConfExport.MAX).map { it.endpoint } }
+            Spacer(Modifier.height(8.dp))
+            Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                hits.forEach { h ->
+                    val on = h.endpoint in picked
+                    val full = !on && picked.size >= ConfExport.MAX
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (on) K.gold.copy(alpha = 0.10f) else K.glass)
+                            .clickable(enabled = !full) { picked = if (on) picked - h.endpoint else picked + h.endpoint }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(20.dp).clip(RoundedCornerShape(6.dp)).background(if (on) K.gold else K.wine)
+                            .border(1.dp, if (on) K.gold else K.wineLine, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
+                            if (on) Icon(Ic.check, null, tint = K.night, modifier = Modifier.size(14.dp))
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(placeOf(h), style = T.small.copy(fontSize = 12.sp), color = if (full) K.rose else K.champagne, modifier = Modifier.weight(1f), maxLines = 1)
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(h.endpoint, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            saved?.let { s ->
+                Text("ذخیره شد: " + ltr(s.shown), style = T.small.copy(fontSize = 12.sp), color = K.ok,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(K.ok.copy(alpha = 0.08f)).padding(10.dp))
+                Spacer(Modifier.height(8.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton("ساخت ZIP", Ic.download, K.gold, filled = true, enabled = picked.isNotEmpty() && !busy, modifier = Modifier.weight(1f)) {
+                    val spec = ConfExport.specFor(ctx, o, c)
+                    if (spec == null) {
+                        Toast.makeText(ctx, "اکانت این دسته هنوز روی گوشی نیست؛ یک بار وصل شو", Toast.LENGTH_LONG).show()
+                        return@ActionButton
+                    }
+                    busy = true
+                    scope.launch {
+                        val name = ConfExport.zipName(c, LocalDateTime.now())
+                        val r = runCatching { withContext(Dispatchers.IO) { ConfExport.save(ctx, name, ConfExport.zip(ConfExport.confs(spec, picked))) } }
+                        busy = false
+                        r.onSuccess { saved = it; Engine.note("export ${c.key}: ${picked.size} configs → ${it.shown}") }
+                            .onFailure { Toast.makeText(ctx, "ذخیره نشد: ${it.message}", Toast.LENGTH_LONG).show() }
+                    }
+                }
+                ActionButton("اشتراک‌گذاری", Ic.share, K.gold, filled = false, enabled = saved != null, modifier = Modifier.weight(1f)) {
+                    saved?.let { ConfExport.share(ctx, it) }
+                }
+            }
+        }
+    }
+}

@@ -42,6 +42,10 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-03 — نسخه‌ی 0.18.0 (برنچ `ccr-0bbecefb-ficg6l` از 0.17.1): Zero Trust با Service Token در هسته (`core/team.go`: `TeamTokenFromService`، `RegisterTeam`؛ `kanki_register` kind `team`)، هر دو دستگاه تیم
+  (`team-<t>.json` و `team-<t>-masque.json`)، کد `KZ1-`، `ZDialog`، `Config.masque_account` (گیمر Z H3 قبلاً `masque.json` شخصی می‌رفت)، `core/errcode.go` + `Err`/`ErrScope` (خطای کوتاه فقط روی همان حالت/پروتکل/مسیر)،
+  `IpTest.autoFill` (لیست خالی گیمر = اسکن سریع استخر خودش، نه `Kanki.peers`)، `IpTest.counts`، `Kanki.dohFor` (DoH فقط با DNS کلادفلر)، `ConfExport` (ZIP)، `ImportSheet`، `SettingsFolds`.
+  **دانستنی:** Access با توکن نامعتبر 302 به `/cdn-cgi/access/login/…?meta=<JWT>` می‌دهد و در meta `service_token_status:false`؛ تیم ناشناخته 404. Psiphon از 0.17.0 نیست. تست: Go + ۱۱۴ سبز. روی گوشی هنوز نه.
 - 2026-12-03 — نسخه‌ی 0.17.1 (برنچ `ccr-b7213118-fl4isz` از main 0.17.0): به خواست صاحب پروژه موتور قدیمی گیمر حذف شد: `GameEngine.kt`، وابستگی `com.zaneschepke:amneziawg-android`
   (و با آن `hevtunnel`)، `Engine.gameOnCore`، `Native.kankiLoaded`؛ `MainActivity` همیشه `WarpService.startGame`/`stop`، `bringUpGame` اول چک می‌کند هسته بار شده. کد مرده: `Probe.direct`/`dnsPing`،
   `WgScan.raw`، `Scanner.tcpConnect`، `Colos.germanyFirst`/`turkey`، `EndpointStore.backupReserve`/`listBytes`، `Engine.coreVersion`، `Kanki.cancelScan`، `Ic.star`. تست: ۸۹ سبز (`onlyOurCoreIsLeft` نبودن کلاس‌های قدیمی را چک می‌کند).

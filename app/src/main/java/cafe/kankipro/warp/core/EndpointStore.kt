@@ -87,6 +87,8 @@ class EndpointStore(private val kv: Kv) {
         const val RESERVE_MAX = 3000
         /** A gateway losing more than this share of its samples is never saved as healthy. */
         const val MAX_LOSS = 20
+        /** The round trip a reserve row added by hand carries: none was measured, so it sorts last and shows «—». */
+        const val UNMEASURED_RTT = 9999
         private const val LEGACY = "game:"
 
         fun of(ctx: Context) = EndpointStore(SharedPrefsKv.of(ctx))
@@ -163,6 +165,39 @@ class EndpointStore(private val kv: Kv) {
         kv.put(key(c, n), encode(top).ifBlank { null })
         kv.put(reserveKey(c, n), encodeReserve(reserve).ifBlank { null })
         return top
+    }
+
+    /**
+     * New gateways joining [c] without replacing it (a pasted list tested, or the gamer's quick fill):
+     * the healthy ones of [measured] are ranked in with the top list (the first [TOP] stay, the rest go
+     * to the reserve), [alive] joins the reserve; the backup is not touched. Only [c]'s pool gets in.
+     */
+    fun merge(c: Category, n: NetKind, measured: List<WgScan.Hit>, alive: List<ReserveHit> = emptyList()): List<WgScan.Hit> {
+        val fresh = measured.filter { c.allows(it.endpoint) }
+        val freshEps = fresh.map { it.endpoint }.toSet()
+        val old = list(c, n).filter { it.endpoint !in freshEps }
+        val (top, reserve) = split(fresh + old, alive + reserve(c, n), c::allows)
+        kv.put(key(c, n), encode(top).ifBlank { null })
+        kv.put(reserveKey(c, n), encodeReserve(reserve).ifBlank { null })
+        return top
+    }
+
+    /**
+     * «افزودن مستقیم به لیست»: [endpoints] go to the end of [c]'s top list as they are, never probed
+     * (samples 0: no ping and no loss is shown or claimed for them); connect walks them like the others.
+     * Those outside [c]'s pool or already there are skipped. The number added.
+     */
+    fun addUnmeasured(c: Category, n: NetKind, endpoints: List<String>): Int {
+        val top = list(c, n)
+        val have = top.map { it.endpoint }.toSet() + reserve(c, n).map { it.endpoint }
+        val add = endpoints.filter { c.allows(it) && it !in have }.distinct()
+        if (add.isEmpty()) return 0
+        val room = (TOP - top.size).coerceAtLeast(0)
+        val toTop = add.take(room).map { WgScan.Hit(it, UNMEASURED_RTT, 0, 0, samples = 0) }
+        val toReserve = add.drop(room).map { ReserveHit(it, UNMEASURED_RTT) }
+        kv.put(key(c, n), encode(top + toTop))
+        if (toReserve.isNotEmpty()) kv.put(reserveKey(c, n), encodeReserve((reserve(c, n) + toReserve).take(RESERVE_MAX)))
+        return add.size
     }
 
     /**

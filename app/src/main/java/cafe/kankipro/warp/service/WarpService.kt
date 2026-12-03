@@ -15,7 +15,6 @@ import cafe.kankipro.warp.MainActivity
 import cafe.kankipro.warp.R
 import cafe.kankipro.warp.core.ConnState
 import cafe.kankipro.warp.core.Category
-import cafe.kankipro.warp.core.DnsStore
 import cafe.kankipro.warp.core.EndpointPools
 import cafe.kankipro.warp.core.EndpointStore
 import cafe.kankipro.warp.core.NetKind
@@ -24,6 +23,7 @@ import cafe.kankipro.warp.core.Route
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.ZeroTrust
 import cafe.kankipro.warp.core.IpTest
+import cafe.kankipro.warp.core.fail
 import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.Traffic
 import cafe.kankipro.warp.core.Transport
@@ -34,7 +34,10 @@ import cafe.kankipro.warp.core.Probe
 import cafe.kankipro.warp.core.Failover
 import cafe.kankipro.warp.core.NetWatch
 import cafe.kankipro.warp.core.WarpWg
-import cafe.kankipro.warp.core.GameJunk
+import cafe.kankipro.warp.core.Err
+import cafe.kankipro.warp.core.ErrException
+import cafe.kankipro.warp.core.ErrScope
+import cafe.kankipro.warp.core.ScanJob
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,10 +64,12 @@ class WarpService : VpnService() {
     private var worker: Job? = null
     private var watch: Job? = null
     @Volatile private var netWatch: NetWatch? = null
+    /** Whose screen this connect's error belongs to (mode, protocol, route). */
+    @Volatile private var errScope: ErrScope? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> shutdown(null)
+            ACTION_STOP -> shutdown(null as Err?)
             ACTION_START -> {
                 foreground("در حال اتصال…")
                 if (worker?.isActive != true) {
@@ -91,14 +96,15 @@ class WarpService : VpnService() {
         fun alive() = session.get() == mine
         Prefs.loadMasque199(this)
         Engine.resetStats()
-        Engine.update { it.copy(phase = Phase.CONNECTING, proven = 0, error = null, egress = null,
+        errScope = ErrScope.of(options.copy(gamer = false), false)
+        Engine.update { it.copy(phase = Phase.CONNECTING, proven = 0, error = null, errCode = null, errScope = null, egress = null,
             gateway = "", message = "آماده کردن تونل گوشی…", gamer = false) }
         try {
-            if (!Kanki.available()) error("هسته‌ی کانکی بار نشد: ${cafe.kankipro.warp.core.Native.kankiError ?: "نامعلوم"}")
+            if (!Kanki.available()) fail(Err.CORE_NOT_LOADED, "core not loaded: ${cafe.kankipro.warp.core.Native.kankiError ?: "unknown"}")
             val chain = Options.chain(options, Prefs.lastGood(this))
             Engine.chainText = chain.joinToString(" → ") { it.transport.title }
             Engine.note("chain: " + Engine.chainText)
-            var lastError: String? = null
+            var lastError: Err? = null
             for ((i, c) in chain.withIndex()) {
                 if (!alive()) return
                 Engine.update { it.copy(transport = c.transport, attempt = i + 1, attempts = chain.size,
@@ -107,16 +113,16 @@ class WarpService : VpnService() {
                 val err = tryKanki(mine, c, i, fromReserve && i == 0) ?: return
                 if (!alive()) return
                 lastError = err
-                Engine.note("${c.transport.title}: $err")
+                Engine.noteError("normal ${c.transport.title} [${Category.normal(c.transport)?.key ?: "-"}@${NetKind.of(this).key}]", err)
                 if (i + 1 < chain.size) {
                     Engine.update { it.copy(message = "رفتن سراغ ${chain[i + 1].transport.title}…") }
                 }
             }
-            error(lastError?.let { "وصل نشد: $it" } ?: "هیچ‌کدام از پروتکل‌ها جواب نداد. گزارش را ببین یا پروتکل دیگری امتحان کن.")
+            shutdown(lastError ?: Err(Err.NO_GATEWAY, "no protocol of the chain answered"))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (alive()) shutdown(e.message ?: "خطای ناشناخته")
+            if (alive()) shutdown((e as? ErrException)?.err ?: Err(Err.CORE_ERROR, e.message ?: e.javaClass.simpleName))
         }
     }
 
@@ -125,19 +131,19 @@ class WarpService : VpnService() {
      * addresses (the core hands the phone's packets to Cloudflare as they are), then a real request
      * through the tunnel. Null when connected, else why not.
      */
-    private suspend fun tryKanki(mine: Int, c: Options, i: Int, fromReserve: Boolean = false): String? {
+    private suspend fun tryKanki(mine: Int, c: Options, i: Int, fromReserve: Boolean = false): Err? {
         fun alive() = session.get() == mine
         val t = c.transport
         if (!Kanki.has(this, t)) {
             Engine.update { it.copy(message = "ساخت اکانت رایگان WARP در کلادفلر… (فقط بار اول)") }
-            Kanki.ensure(this, t)?.let { return "اکانت WARP ساخته نشد: $it" }
+            Kanki.ensure(this, t)?.let { return Err(Err.NO_ACCOUNT, "${t.title}: the WARP account was not made: $it") }
             Engine.note("${t.title}: account ready")
         }
         val acc = Kanki.account(this, when (t) {
             Transport.MASQUE_H2, Transport.MASQUE_H3 -> Kanki.MASQUE
             Transport.MIM -> Kanki.MASQUE2
             else -> Kanki.WG
-        }) ?: return "اکانت خوانده نشد"
+        }) ?: return Err(Err.NO_ACCOUNT, "${t.title}: the account file could not be read")
         if (!alive()) return null
         val pinned = c.pins[t]?.takeIf { c.pinnable && !fromReserve }
         Engine.update { it.copy(message = if (fromReserve) "اتصال از مخزن ذخیره…" else "دروازه‌های ذخیره‌شده‌ی همین شبکه…") }
@@ -195,11 +201,11 @@ class WarpService : VpnService() {
         Kanki.settle(this, null)
         // a remembered «junk» that did not pass: the next connect starts with the full disguise again
         if (t == Transport.AMNEZIA) Prefs.forgetAwgLevel(this, gamer = false)
-        return when {
-            st.error.isNotBlank() -> st.error
-            pinned != null -> "آی‌پی انتخابی $pinned جواب نداد؛ در «تست آی‌پی» دیگری بزن یا «خودکار» کن"
-            st.ready -> "تونل باز شد ولی از داخلش جوابی نیامد"
-            else -> "هیچ دروازه‌ای جواب نداد"
+        val where = "${t.title}, peers ${peers.take(4).joinToString(",")}${if (peers.size > 4) ",…" else ""}"
+        return with(Kanki) { st.err(Err.CORE_ERROR) }?.let { it.copy(detail = "$where: ${it.detail}") } ?: when {
+            pinned != null -> Err(Err.PIN_NO_ANSWER, "the IP picked in «تست آی‌پی» ($pinned) did not answer")
+            st.ready -> Err(Err.TUNNEL_NO_INTERNET, "$where: the tunnel came up but no request came back through it")
+            else -> Err(Err.HANDSHAKE_TIMEOUT, "$where: no gateway answered in ${budget / 1000} s")
         }
     }
 
@@ -219,45 +225,50 @@ class WarpService : VpnService() {
         watch?.cancel()
         Kanki.stop()
         Engine.resetStats()
+        val team = ZeroTrust.team(this)?.takeIf { Kanki.account(this, ZeroTrust.wgName(it)) != null }
+        val z = o.gameZ && team != null
+        errScope = ErrScope.of(o.copy(gamer = true), z)
         Engine.update { ConnState(phase = Phase.CONNECTING, transport = t, attempt = 1, attempts = 1,
             message = "آماده کردن اکانت…", gamer = true) }
         try {
-            if (!Kanki.available()) error("هسته‌ی کانکی بار نشد: ${cafe.kankipro.warp.core.Native.kankiError ?: "نامعلوم"}")
+            if (!Kanki.available()) fail(Err.CORE_NOT_LOADED, "core not loaded: ${cafe.kankipro.warp.core.Native.kankiError ?: "unknown"}")
             val h3 = t == Transport.MASQUE_H3
             val proto = if (h3) Proto.H3 else Proto.WG
-            val team = ZeroTrust.team(this)?.takeIf { Kanki.account(this, "team-$it.json") != null }
-            val z = o.gameZ && team != null
-            if (z && h3 && ZeroTrust.masqueFile(this) == null) error(ZeroTrust.Z_H3_OFF)
+            if (z && h3 && ZeroTrust.masqueFile(this) == null)
+                fail(Err.Z_MASQUE_NO_CERT, "«مسیر Z» over Masque H3: team $team has no MASQUE certificate (team-$team-masque.json); «تکمیل گواهی Masque تیم» in the settings makes it")
             val cat = Category.gamer(t, z)
             if (!z) Kanki.ensure(this, if (h3) Transport.MASQUE_H3 else Transport.WIREGUARD)
-                ?.let { error("اکانت ${if (h3) "MASQUE" else "WireGuard"} ساخته نشد: $it") }
+                ?.let { fail(Err.NO_ACCOUNT, "the ${if (h3) "MASQUE" else "WireGuard"} account was not made: $it") }
             val file = when {
                 z && h3 -> ZeroTrust.masqueFile(this)!!.name
-                z -> "team-$team.json"
+                z -> ZeroTrust.wgName(team!!)
                 h3 -> Kanki.MASQUE
                 else -> Kanki.WG
             }
-            val acc = Kanki.account(this, file) ?: error("اکانت این مسیر خوانده نشد")
+            val acc = Kanki.account(this, file) ?: fail(Err.NO_ACCOUNT, "the account file $file could not be read")
             val label = if (z) " · مسیر Z" else ""
             val kind = NetKind.of(this)
             val store = EndpointStore.of(this)
             val selected = if (fromReserve) null else (endpoint ?: store.selected(cat, kind))?.takeIf { cat.allows(it) }
-            val top = if (fromReserve) emptyList() else store.list(cat, kind)
-            val order = Failover.order(selected, top, store.reserve(cat, kind), cat::allows)
+            var top = if (fromReserve) emptyList() else store.list(cat, kind)
+            var order = Failover.order(selected, top, store.reserve(cat, kind), cat::allows)
             Engine.note("game: ${cat.key}@${kind.key}: selected ${selected ?: "-"}, top ${top.size}, reserve ${store.reserve(cat, kind).size}" +
                 (if (fromReserve) " (from the reserve)" else ""))
+            if (order.isEmpty()) {
+                // nothing saved for this list: a quick real scan of its own pool now (never another list's), then connect
+                Engine.update { it.copy(message = "لیست این مسیر خالی است؛ اسکن سریع همین مسیر…") }
+                val found = IpTest.autoFill(this, ScanJob.gamer(t, z, fast = true))
+                if (!alive()) return
+                top = store.list(cat, kind)
+                order = Failover.order(null, top, store.reserve(cat, kind), cat::allows)
+                Engine.note("game: auto scan of ${cat.key}@${kind.key} saved ${top.size} top + ${store.reserve(cat, kind).size} reserve")
+                if (order.isEmpty() && found.isEmpty())
+                    fail(Err.NO_GATEWAY, "${cat.key}@${kind.key}: the quick scan of the list's own pool found no gateway")
+            }
             val wg = if (proto == Proto.WG) WarpWg.load(java.io.File(Kanki.dir(this), file)) else null
             val cfg: ((String) -> String)? = wg?.let { w -> { ep: String -> w.config(ep, t == Transport.AMNEZIA, junk = o.gameJunk) } }
-            var last: String? = null
-            if (order.isEmpty()) {
-                // nothing saved for this list: the account's own gateway, and for personal WARP a quick scan by our core
-                Engine.update { it.copy(message = "لیست این مسیر خالی است؛ اسکن سریع…") }
-                val peers = (listOfNotNull(acc.endpoint.takeIf { it.isNotBlank() }) +
-                    (if (z) emptyList() else Kanki.peers(this, o.copy(transport = t, pins = emptyMap())) {}))
-                    .filter { cat.allows(it) }.distinct().take(Failover.TO_CORE)
-                if (peers.isEmpty()) error("لیست سرورهای این مسیر خالی است؛ در «تست آی‌پی» اسکن کن")
-                last = gameAttempt(mine, o, t, cat, file, acc, peers, label) ?: return
-            } else for ((b, batch) in Failover.batches(order).withIndex()) {
+            var last: Err? = null
+            for ((b, batch) in Failover.batches(order).withIndex()) {
                 if (!alive()) return
                 if (b >= MAX_GAME_BATCHES) break
                 val peers = if (batch.first().source == Failover.Source.SELECTED) {
@@ -274,23 +285,22 @@ class WarpService : VpnService() {
                 if (peers.isEmpty()) continue
                 val err = gameAttempt(mine, o, t, cat, file, acc, peers, label) ?: return
                 last = err
-                Engine.note("game (kanki)$label: $err")
+                Engine.noteError("game ${t.title}$label [${cat.key}@${kind.key}] ${peers.first()}", err)
                 if (batch.first().source != Failover.Source.SELECTED) store.demote(cat, kind, peers)
                 else Engine.note("game: the selected server ${peers.first()} did not connect; on to the list")
             }
             if (!alive()) return
             if (t == Transport.AMNEZIA) Prefs.forgetAwgLevel(this, gamer = true)
-            Engine.note("game: our core did not connect (${last ?: "?"})")
-            shutdown("حالت بازی وصل نشد: ${last ?: "هیچ دروازه‌ای جواب نداد"}")
+            shutdown(last ?: Err(Err.HANDSHAKE_TIMEOUT, "${cat.key}@${kind.key}: no gateway of the list answered a live probe"))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (alive()) shutdown(e.message ?: "خطای ناشناخته")
+            if (alive()) shutdown((e as? ErrException)?.err ?: Err(Err.CORE_ERROR, e.message ?: e.javaClass.simpleName))
         }
     }
 
     /** One start of our core for the gamer with exactly [peers]; null when connected, else why not. */
-    private suspend fun gameAttempt(mine: Int, o: Options, t: Transport, cat: Category, file: String, acc: Kanki.Account, peers: List<String>, label: String): String? {
+    private suspend fun gameAttempt(mine: Int, o: Options, t: Transport, cat: Category, file: String, acc: Kanki.Account, peers: List<String>, label: String): Err? {
         Kanki.stop()
         Engine.update { it.copy(gateway = peers.first(), proven = 1) }
         val pfd = openKankiTun(o, acc, o.tunMtu(t))
@@ -304,7 +314,7 @@ class WarpService : VpnService() {
      * Waits for our core to be ready and for a real request through the tunnel (the gamer's
      * check: Cloudflare's trace through the core's SOCKS port). Null when connected, else why not.
      */
-    private suspend fun awaitKanki(mine: Int, o: Options, t: Transport, budget: Long, label: String, cat: Category): String? {
+    private suspend fun awaitKanki(mine: Int, o: Options, t: Transport, budget: Long, label: String, cat: Category): Err? {
         fun alive() = session.get() == mine
         val deadline = SystemClock.elapsedRealtime() + budget
         var st = Kanki.status()
@@ -339,7 +349,8 @@ class WarpService : VpnService() {
         Kanki.pumpLog()
         Kanki.stop()
         Kanki.pumpLog()
-        return st.error.ifBlank { if (st.ready) "تونل باز شد ولی از داخلش جوابی نیامد" else "هیچ دروازه‌ای جواب نداد" }
+        return with(Kanki) { st.err(Err.CORE_ERROR) } ?: if (st.ready) Err(Err.TUNNEL_NO_INTERNET, "the tunnel came up but no request came back through it")
+            else Err(Err.HANDSHAKE_TIMEOUT, "no gateway answered in ${budget / 1000} s")
     }
 
     /** The TUN for our core: the WARP account's own addresses, so packets go to Cloudflare unchanged. */
@@ -355,11 +366,12 @@ class WarpService : VpnService() {
             b.addAddress(acc.v6.substringBefore('/'), 128)
             b.addRoute("::", 0)
         }
-        DnsStore.servers(this, o.dnsId).forEach { b.addDnsServer(it) }
+        // the DNS the user chose and nothing else (no Cloudflare fallback): the same list goes to the core
+        Kanki.dnsFor(this, o).forEach { b.addDnsServer(it) }
         // the core's own sockets go to Cloudflare directly, never back into the TUN
         runCatching { b.addDisallowedApplication(packageName) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) b.setMetered(false)
-        val fd = b.establish() ?: error("اجازهٔ VPN داده نشده")
+        val fd = b.establish() ?: fail(Err.VPN_DENIED, "Android gave no VPN interface (permission not granted or another VPN is always-on)")
         tun = fd
         runCatching { old?.close() }
         return fd
@@ -389,7 +401,7 @@ class WarpService : VpnService() {
                 }
                 val st = Kanki.status()
                 if (st.ended) {
-                    shutdown(st.error.ifBlank { "هسته متوقف شد" })
+                    shutdown(with(Kanki) { st.err(Err.CORE_ERROR) } ?: Err(Err.CORE_ERROR, "the core stopped"))
                     return@launch
                 }
                 Engine.setTraffic(Traffic(st.up, st.down, (st.up - lastUp).coerceAtLeast(0), (st.down - lastDown).coerceAtLeast(0)))
@@ -420,11 +432,12 @@ class WarpService : VpnService() {
      * released first (tun2socks, then the TUN) and the screen says «وصل نیستی» right then; the
      * core winds down after that in the background (a new connect waits for it in startCore).
      */
-    fun shutdown(error: String?) {
+    fun shutdown(error: Err?) {
         session.incrementAndGet()
+        val owner = errScope
         Engine.update { it.copy(phase = if (error != null) Phase.ERROR else Phase.STOPPING, proven = 0,
-            error = error, message = "") }
-        error?.let { Engine.note("error: $it") }
+            error = error?.short, errCode = error?.code, errScope = if (error != null) owner else null, message = "") }
+        error?.let { Engine.noteError("${if (owner?.gamer == true) "game" else "normal"} ${owner?.transport?.title ?: ""}${if (owner?.z == true) " · Z" else ""}", it) }
         watch?.cancel()
         netWatch?.close()
         netWatch = null
@@ -443,7 +456,7 @@ class WarpService : VpnService() {
     }
 
     override fun onRevoke() {
-        shutdown(null)
+        shutdown(null as Err?)
         super.onRevoke()
     }
 
