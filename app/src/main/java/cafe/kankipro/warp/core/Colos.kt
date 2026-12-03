@@ -63,19 +63,6 @@ object Colos {
         at("EE", "TLL")
         at("RU", "DME", "LED")
         at("SG", "SIN")
-        at("US", "IAD", "EWR", "ORD", "DFW", "ATL", "MIA", "LAX", "SJC", "SEA")
-        at("CA", "YYZ", "YVR")
-        at("JP", "NRT", "KIX")
-        at("KR", "ICN")
-        at("HK", "HKG")
-        at("MY", "KUL")
-        at("TH", "BKK")
-        at("ID", "CGK")
-        at("AU", "SYD")
-        at("BR", "GRU")
-        at("ZA", "JNB")
-        at("KE", "NBO")
-        at("NG", "LOS")
     }
 
     /** Two-letter country of a data centre, "" before it is known, "??" when it is not in the list. */
@@ -99,12 +86,7 @@ object Colos {
         "ZAG" to "زاگرب", "LJU" to "لیوبلیانا", "BTS" to "براتیسلاوا", "CPH" to "کپنهاگ", "HEL" to "هلسینکی",
         "OSL" to "اسلو", "MAD" to "مادرید", "BCN" to "بارسلونا", "LIS" to "لیسبون", "BRU" to "بروکسل", "DUB" to "دوبلین",
         "LUX" to "لوکزامبورگ", "RIX" to "ریگا", "VNO" to "ویلنیوس", "TLL" to "تالین", "DME" to "مسکو", "LED" to "سن‌پترزبورگ",
-        "SIN" to "سنگاپور", "CGN" to "کلن", "LEJ" to "لایپزیگ", "NUE" to "نورنبرگ", "LIN" to "میلان", "EDI" to "ادینبرو",
-        "GOT" to "گوتنبرگ", "MAA" to "چنای", "BLR" to "بنگلور", "HYD" to "حیدرآباد", "CCU" to "کلکته", "XNH" to "ناصریه",
-        "NQZ" to "آستانه", "IAD" to "واشنگتن", "EWR" to "نیویورک", "ORD" to "شیکاگو", "DFW" to "دالاس", "ATL" to "آتلانتا",
-        "MIA" to "میامی", "LAX" to "لس‌آنجلس", "SJC" to "سن‌خوزه", "SEA" to "سیاتل", "YYZ" to "تورنتو", "YVR" to "ونکوور",
-        "NRT" to "توکیو", "KIX" to "اوساکا", "ICN" to "سئول", "HKG" to "هنگ‌کنگ", "KUL" to "کوالالامپور", "BKK" to "بانکوک",
-        "CGK" to "جاکارتا", "SYD" to "سیدنی", "GRU" to "سائوپائولو", "JNB" to "ژوهانسبورگ", "NBO" to "نایروبی", "LOS" to "لاگوس",
+        "SIN" to "سنگاپور",
     )
 
     /** Persian country names for the group titles. */
@@ -118,22 +100,19 @@ object Colos {
         "RS" to "صربستان", "HR" to "کرواسی", "SI" to "اسلوونی", "SK" to "اسلواکی", "DK" to "دانمارک", "FI" to "فنلاند",
         "NO" to "نروژ", "ES" to "اسپانیا", "PT" to "پرتغال", "BE" to "بلژیک", "IE" to "ایرلند", "LU" to "لوکزامبورگ",
         "LV" to "لتونی", "LT" to "لیتوانی", "EE" to "استونی", "RU" to "روسیه", "SG" to "سنگاپور",
-        "US" to "آمریکا", "CA" to "کانادا", "JP" to "ژاپن", "KR" to "کره‌ی جنوبی", "HK" to "هنگ‌کنگ", "MY" to "مالزی",
-        "TH" to "تایلند", "ID" to "اندونزی", "AU" to "استرالیا", "BR" to "برزیل", "ZA" to "آفریقای جنوبی", "KE" to "کنیا",
-        "NG" to "نیجریه",
     )
 
     fun countryName(cc: String): String = COUNTRY_NAMES[cc] ?: "نامعلوم"
 
     /** Best first: Frankfurt, then the rest of Germany, by gaming score inside each. */
     fun germanyFirst(hits: List<WgScan.Hit>): List<WgScan.Hit> =
-        hits.filter { it.country == "DE" }.sortedWith(compareBy<WgScan.Hit> { it.colo != "FRA" }.then(Scanner.RANK))
+        hits.filter { it.country == "DE" }.sortedWith(compareBy({ it.colo != "FRA" }, { it.score }))
 
-    fun turkey(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.filter { it.country == "TR" }.sortedWith(Scanner.RANK)
-    fun others(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.filter { it.country != "DE" && it.country != "TR" }.sortedWith(Scanner.RANK)
+    fun turkey(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.filter { it.country == "TR" }.sortedBy { it.score }
+    fun others(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.filter { it.country != "DE" && it.country != "TR" }.sortedBy { it.score }
 
     /** Every other country found, each with its gateways best first, the countries by their best score. */
     fun otherCountries(hits: List<WgScan.Hit>): List<Pair<String, List<WgScan.Hit>>> =
         others(hits).groupBy { it.country.ifBlank { "??" } }.toList()
-            .sortedWith(compareBy(Scanner.RANK) { (_, list) -> list.first() })
+            .sortedBy { (_, list) -> list.minOf { it.score } }
 }

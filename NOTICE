@@ -3,6 +3,19 @@ Kanki Warp — a personal WARP client for Android.
 It loads, unmodified, libraries built from:
   * Aether (Rust WARP / MASQUE core) by CluvexStudio — https://github.com/CluvexStudio/Aether (AGPL-3.0)
   * hev-socks5-tunnel by heiher — https://github.com/heiher/hev-socks5-tunnel (MIT)
+Our own core, libkanki.so (the Go module in core/, written for this app), links these libraries:
+  * connect-ip-go by Diniboy1123 — https://github.com/Diniboy1123/connect-ip-go (MIT)
+  * quic-go and qpack — https://github.com/quic-go (MIT)
+  * amneziawg-go by Amnezia — https://github.com/amnezia-vpn/amneziawg-go (MIT)
+  * gVisor netstack by Google — https://github.com/google/gvisor (Apache-2.0)
+  * golang.org/x/net, x/crypto, x/sys, x/text, x/time, x/exp by the Go Authors (BSD-3-Clause)
+  * httpsfv by Kévin Dunglas (BSD-3-Clause), uritemplate by Hiroki Kumazaki (BSD-3-Clause),
+    btree by Google (Apache-2.0), abool by Tevin Zhang (MIT), go.uber.org/atomic by Uber (MIT)
+  * uTLS by refraction-networking — https://github.com/refraction-networking/utls (BSD-3-Clause)
+  * compress by Klaus Post (BSD-3-Clause / Apache-2.0 / MIT parts), brotli by Andy Balholm (MIT)
+How Cloudflare's MASQUE gateways expect to be spoken to was learned by reading usque by
+Diniboy1123 — https://github.com/Diniboy1123/usque (MIT). No code of Aether or RIX is in core/.
+
 The connection flow (stages, transport fallback, the real-traffic check) follows the design of
 RIX-AETHER by REZA-RIX — https://github.com/RIX-REZA/RIX-AETHER (AGPL-3.0). The code here is our own.
 

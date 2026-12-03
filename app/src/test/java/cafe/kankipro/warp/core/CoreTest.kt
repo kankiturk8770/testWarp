@@ -75,11 +75,14 @@ class CoreTest {
     }
 
     @Test fun scanSummaryAndScore() {
-        val h = Scanner.summarize("1.2.3.4:2408", listOf(50, 60, 50, 70), sent = 5)
+        val h = WgScan.summarize("1.2.3.4:2408", listOf(50, 60, 50, 70), sent = 5)
         assertEquals(57, h.pingMs)
         assertEquals(13, h.jitterMs)
         assertEquals(20, h.lossPct)
         assertEquals(57 + 13 * 3 + 20 * 20, h.score)
+        val c = WgScan.candidates(100)
+        assertEquals(100, c.size)
+        assertTrue("162.159.192.1:2408" in c)
     }
 
     @Test fun pinnedGatewaysGoToTheCore() {
@@ -187,6 +190,168 @@ class CoreTest {
         assertEquals(1 + (1 shl 8) + (2 shl 16) + (3 shl 24).toLong(), zt.header(1))
         assertEquals("162.159.193.10:2408", zt.ownGateways().first())
         assertTrue(WarpWg.parse(toml)!!.ownGateways().isEmpty())
-        assertTrue(zt.ownGateways().all { EndpointPools.allows(Route.ZERO_TRUST, Proto.WG, it) })
+        assertTrue(443 in WgScan.PORTS && 8443 in WgScan.PORTS)
+    }
+
+    @Test fun ipTestTargetsAreRandomInTheRangesAndDistinct() {
+        val a = IpTest.randomTargets(WgScan.PREFIXES, WgScan.PORTS, 300, kotlin.random.Random(1))
+        val b = IpTest.randomTargets(WgScan.PREFIXES, WgScan.PORTS, 300, kotlin.random.Random(2))
+        assertEquals(300, a.size)
+        assertEquals(a.size, a.toSet().size)
+        assertTrue(a.all { ep -> ep.substringBeforeLast(':').substringBeforeLast('.') in WgScan.PREFIXES })
+        assertTrue(a.all { ep -> ep.substringAfterLast(':').toInt() in WgScan.PORTS })
+        assertTrue(a != b && a.toSet() != b.toSet())
+        // not in order: neither sorted nor one range after another
+        assertTrue(a != a.sorted())
+        assertTrue(a.take(20).map { it.substringBeforeLast('.') }.toSet().size > 3)
+    }
+
+    @Test fun ipTestGoldenListAndCountries() {
+        fun f(ep: String, ping: Int, loss: Int, colo: String, proto: Boolean = true) =
+            IpTest.Found(ep, IpTest.Kind.GAMING, proto, tcp = !proto, pingMs = ping, lossPct = loss, colo = colo)
+        val list = listOf(
+            f("a:1", 90, 0, "FRA"), f("b:1", 60, 16, "IST"), f("c:1", 70, 0, "IST"), f("d:1", 190, 0, "DXB"),
+            f("e:1", 450, 0, "FRA"), f("g:1", 0, 0, "", proto = false), f("h:1", 80, 100, ""), f("i:1", 120, -1, "MXP"),
+        )
+        // golden: measured, little loss, up to 200 ms
+        assertEquals(listOf("c:1", "a:1", "d:1"), IpTest.golden(list).map { it.endpoint })
+        // working: every one that answers, any ping, lowest first (450 ms too); not the dead or the TCP-only
+        assertEquals(listOf("b:1", "c:1", "a:1", "i:1", "d:1", "e:1"), IpTest.working(list).map { it.endpoint })
+        val c = IpTest.byCountry(list)
+        assertEquals(listOf("TR", "DE", "IT", "AE"), c.map { it.first })
+        assertEquals(listOf("a:1", "e:1"), c[1].second.map { it.endpoint })
+    }
+
+    @Test fun eachScanKindPinsOnlyTheProtocolsThatCanUseIt() {
+        assertEquals(listOf(Transport.MASQUE_H3, Transport.GOOL, Transport.MIM), IpTest.Kind.H3.transports)
+        assertEquals(listOf(Transport.MASQUE_H2), IpTest.Kind.H2.transports)
+        val gool = Options(transport = Transport.GOOL, pins = mapOf(Transport.GOOL to "162.159.198.1:443")).toArgs("/x")
+        assertEquals("162.159.198.1:443", gool[gool.indexOf("--peer") + 1])
+        assertTrue("--wg-peer" !in gool)
+        val mim = Options(transport = Transport.MIM, pins = mapOf(Transport.MIM to "162.159.198.1:443")).toArgs("/x")
+        assertEquals("162.159.198.1:443", mim[mim.indexOf("--mim-outer") + 1])
+        assertEquals(IpTest.Kind.H2, IpTest.parse("NORMAL,1.2.3.4:443,1,1,90,0,0,,wifi,5")!!.kind)
+    }
+
+    @Test fun quicProbeIsAnswerableWithoutCrypto() {
+        val p = H3Scan.probe(kotlin.random.Random(3))
+        assertEquals(1200, p.packet.size)
+        assertEquals(0xC0, p.packet[0].toInt() and 0xC0)
+        // a Version Negotiation answer: long header, version 0, dcid = our scid
+        val vn = byteArrayOf(0x80.toByte(), 0, 0, 0, 0, 8) + p.scid + byteArrayOf(8) + ByteArray(8) + byteArrayOf(0, 0, 0, 1)
+        assertTrue(H3Scan.echoedId(vn)!!.contentEquals(p.scid))
+        assertNull(H3Scan.echoedId(p.packet))
+    }
+
+    @Test fun ipTestArchiveKeepsTheNewestOfEachAddress() {
+        val old = IpTest.Found("1.2.3.4:2408", IpTest.Kind.GAMING, true, false, 80, 3, 0, "FRA", "wifi", 10)
+        val new = old.copy(pingMs = 70, seenAt = 20)
+        val other = old.copy(network = "cell:x", seenAt = 5)
+        val m = IpTest.merge(listOf(old, other), listOf(new))
+        assertEquals(listOf(new, other), m)
+        assertEquals(m, m.map { IpTest.parse(IpTest.line(it))!! })
+        assertNull(IpTest.parse("garbage"))
+    }
+
+    @Test fun channelPasteIsReadPerScanKind() {
+        val post = """
+            🔥 WARP IPs today 🔥
+            162.159.192.7:2408
+            188.114.97.3:1002 ✅ 85ms
+            ip: 162.159.198.2  port: 443
+            999.1.1.1:2408  8.8.8.8:70000
+            [2606:4700:d0::a29f:c001]:2408
+            162.159.192.7:2408
+        """.trimIndent()
+        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:1002", "[2606:4700:d0::a29f:c001]:2408"),
+            IpTest.parseList(post, IpTest.Kind.GAMING))
+        // HTTP/2 takes a bare address on 443
+        assertTrue("162.159.198.2:443" in IpTest.parseList(post, IpTest.Kind.H2))
+    }
+
+    @Test fun antiFilterSettingsReachTheCore() {
+        val a = Options(transport = Transport.MASQUE_H2, frag = Frag.TINY, noize = Noize.GFW, sni = Sni.WARP, ech = true, quicV2 = false)
+            .toArgs("/x")
+        assertEquals("1-5", a[a.indexOf("--fragment-size") + 1])
+        assertEquals("gfw", a[a.indexOf("--noize") + 1])
+        assertEquals("consumer-masque.cloudflareclient.com", a[a.indexOf("--masque-sni") + 1])
+        assertEquals("auto", a[a.indexOf("--ech") + 1])
+        assertTrue("--no-quic-v2" in a)
+        // a picked profile replaces Amnezia's own, once
+        val am = Options(transport = Transport.AMNEZIA, noize = Noize.LIGHT).toArgs("/x")
+        assertEquals(1, am.count { it == "--noize" })
+        assertEquals("light", am[am.indexOf("--noize") + 1])
+        // defaults add nothing new; Iran mode cuts in 40-byte pieces
+        val d = Options(transport = Transport.MASQUE_H2).toArgs("/x")
+        assertTrue("--fragment-size" !in d && "--masque-sni" !in d && "--ech" !in d && "--no-quic-v2" !in d)
+        val ir = Options(iran = true).toArgs("/x")
+        assertEquals("40", ir[ir.indexOf("--fragment-size") + 1])
+        val o = Options(frag = Frag.LARGE, noize = Noize.OFF, gameJunk = GameJunk.HEAVY, gameMtu = 1420, ech = true)
+        assertEquals(o, Options.fromJson(o.toJson()))
+    }
+
+    @Test fun kankiSignaturesUseOnlyTheTagsOurEngineReads() {
+        val tag = Regex("""<([a-z]+)(?:\s+([^>]*))?>""")
+        for (spec in Kanki.SIGNATURES) {
+            var rest = spec
+            for (m in tag.findAll(spec)) {
+                rest = rest.replace(m.value, "")
+                val v = m.groupValues[2]
+                when (m.groupValues[1]) {
+                    "b" -> assertTrue(v.removePrefix("0x").let { it.isNotEmpty() && it.length % 2 == 0 })
+                    "t" -> assertTrue(v.isEmpty())
+                    "r" -> assertTrue(v.toIntOrNull()?.let { it > 0 } == true)
+                    else -> throw AssertionError("tag <${m.groupValues[1]}> is not one amneziawg-go reads")
+                }
+            }
+            assertTrue(rest.isBlank())
+        }
+    }
+
+    @Test fun kankiDisguiseFollowsTheChoice() {
+        val am = Kanki.awg(Options(transport = Transport.AMNEZIA))!!
+        assertEquals(GameJunk.NORMAL.jc, am.getInt("jc"))
+        assertEquals(Kanki.SIGNATURES.size, am.getJSONArray("i").length())
+        assertNull(Kanki.awg(Options(transport = Transport.AMNEZIA, noize = Noize.OFF)))
+        assertNull(Kanki.awg(Options(transport = Transport.WIREGUARD)))
+        val wg = Kanki.awg(Options(transport = Transport.WIREGUARD, noize = Noize.GFW))!!
+        assertEquals(GameJunk.HEAVY.jc, wg.getInt("jc"))
+        assertTrue(!wg.has("i"))
+    }
+
+    @Test fun kankiDetailIsPersian() {
+        assertEquals("Gool · MASQUE HTTP/3 → WireGuard ساده (بی‌پوشش)", Kanki.persian("Gool · MASQUE HTTP/3 → WireGuard plain"))
+    }
+
+    @Test fun kankiAccountsPerTransport() {
+        assertEquals(listOf(Kanki.WG), Kanki.files(Transport.AMNEZIA).map { it.second })
+        assertEquals(listOf(Kanki.MASQUE, Kanki.WG), Kanki.files(Transport.GOOL).map { it.second })
+        assertEquals(listOf(Kanki.MASQUE, Kanki.MASQUE2), Kanki.files(Transport.MIM).map { it.second })
+        assertTrue(Kanki.files(Transport.PSIPHON).isEmpty())
+        assertTrue(!Kanki.handles(Transport.PSIPHON))
+    }
+
+    @Test fun ourWireGuardAccountIsRead() {
+        val w = WarpWg.parseJson("""{"kind":"wg","id":"d","token":"t","private_key":"cHJpdg==","peer_public":"cGVlcg==",
+            "v4":"172.16.0.2","v6":"2606:4700::1","client_id":"AQID","endpoint_v4":"162.159.193.10"}""")!!
+        assertEquals("172.16.0.2", w.ipv4)
+        assertEquals(3, w.clientId.size)
+        assertEquals("", w.assigned)
+        assertNull(WarpWg.parseJson("""{"kind":"masque","id":"d","private_key":"x","peer_public":"y"}"""))
+    }
+
+    @Test
+    fun exitListReadsCountriesAndCities() {
+        assertEquals(listOf("DE", "FRA", "TR"), Kanki.exitList(" de, fra،TR  de x 1234"))
+        assertTrue(Kanki.exitList("").isEmpty())
+    }
+
+    @Test
+    fun newOptionsSurviveSaving() {
+        val o = Options(fragMode = FragMode.BOTH, tlsPrint = TlsPrint.FIREFOX, doh = true, exitAllow = "DE", proxy = "socks5://h:1",
+            apiShield = true, noize = Noize.LADDER)
+        assertEquals(o, Options.fromJson(o.toJson()))
+        // «همه، قوی به ضعیف» is ours only: the old core is not given a value it does not know
+        assertTrue("--noize auto" !in o.toArgs("/x").joinToString(" "))
     }
 }

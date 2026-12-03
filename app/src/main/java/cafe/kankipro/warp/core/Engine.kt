@@ -74,11 +74,17 @@ object Engine {
 
     /** Pulls new core/hev lines out of the native ring and reads the useful facts in them. */
     fun pumpLog() {
+        Kanki.pumpLog()
         val raw = runCatching { if (Native.ensure()) Native.drainLog() else null }.getOrNull() ?: return
         val lines = raw.split('\n').map { it.trimEnd() }.filter { it.isNotBlank() }.map(::shorten)
         if (lines.isEmpty()) return
         lines.forEach(::learn)
         append(lines)
+    }
+
+    /** Lines of our own core (already short: no timestamps to cut). */
+    fun coreLines(lines: List<String>) {
+        if (lines.isNotEmpty()) append(lines)
     }
 
     private fun append(lines: List<String>) = _log.update { (it + lines).takeLast(500) }
@@ -165,12 +171,16 @@ object Engine {
         }
     }
 
-    fun hasIdentity(ctx: Context, transport: Transport): Boolean =
-        identityFiles(ctx, transport).all { it.length() > 0 }
+    /** Our own core carries [transport] on this build (Psiphon and a build without it: Aether). */
+    fun ours(transport: Transport): Boolean = Kanki.handles(transport) && Kanki.available()
 
-    /** Deletes the saved WARP accounts and gateways. */
+    fun hasIdentity(ctx: Context, transport: Transport): Boolean =
+        if (ours(transport)) Kanki.has(ctx, transport) else identityFiles(ctx, transport).all { it.length() > 0 }
+
+    /** Deletes the saved WARP accounts and gateways (a Zero Trust team's account stays). */
     fun forgetIdentity(ctx: Context) {
-        File(ctx.filesDir, "warp").deleteRecursively()
+        File(ctx.filesDir, "warp").listFiles()?.filterNot { it.name.startsWith("identity-team-") }?.forEach { it.deleteRecursively() }
+        File(ctx.filesDir, "kanki").listFiles()?.filterNot { it.name.startsWith("team-") }?.forEach { it.delete() }
     }
 
     /**
@@ -181,6 +191,7 @@ object Engine {
      */
     suspend fun register(ctx: Context, transport: Transport, timeoutMs: Long = 240_000): String? {
         if (hasIdentity(ctx, transport)) return null
+        if (ours(transport)) return Kanki.ensure(ctx, transport, (timeoutMs / 1000).toInt().coerceAtLeast(30))
         val set = when (transport) {
             Transport.MASQUE_H2, Transport.MASQUE_H3 -> "masque"
             Transport.GOOL -> "gool"
@@ -234,6 +245,12 @@ object Engine {
     data class AccountInfo(val device: String, val wireguard: Boolean, val masque: Boolean, val ipv4: String)
 
     fun accountInfo(ctx: Context): AccountInfo {
+        if (Kanki.available()) {
+            val wg = Kanki.account(ctx, Kanki.WG)
+            val mq = Kanki.account(ctx, Kanki.MASQUE)
+            return AccountInfo(device = wg?.id ?: mq?.id ?: "", wireguard = wg != null, masque = mq != null,
+                ipv4 = wg?.v4 ?: mq?.v4 ?: "")
+        }
         val dir = File(ctx.filesDir, "warp")
         fun field(f: File, key: String) = runCatching {
             f.readLines().firstOrNull { it.trim().startsWith("$key ") || it.trim().startsWith("$key=") }
@@ -252,10 +269,33 @@ object Engine {
 
     /** The core's version, for the log screen's chip (null until the library loads). */
     val coreVersion: String? by lazy {
-        runCatching {
+        Kanki.version() ?: runCatching {
             if (!Native.ensure()) null else Native.coreVersion()?.let { JSONObject(it).optString("version").ifBlank { null } }
         }.getOrNull()
     }
+
+    @Volatile private var announced = false
+
+    /** The gamer mode runs on our core (WarpService) rather than the amneziawg engine. */
+    @Volatile var gameOnCore = false
+
+    /**
+     * Once per app start: which core loaded, in the log (and why ours did not, so a silent
+     * fall back to Aether can be seen), and the old core's accounts taken over by ours.
+     */
+    suspend fun announceCore(ctx: Context) = withContext(Dispatchers.IO) {
+        if (announced) return@withContext
+        announced = true
+        if (Kanki.available()) {
+            note("kanki core loaded ${Kanki.version() ?: ""}".trim())
+            Kanki.importOld(ctx)
+        } else {
+            note("kanki core NOT loaded: ${Native.kankiError ?: "unknown"} — Aether is used")
+        }
+    }
+
+    /** Which core this build runs: our own, or Aether when libkanki.so is missing. */
+    val coreName: String get() = if (Kanki.available()) "Kanki" else "Aether"
 
     /** The transports the last connect tried, in order, for the log screen. */
     @Volatile var chainText: String = ""
@@ -279,6 +319,7 @@ object Engine {
      */
     suspend fun prepareAll(ctx: Context) {
         if (accountBusy) return
+        announceCore(ctx)
         val missing = PREPARE.filter { !hasIdentity(ctx, it) }
         if (missing.isEmpty()) return
         accountBusy = true
@@ -353,7 +394,7 @@ object Engine {
         val pin = options.pins[options.transport]?.takeIf { options.pinnable }
         update { it.copy(gateway = pin.orEmpty()) }
         pin?.let { note("pinned gateway: $it (no scan)") }
-        val args = options.toArgs(identityPath(ctx), DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId).servers).toMutableList()
+        val args = options.toArgs(identityPath(ctx)).toMutableList()
         if (options.transport == Transport.PSIPHON) {
             // the psiphon-tunnel-core program, shipped as a native library so Android installs it executable
             val bin = File(ctx.applicationInfo.nativeLibraryDir, "libpsiphon.so")
@@ -367,36 +408,6 @@ object Engine {
         if (id <= 0) error("هسته شناسهٔ کار نداد")
         jobId = id
         id
-    }
-
-    /** Whether the core is free for a scan's check: no connection at all, and no account being made. */
-    fun coreFree(): Boolean {
-        val st = state.value
-        return jobId <= 0 && !accountBusy && (st.phase == Phase.IDLE || st.phase == Phase.ERROR)
-    }
-
-    /**
-     * A scan's second look at one endpoint through the core itself: [options] pin it (and name the
-     * team for Zero Trust), the core makes the real tunnel with the account's keys or certificate on
-     * its own loopback port, and a request through it says which data centre answered. Null when the
-     * tunnel did not carry a request in [budgetMs]. The core is stopped again either way.
-     */
-    suspend fun coreCheck(ctx: Context, options: Options, budgetMs: Long): Probe.Egress? {
-        if (!coreFree()) return null
-        return try {
-            startCore(ctx, options)
-            if (!awaitSocks(options.port, 10_000)) null
-            else awaitInternet(options.port, budgetMs) {}.egress
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            note("check ${options.pins[options.transport]}: ${e.message}")
-            null
-        } finally {
-            stopCore()
-            pumpLog()
-            update { if (it.phase == Phase.IDLE || it.phase == Phase.ERROR) it.copy(gateway = "") else it }
-        }
     }
 
     data class Report(val running: Boolean, val error: String?)
@@ -491,12 +502,12 @@ object Engine {
     @Volatile private var hevInFlight = false
     @Volatile private var hevStopAsked = false
 
-    private fun hevConfig(ctx: Context, options: Options, mtu: Int): String {
+    private fun hevConfig(ctx: Context, options: Options): String {
         val f = File(File(ctx.filesDir, "hev").apply { mkdirs() }, "tunnel.yml")
         f.writeText(
             """
             tunnel:
-              mtu: $mtu
+              mtu: ${options.mtu}
             socks5:
               port: ${options.port}
               address: 127.0.0.1
@@ -516,8 +527,8 @@ object Engine {
      * leaves set, which makes the next run return 0 at once; so stop() is only called while a run
      * is in flight, and a run that returns 0 without being asked to is started once more.
      */
-    fun startHev(ctx: Context, options: Options, fd: Int, mtu: Int, onExit: (Int) -> Unit) {
-        val config = hevConfig(ctx, options, mtu)
+    fun startHev(ctx: Context, options: Options, fd: Int, onExit: (Int) -> Unit) {
+        val config = hevConfig(ctx, options)
         synchronized(hevLock) {
             hevStopAsked = false
             val t = Thread({

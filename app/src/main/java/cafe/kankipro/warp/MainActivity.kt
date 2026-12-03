@@ -22,7 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import cafe.kankipro.warp.core.Engine
+import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.GameEngine
+import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.Phase
 import cafe.kankipro.warp.core.Prefs
@@ -58,6 +60,24 @@ class MainActivity : ComponentActivity() {
                         onToggle = { toggle() },
                         initialTab = if (fromLink) Tab.SETTINGS else Tab.HOME,
                         onGameScan = { fast -> withVpn { GameEngine.startScan(applicationContext, Prefs.options(this@MainActivity).gameTransport, fast) } },
+                        // the WireGuard scans learn cities with a short connection: the VPN must be allowed first
+                        onIpScan = { kinds ->
+                            val disguise = Prefs.options(this@MainActivity).gameTransport == Transport.AMNEZIA
+                            if (kinds.any { it.wireguard }) withVpn { IpTest.start(applicationContext, kinds, disguise) }
+                            else IpTest.start(applicationContext, kinds, disguise)
+                        },
+                        // addresses pasted from a channel: tested like a scan, kept under that scan only
+                        onIpImport = { kind, list ->
+                            val disguise = Prefs.options(this@MainActivity).gameTransport == Transport.AMNEZIA
+                            if (kind.wireguard) withVpn { IpTest.start(applicationContext, listOf(kind), disguise, list) }
+                            else IpTest.start(applicationContext, listOf(kind), disguise, list)
+                        },
+                        // a gateway picked on the IP test screen: gamer mode, that gateway first, connect
+                        onGameConnect = { hit ->
+                            if (!options.gamer) { options = options.copy(gamer = true); Prefs.save(this@MainActivity, options) }
+                            GameEngine.pick(applicationContext, hit)
+                            withVpn { startGame(options, hit.endpoint) }
+                        },
                         onForget = {
                             lifecycleScope.launch { Engine.remakeAccount(applicationContext, options.transport) }
                         },
@@ -82,9 +102,7 @@ class MainActivity : ComponentActivity() {
     private fun toggle() {
         val s = Engine.state.value
         when (s.phase) {
-            // the gamer's MASQUE over QUIC runs in the core (WarpService), the rest in the AmneziaWG engine
-            Phase.RUNNING, Phase.CONNECTING ->
-                if (s.gamer && s.transport != Transport.MASQUE_H3) GameEngine.disconnect(this) else WarpService.stop(this)
+            Phase.RUNNING, Phase.CONNECTING -> if (s.gamer && !Engine.gameOnCore) GameEngine.disconnect(this) else WarpService.stop(this)
             Phase.STOPPING -> Unit
             else -> {
                 withVpn { start() }
@@ -100,7 +118,16 @@ class MainActivity : ComponentActivity() {
     /** The mode picked on the home screen decides the engine: the core (normal) or straight WireGuard (gamer). */
     private fun start() {
         val o = Prefs.options(this)
-        if (o.gamer && o.gameTransport != Transport.MASQUE_H3) GameEngine.connect(applicationContext, o.gameTransport, null)
-        else WarpService.start(this)
+        if (o.gamer) startGame(o, null) else WarpService.start(this)
+    }
+
+    /**
+     * Gamer mode: on our own core when it loaded, else the amneziawg engine. Never both: each is a
+     * Go runtime and two in one process close the app (0.15.0 did this on the connect button).
+     */
+    private fun startGame(o: cafe.kankipro.warp.core.Options, endpoint: String?) {
+        if (Kanki.available()) {
+            WarpService.startGame(this, endpoint)
+        } else GameEngine.connect(applicationContext, o.gameTransport, endpoint)
     }
 }

@@ -59,7 +59,17 @@ object ZeroTrust {
         json.optString("iss").takeIf { "cloudflareaccess.com" in it }
     }.getOrNull()
 
-    fun identityFile(ctx: Context, team: String): File = File(File(ctx.filesDir, "warp"), "identity-team-$team.toml")
+    /** The team's account: the one already saved (either core's), else where the core in use writes it. */
+    fun identityFile(ctx: Context, team: String): File {
+        val ours = File(File(ctx.filesDir, "kanki"), "team-$team.json")
+        val old = File(File(ctx.filesDir, "warp"), "identity-team-$team.toml")
+        return when {
+            ours.isFile -> ours
+            old.isFile -> old
+            Kanki.available() -> ours
+            else -> old
+        }
+    }
 
     /** The saved team whose identity is really there, or null. */
     fun team(ctx: Context): String? = sp(ctx).getString("zt_team", null)
@@ -81,7 +91,10 @@ object ZeroTrust {
         job?.cancel()
         _state.value = State(Step.WORKING, team, message = "ساختن اکانت WireGuard تیم $team…")
         job = scope.launch {
-            val err = Engine.registerSet(ctx, "wg", listOf("--team", team, "--access-token", token)) {
+            val err = if (Kanki.available()) {
+                // written only when Cloudflare answers, so a failed try keeps the old account
+                Kanki.register(ctx, "wg", "team-$team.json", token = token, team = team)
+            } else Engine.registerSet(ctx, "wg", listOf("--team", team, "--access-token", token)) {
                 identityFile(ctx, team).isFile
             }
             if (err != null || WarpWg.load(identityFile(ctx, team)) == null) {
@@ -99,7 +112,10 @@ object ZeroTrust {
     fun remove(ctx: Context) {
         job?.cancel()
         val team = sp(ctx).getString("zt_team", null)
-        if (team != null) identityFile(ctx, team).delete()
+        if (team != null) {
+            File(File(ctx.filesDir, "kanki"), "team-$team.json").delete()
+            File(File(ctx.filesDir, "warp"), "identity-team-$team.toml").delete()
+        }
         sp(ctx).edit().remove("zt_team").apply()
         Engine.note("zero trust: removed${team?.let { " ($it)" } ?: ""}")
         _state.value = State()
