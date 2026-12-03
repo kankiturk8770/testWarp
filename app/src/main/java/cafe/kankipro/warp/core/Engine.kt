@@ -274,6 +274,26 @@ object Engine {
         }.getOrNull()
     }
 
+    @Volatile private var announced = false
+
+    /** The gamer mode runs on our core (WarpService) rather than the amneziawg engine. */
+    @Volatile var gameOnCore = false
+
+    /**
+     * Once per app start: which core loaded, in the log (and why ours did not, so a silent
+     * fall back to Aether can be seen), and the old core's accounts taken over by ours.
+     */
+    suspend fun announceCore(ctx: Context) = withContext(Dispatchers.IO) {
+        if (announced) return@withContext
+        announced = true
+        if (Kanki.available()) {
+            note("kanki core loaded ${Kanki.version() ?: ""}".trim())
+            Kanki.importOld(ctx)
+        } else {
+            note("kanki core NOT loaded: ${Native.kankiError ?: "unknown"} — Aether is used")
+        }
+    }
+
     /** Which core this build runs: our own, or Aether when libkanki.so is missing. */
     val coreName: String get() = if (Kanki.available()) "Kanki" else "Aether"
 
@@ -299,6 +319,7 @@ object Engine {
      */
     suspend fun prepareAll(ctx: Context) {
         if (accountBusy) return
+        announceCore(ctx)
         val missing = PREPARE.filter { !hasIdentity(ctx, it) }
         if (missing.isEmpty()) return
         accountBusy = true

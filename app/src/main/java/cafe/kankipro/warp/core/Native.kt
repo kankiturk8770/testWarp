@@ -56,6 +56,13 @@ object Native {
     @JvmStatic external fun kankiStatus(): String?
     @JvmStatic external fun kankiStop()
     @JvmStatic external fun kankiLog(): String?
+    /** Gateways of one kind that answer from this network (blocks for the scan's budget). */
+    @JvmStatic external fun kankiScan(requestJson: String): String?
+    @JvmStatic external fun kankiScanCancel()
+    /** The old core's account files turned into ours. */
+    @JvmStatic external fun kankiImport(requestJson: String): String?
+    /** A short tunnel to one gateway and one request through it: where it comes out. */
+    @JvmStatic external fun kankiProbe(requestJson: String): String?
     @JvmStatic external fun coreVersion(): String?
     @JvmStatic external fun coreStart(argsJson: String): String
     @JvmStatic external fun jobPoll(id: Long): String?

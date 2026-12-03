@@ -82,6 +82,8 @@ import cafe.kankipro.warp.core.Colos
 import cafe.kankipro.warp.core.ConnState
 import cafe.kankipro.warp.core.Dns
 import cafe.kankipro.warp.core.Frag
+import cafe.kankipro.warp.core.FragMode
+import cafe.kankipro.warp.core.TlsPrint
 import cafe.kankipro.warp.core.GameJunk
 import cafe.kankipro.warp.core.Noize
 import cafe.kankipro.warp.core.Sni
@@ -642,6 +644,23 @@ private fun HitRow(h: WgScan.Hit, chosen: Boolean, enabled: Boolean, onPick: () 
     }
 }
 
+/** One line of text in the settings, kept left-to-right (codes and addresses), saved when it loses focus or Done. */
+@Composable
+private fun TextOption(label: String, value: String, hint: String, enabled: Boolean, onSave: (String) -> Unit) {
+    var text by remember(value) { mutableStateOf(value) }
+    Section(label) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            OutlinedTextField(
+                text, { text = it; onSave(it) }, singleLine = true, enabled = enabled,
+                placeholder = { Text(hint, color = K.rose.copy(alpha = 0.6f)) },
+                textStyle = T.strong.copy(textDirection = TextDirection.Ltr, color = K.champagne),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
 @Composable
 private fun Radio(on: Boolean, color: Color = K.gold) {
     Box(
@@ -671,6 +690,8 @@ private fun Settings(options: Options, onOptions: (Options) -> Unit, onForget: (
         Group("همه‌ی حالت‌ها", Ic.globe, K.champagne, null) {
             Section("DNS") { Choice(Dns.entries, options.dns, { it.title }, on) { onOptions(options.copy(dns = it)) } }
             Section("نوع آی‌پی") { Choice(IpFamily.entries, options.ip, { it.title }, on) { onOptions(options.copy(ip = it)) } }
+            Toggle("DNS رمزشده (DoH) داخل تونل", options.doh, on) { onOptions(options.copy(doh = it)) }
+            Hint("پرسش‌های DNS گوشی با HTTPS به کلادفلر می‌رود؛ هیچ DNS بی‌رمزی بیرون نمی‌رود. فقط با هسته‌ی کانکی.")
         }
 
         Group("کاربر عادی", Ic.shield, K.gold, "عادی") {
@@ -708,6 +729,23 @@ private fun Settings(options: Options, onOptions: (Options) -> Unit, onForget: (
             Spacer(Modifier.height(10.dp))
             Toggle("QUIC v2 برای HTTP/3", options.quicV2, on) { onOptions(options.copy(quicV2 = it)) }
             Hint("جایی که QUIC معمولی بسته است، نسخه‌ی ۲ گاهی رد می‌شود.")
+            Spacer(Modifier.height(12.dp))
+            Section("شکل دست‌دادن TLS (اثر انگشت)") { Choice(TlsPrint.entries, options.tlsPrint, { it.title }, on) { onOptions(options.copy(tlsPrint = it)) } }
+            Hint("فیلتر از شکل دست‌دادن برنامه را می‌شناسد؛ Chrome یعنی دقیقاً مثل مرورگر کروم.")
+            if (options.fragment || options.iran) {
+                Spacer(Modifier.height(10.dp))
+                Section("روش تکه کردن") { Choice(FragMode.entries, options.fragMode, { it.title }, on) { onOptions(options.copy(fragMode = it)) } }
+                Hint("TCP: تکه‌های شبکه. رکورد TLS: خود پیام چند پیام کوچک می‌شود (بعضی فیلترها فقط این را نمی‌فهمند). هر دو: قوی‌ترین.")
+            }
+            Spacer(Modifier.height(10.dp))
+            Toggle("همین پوشش برای ساخت اکانت", options.apiShield, on) { onOptions(options.copy(apiShield = it)) }
+            Hint("وقتی ساخت اکانت از این شبکه نمی‌شود: تکه کردن و ECH روی درخواست‌های کلادفلر هم.")
+            Spacer(Modifier.height(12.dp))
+            TextOption("کشور یا شهر خروج", options.exitAllow, "DE, TR, FRA", on) { onOptions(options.copy(exitAllow = it)) }
+            Hint("خالی = هر جا. اگر بنویسی، فقط دروازه‌ای که ترافیک را از همین‌جا بیرون می‌دهد قبول می‌شود (کد کشور یا شهر، با ویرگول).")
+            Spacer(Modifier.height(10.dp))
+            TextOption("پروکسی بیرونی", options.proxy, "socks5://127.0.0.1:1080", on) { onOptions(options.copy(proxy = it)) }
+            Hint("فقط برای شبکه‌ای که بی پروکسی بیرون نمی‌رود. خالی = مستقیم. فقط MASQUE · HTTP/2 و ساخت اکانت از آن می‌روند.")
         }
 
         Group("گیمر", Ic.gamepad, K.amber, "گیمر") {

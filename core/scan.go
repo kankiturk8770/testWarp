@@ -469,3 +469,43 @@ func throughOne(ctx context.Context, kind string, acc *Account, ap netip.AddrPor
 	}
 	return traceVia(cctx, st.DialContext, nil, 8*time.Second)
 }
+
+// ProbeThrough brings a short tunnel up to one gateway with the account in file and sends one
+// request through it: where it came out (the city of an anycast address can only be learnt
+// this way). awg, for WireGuard, is the disguise to use.
+func ProbeThrough(ctx context.Context, file, kind, endpoint string, awg *AWG) (*Trace, error) {
+	acc, err := LoadAccount(file)
+	if err != nil {
+		return nil, err
+	}
+	ap, err := netip.ParseAddrPort(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "wg" && awg != nil {
+		addrs, err := accountAddrs(acc)
+		if err != nil {
+			return nil, err
+		}
+		st, err := NewStack(addrs, 1280, []netip.Addr{netip.MustParseAddr("1.1.1.1")})
+		if err != nil {
+			return nil, err
+		}
+		dev := newStackDevice(st)
+		defer dev.Close()
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		var w *wgTunnel
+		for _, prof := range wgProfiles(awg, "") {
+			if w, err = startWG(cctx, acc, ap, prof, dev, nil, 1280, 20, 5*time.Second, false); err == nil {
+				break
+			}
+		}
+		if w == nil {
+			return nil, err
+		}
+		defer w.Close()
+		return traceVia(cctx, st.DialContext, nil, 8*time.Second)
+	}
+	return throughOne(ctx, kind, acc, ap)
+}

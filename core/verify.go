@@ -63,7 +63,6 @@ func traceOnce(ctx context.Context, dial func(ctx context.Context, network, addr
 	}
 	cctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	start := time.Now()
 	c, err := dial(cctx, "tcp", host)
 	if err != nil {
 		return nil, err
@@ -75,6 +74,8 @@ func traceOnce(ctx context.Context, dial func(ctx context.Context, network, addr
 	req, _ := http.NewRequest(http.MethodGet, raw, nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	req.Close = true
+	// one round trip: from the request to the answer (the connect before it is a second one)
+	start := time.Now()
 	if err := req.Write(c); err != nil {
 		return nil, err
 	}
@@ -83,8 +84,8 @@ func traceOnce(ctx context.Context, dial func(ctx context.Context, network, addr
 		return nil, err
 	}
 	defer rsp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(rsp.Body, 8<<10))
 	rtt := int(time.Since(start).Milliseconds())
+	body, _ := io.ReadAll(io.LimitReader(rsp.Body, 8<<10))
 	if rsp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("check page answered %s", rsp.Status)
 	}

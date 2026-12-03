@@ -231,8 +231,8 @@ typedef void (*fn_k_free)(char *);
 
 static void *kanki;
 static fn_k_str k_version, k_status, k_log;
-static fn_k_arg k_start, k_register;
-static fn_k_void k_stop;
+static fn_k_arg k_start, k_register, k_scan, k_import, k_probe;
+static fn_k_void k_stop, k_scan_cancel;
 static fn_k_free k_free;
 static char kanki_error[512];
 static pthread_mutex_t kanki_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -255,6 +255,7 @@ static int load_kanki(void) {
     if (!kanki) kanki = dlopen("libkanki.so", RTLD_NOW | RTLD_LOCAL);
     if (!kanki) {
         snprintf(kanki_error, sizeof kanki_error, "libkanki.so: %s", dlerror());
+        __android_log_print(ANDROID_LOG_ERROR, "kwarp", "%s", kanki_error);
         pthread_mutex_unlock(&kanki_lock);
         return 0;
     }
@@ -265,6 +266,10 @@ static int load_kanki(void) {
     KSYM(k_register, fn_k_arg, "kanki_register");
     KSYM(k_stop, fn_k_void, "kanki_stop");
     KSYM(k_free, fn_k_free, "kanki_free");
+    KSYM(k_scan, fn_k_arg, "kanki_scan");
+    KSYM(k_scan_cancel, fn_k_void, "kanki_scan_cancel");
+    KSYM(k_import, fn_k_arg, "kanki_import");
+    KSYM(k_probe, fn_k_arg, "kanki_probe");
     kanki_error[0] = 0;
     pthread_mutex_unlock(&kanki_lock);
     return 1;
@@ -276,9 +281,10 @@ bad:
 
 static jstring ktake(JNIEnv *env, char *raw) {
     if (raw == NULL) return NULL;
-    /* NewStringUTF wants modified UTF-8; the core answers in JSON, which escapes the rest. */
-    for (char *p = raw; *p; p++)
-        if ((unsigned char) *p >= 0x80) *p = '?';
+    /* NewStringUTF wants modified UTF-8: the core's JSON is plain ASCII (\u escapes); in log
+       text, characters outside the BMP (4-byte UTF-8) are the only ones it would reject. */
+    for (unsigned char *p = (unsigned char *) raw; *p; p++)
+        if (*p >= 0xF0) *p = '?';
     jstring s = (*env)->NewStringUTF(env, raw);
     k_free(raw);
     return s;
@@ -317,6 +323,25 @@ JNIEXPORT jstring JNICALL FN(kankiStatus)(JNIEnv *env, jclass c) {
 
 JNIEXPORT void JNICALL FN(kankiStop)(JNIEnv *env, jclass c) {
     if (load_kanki()) k_stop();
+}
+
+JNIEXPORT jstring JNICALL FN(kankiScan)(JNIEnv *env, jclass c, jstring req) {
+    if (!load_kanki()) return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"kanki not loaded\"}");
+    return kcall(env, k_scan, req);
+}
+
+JNIEXPORT void JNICALL FN(kankiScanCancel)(JNIEnv *env, jclass c) {
+    if (load_kanki()) k_scan_cancel();
+}
+
+JNIEXPORT jstring JNICALL FN(kankiImport)(JNIEnv *env, jclass c, jstring req) {
+    if (!load_kanki()) return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"kanki not loaded\"}");
+    return kcall(env, k_import, req);
+}
+
+JNIEXPORT jstring JNICALL FN(kankiProbe)(JNIEnv *env, jclass c, jstring req) {
+    if (!load_kanki()) return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"kanki not loaded\"}");
+    return kcall(env, k_probe, req);
 }
 
 JNIEXPORT jstring JNICALL FN(kankiLog)(JNIEnv *env, jclass c) {

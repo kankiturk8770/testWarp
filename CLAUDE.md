@@ -23,6 +23,11 @@
 فقط اسم فایل، کد، دستور و اسم پروتکل‌ها انگلیسی می‌ماند. صاحب پروژه دارد برنامه‌نویسی یاد می‌گیرد: جواب‌ها کوتاه و ساده.
 
 ## گزارش کارها
+- 2026-12-03 — نسخه‌ی 0.15.0: خواسته‌ی صاحب پروژه: «همه‌ی موارد `PLAN-CORE.md`». چه شد: uTLS مثل Chrome (`tlsfp.go`)، تکه کردن رکورد TLS، ECH روی H3 و API،
+  سطح‌های آشغال با شکل IKEv2 و نردبان «auto» با حافظه (`memory.json`)، اسکن در هسته (`kanki_scan`)، سنجش با trace و سلامت و کشور خروج، Happy Eyeballs، پروکسی بالادستی،
+  DoH داخل TUN، آدرس API تازه `api.devices.cloudflare.com`، وارد کردن اکانت‌های Aether (`kanki_import`)، خطای فارسی (`error_fa`)، `kanki_probe` (شهرسنجی بی VPN)،
+  گیمر روی هسته‌ی ما (`WarpService.bringUpGame`، نشد ← `GameEngine` قبلی)، `soname` در CI، خط «kanki core loaded / NOT loaded» در گزارش. تست: Go سرتاسری + ۴۷ Kotlin.
+  **دانستنی:** برنامه خودش بیرون VPN است (`addDisallowedApplication`)؛ پینگ داخل تونل فقط از راه پورت SOCKS هسته. RTT trace حالا یک رفت‌وبرگشت است. روی گوشی هنوز نه.
 - 2026-12-02 — نسخه‌ی 0.14.0: خواسته‌ی صاحب پروژه: هسته‌ی مستقل خودمان «۰ تا ۱۰۰»، تمیز، امن، سریع، بی‌کپی از Aether/RIX، همه‌ی پروتکل‌ها.
   چه شد: `core/` (Go، `libkanki.so`): اکانت (API واقعی کلادفلر این‌جا تست شد)، WireGuard/Amnezia (`amneziawg-go`؛ تگ‌های I فقط b/t/r)،
   MASQUE H3/H2 (`quic-go` **ثابت v0.60.0**، نسخه‌ی بالاتر `connect-ip-go` را می‌شکند)، Gool، MIM، تکه کردن، ECH، آشغال، QUIC v2، حالت مستقیم TUN بی hev.

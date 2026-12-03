@@ -49,13 +49,27 @@ enum class Frag(val title: String, val size: String, val delay: String) {
 
 /** The core's junk-packet profile (--noize); AUTO leaves the core's own default per transport. */
 enum class Noize(val title: String, val value: String?) {
-    AUTO("خودکار", null), OFF("خاموش", "off"), LIGHT("سبک", "light"), FIREWALL("فایروال", "firewall"), GFW("قوی", "gfw"),
+    AUTO("خودکار", null), OFF("خاموش", "off"), LIGHT("سبک", "light"), BALANCED("متعادل", "balanced"),
+    FIREWALL("فایروال", "firewall"), AGGRESSIVE("تهاجمی", "aggressive"), GFW("قوی", "gfw"),
+    /** our core: every level on every gateway, strongest first; the one that passes is remembered */
+    LADDER("همه، قوی به ضعیف", "auto"),
+}
+
+/** How the ClientHello is cut: into TCP segments, into TLS records, or both. */
+enum class FragMode(val title: String, val value: String) {
+    TCP("تکه‌ی TCP", "tcp"), TLS("رکورد TLS", "tls"), BOTH("هر دو", "both"),
+}
+
+/** What our TLS handshake looks like on the wire (JA3/JA4). */
+enum class TlsPrint(val title: String, val value: String) {
+    CHROME("Chrome", "chrome"), FIREFOX("Firefox", "firefox"), SAFARI("Safari", "safari"), RANDOM("تصادفی", "random"), GO("ساده (Go)", "go"),
 }
 
 /** The name the MASQUE handshakes show in their ClientHello (--masque-sni). */
 enum class Sni(val title: String, val value: String?) {
     CLOUDFLARE("www.cloudflare.com", null),
     WARP("مثل اپ WARP", "consumer-masque.cloudflareclient.com"),
+    PROXY("پروکسی WARP", "consumer-masque-proxy.cloudflareclient.com"),
 }
 
 /** How many Amnezia junk packets the gamer engine sends before each handshake, and their size. */
@@ -102,6 +116,17 @@ data class Options(
     // ---- gamer engine
     val gameJunk: GameJunk = GameJunk.NORMAL,
     val gameMtu: Int = 1280,
+    // ---- our core
+    val fragMode: FragMode = FragMode.TCP,
+    val tlsPrint: TlsPrint = TlsPrint.CHROME,
+    /** the phone's DNS answered by DoH (Cloudflare) through the tunnel: no DNS in the clear anywhere */
+    val doh: Boolean = false,
+    /** where the traffic may leave Cloudflare: countries (DE) or data centres (FRA), comma separated; empty = anywhere */
+    val exitAllow: String = "",
+    /** an upstream proxy for the core itself (socks5://… or http://…), for networks that need one */
+    val proxy: String = "",
+    /** the API's handshake cut and hidden (ECH) like the tunnel's */
+    val apiShield: Boolean = false,
 ) {
     /** The core's arguments: one SOCKS5 listener on the loopback, identity kept in [configPath]. */
     fun toArgs(configPath: String): List<String> = buildList {
@@ -110,7 +135,7 @@ data class Options(
         add("--log-level"); add("info")
         // a junk profile picked by hand replaces the transport's own (Amnezia's «aggressive» too)
         val flags = transport.flags.toMutableList()
-        noize.value?.let { v ->
+        noize.value?.takeIf { noize != Noize.LADDER }?.let { v ->
             val i = flags.indexOf("--noize")
             if (i >= 0) flags[i + 1] = v else { flags += "--noize"; flags += v }
         }
@@ -160,6 +185,8 @@ data class Options(
         .put("gameTransport", gameTransport.name)
         .put("frag", frag.name).put("noize", noize.name).put("sni", sni.name).put("ech", ech).put("quicV2", quicV2)
         .put("gameJunk", gameJunk.name).put("gameMtu", gameMtu)
+        .put("fragMode", fragMode.name).put("tlsPrint", tlsPrint.name).put("doh", doh).put("exitAllow", exitAllow)
+        .put("proxy", proxy).put("apiShield", apiShield)
         .toString()
 
     companion object {
@@ -193,6 +220,12 @@ data class Options(
                     quicV2 = j.optBoolean("quicV2", true),
                     gameJunk = GameJunk.entries.firstOrNull { it.name == j.optString("gameJunk") } ?: GameJunk.NORMAL,
                     gameMtu = j.optInt("gameMtu", 1280).takeIf { it in 1200..1500 } ?: 1280,
+                    fragMode = FragMode.entries.firstOrNull { it.name == j.optString("fragMode") } ?: FragMode.TCP,
+                    tlsPrint = TlsPrint.entries.firstOrNull { it.name == j.optString("tlsPrint") } ?: TlsPrint.CHROME,
+                    doh = j.optBoolean("doh", false),
+                    exitAllow = j.optString("exitAllow", ""),
+                    proxy = j.optString("proxy", ""),
+                    apiShield = j.optBoolean("apiShield", false),
                 )
             } catch (_: Exception) {
                 Options()

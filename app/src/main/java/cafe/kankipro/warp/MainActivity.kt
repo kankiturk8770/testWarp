@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import cafe.kankipro.warp.core.Engine
+import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.GameEngine
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Transport
@@ -75,7 +76,7 @@ class MainActivity : ComponentActivity() {
                         onGameConnect = { hit ->
                             if (!options.gamer) { options = options.copy(gamer = true); Prefs.save(this@MainActivity, options) }
                             GameEngine.pick(applicationContext, hit)
-                            withVpn { GameEngine.connect(applicationContext, options.gameTransport, hit.endpoint) }
+                            withVpn { startGame(options, hit.endpoint) }
                         },
                         onForget = {
                             lifecycleScope.launch { Engine.remakeAccount(applicationContext, options.transport) }
@@ -101,7 +102,7 @@ class MainActivity : ComponentActivity() {
     private fun toggle() {
         val s = Engine.state.value
         when (s.phase) {
-            Phase.RUNNING, Phase.CONNECTING -> if (s.gamer) GameEngine.disconnect(this) else WarpService.stop(this)
+            Phase.RUNNING, Phase.CONNECTING -> if (s.gamer && !Engine.gameOnCore) GameEngine.disconnect(this) else WarpService.stop(this)
             Phase.STOPPING -> Unit
             else -> {
                 withVpn { start() }
@@ -117,6 +118,14 @@ class MainActivity : ComponentActivity() {
     /** The mode picked on the home screen decides the engine: the core (normal) or straight WireGuard (gamer). */
     private fun start() {
         val o = Prefs.options(this)
-        if (o.gamer) GameEngine.connect(applicationContext, o.gameTransport, null) else WarpService.start(this)
+        if (o.gamer) startGame(o, null) else WarpService.start(this)
+    }
+
+    /** Gamer mode: on our own core when it loaded (it falls back to the amneziawg engine by itself), else the engine. */
+    private fun startGame(o: cafe.kankipro.warp.core.Options, endpoint: String?) {
+        if (Kanki.available()) {
+            GameEngine.disconnect(applicationContext)
+            WarpService.startGame(this, endpoint)
+        } else GameEngine.connect(applicationContext, o.gameTransport, endpoint)
     }
 }

@@ -13,7 +13,10 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import cafe.kankipro.warp.MainActivity
 import cafe.kankipro.warp.R
+import cafe.kankipro.warp.core.ConnState
 import cafe.kankipro.warp.core.Engine
+import cafe.kankipro.warp.core.GameEngine
+import cafe.kankipro.warp.core.ZeroTrust
 import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.Traffic
 import cafe.kankipro.warp.core.Transport
@@ -56,6 +59,14 @@ class WarpService : VpnService() {
                 if (worker?.isActive != true) {
                     val options = Prefs.options(this)
                     worker = scope.launch { bringUp(options) }
+                }
+            }
+            ACTION_GAME -> {
+                foreground("در حال اتصال حالت بازی…")
+                if (worker?.isActive != true) {
+                    val options = Prefs.options(this)
+                    val endpoint = intent.getStringExtra(EXTRA_ENDPOINT)
+                    worker = scope.launch { bringUpGame(options, endpoint) }
                 }
             }
         }
@@ -241,7 +252,7 @@ class WarpService : VpnService() {
             if (!alive()) return null
             Prefs.rememberGood(this, t)
             Kanki.remember(this, t, st.gateway)
-            val actual = Kanki.persian(st.detail).ifBlank { t.title }
+            val actual = Kanki.persian(st.detail).ifBlank { t.title } + (st.level.takeIf { it.isNotBlank() && it != "off" }?.let { " · آشغال $it" } ?: "")
             Engine.note("verified via ${t.title} (${st.gateway}): ${egress.ip} ${egress.colo} warp=${egress.warp}")
             Engine.note("✓ وصل با: $actual")
             Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
@@ -261,12 +272,113 @@ class WarpService : VpnService() {
         }
     }
 
+    /**
+     * The gamer mode on our own core: WireGuard or Amnezia straight to a gateway (the chosen one,
+     * this network's best saved ones, then a quick scan), the team's account first when there is
+     * one. If our core cannot carry it, the old game engine (amneziawg) takes over as before.
+     */
+    private suspend fun bringUpGame(o: Options, endpoint: String?) {
+        val mine = session.incrementAndGet()
+        fun alive() = session.get() == mine
+        val t = o.gameTransport
+        watch?.cancel()
+        Kanki.stop()
+        Engine.resetStats()
+        Engine.gameOnCore = true
+        Engine.update { ConnState(phase = Phase.CONNECTING, transport = t, attempt = 1, attempts = 1,
+            message = "آماده کردن اکانت…", gamer = true) }
+        try {
+            Kanki.ensure(this, Transport.WIREGUARD)?.let { error("اکانت WireGuard ساخته نشد: $it") }
+            val net = GameEngine.networkKey(this)
+            val saved = Prefs.gameHits(this, net).map { it.endpoint }
+            var tries = (listOfNotNull(endpoint) + saved).distinct().take(4)
+            if (tries.isEmpty()) {
+                Engine.update { it.copy(message = "اسکن دروازه‌ها برای بازی…") }
+                tries = Kanki.peers(this, o.copy(transport = t, pins = emptyMap())) {}.take(6)
+            }
+            val team = ZeroTrust.team(this)?.takeIf { Kanki.account(this, "team-$it.json") != null }
+            val accounts = listOfNotNull(team?.let { "team-$it.json" to " · Zero Trust ($it)" }) + (Kanki.WG to "")
+            var last: String? = null
+            for ((file, label) in accounts) {
+                if (!alive()) return
+                val acc = Kanki.account(this, file) ?: continue
+                // the team's own gateway first (Cloudflare gives each team one)
+                val peers = (listOfNotNull(acc.endpoint.takeIf { label.isNotEmpty() && it.isNotBlank() }) + tries).distinct()
+                if (label.isNotEmpty()) Engine.note("game (kanki): trying$label first")
+                Engine.update { it.copy(message = if (label.isNotEmpty()) "روشن کردن موتور بازی با Zero Trust…" else "روشن کردن موتور بازی…",
+                    gateway = peers.firstOrNull().orEmpty(), proven = 1) }
+                val pfd = openKankiTun(o, acc, o.gameMtu)
+                val coreFd = pfd.dup().detachFd()
+                val refused = Kanki.start(Kanki.gameConfig(this, o, coreFd, peers, file))
+                if (refused != null) { last = refused; continue }
+                val err = awaitKanki(mine, o, t, 40_000L, label) ?: return
+                last = err
+                Engine.note("game (kanki)$label: $err")
+            }
+            if (!alive()) return
+            // our core did not carry it: the old game engine, exactly as before
+            Engine.note("game: our core did not connect (${last ?: "?"}); the amneziawg engine takes over")
+            Kanki.stop()
+            runCatching { tun?.close() }
+            tun = null
+            Engine.gameOnCore = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            GameEngine.connect(applicationContext, t, endpoint)
+            stopSelf()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (alive()) shutdown(e.message ?: "خطای ناشناخته")
+        }
+    }
+
+    /**
+     * Waits for our core to be ready and for a real request through the tunnel (the gamer's
+     * check: Cloudflare's trace and a DNS ping). Null when connected, else why not.
+     */
+    private suspend fun awaitKanki(mine: Int, o: Options, t: Transport, budget: Long, label: String): String? {
+        fun alive() = session.get() == mine
+        val deadline = SystemClock.elapsedRealtime() + budget
+        var st = Kanki.status()
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (!alive()) return null
+            Kanki.pumpLog()
+            st = Kanki.status()
+            if (st.ended) break
+            if (st.gateway.isNotBlank() && st.gateway != Engine.state.value.gateway) {
+                Engine.update { it.copy(gateway = st.gateway, proven = maxOf(it.proven, 2),
+                    message = if (st.ready) it.message else "دست دادن با ${st.gateway}…") }
+            }
+            if (!st.ready) { delay(250); continue }
+            Engine.update { it.copy(proven = 3, message = "فرستادن یک درخواست واقعی از داخل تونل…") }
+            val egress = Probe.traceOnce(o.port, 2500, 0)
+            if (egress == null) { delay(300); continue }
+            if (!alive()) return null
+            // the app itself is outside the VPN, so the ping is measured through the core's SOCKS port
+            val ping = Probe.traceOnce(o.port, 2500, 0)?.pingMs?.let { minOf(it, egress.pingMs) } ?: egress.pingMs
+            val actual = Kanki.persian(st.detail).ifBlank { t.title } + label
+            Engine.note("game (kanki): verified ${st.gateway}: ${egress.ip} ${egress.colo}")
+            Engine.note("✓ وصل با: $actual")
+            GameEngine.loadSaved(this)
+            GameEngine.scan.value.hits.firstOrNull { it.endpoint == st.gateway }?.let { GameEngine.pick(this, it) }
+            Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
+                egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime(), gamer = true) }
+            foreground("حالت بازی · ${egress.colo}")
+            startKankiWatch(mine, o.copy(transport = t), game = true)
+            return null
+        }
+        Kanki.pumpLog()
+        Kanki.stop()
+        Kanki.pumpLog()
+        return st.error.ifBlank { if (st.ready) "تونل باز شد ولی از داخلش جوابی نیامد" else "هیچ دروازه‌ای جواب نداد" }
+    }
+
     /** The TUN for our core: the WARP account's own addresses, so packets go to Cloudflare unchanged. */
-    private fun openKankiTun(o: Options, acc: Kanki.Account): ParcelFileDescriptor {
+    private fun openKankiTun(o: Options, acc: Kanki.Account, mtu: Int = Kanki.MTU): ParcelFileDescriptor {
         val old = tun
         val b = Builder()
             .setSession("Kanki Warp")
-            .setMtu(Kanki.MTU)
+            .setMtu(mtu)
             .addAddress(acc.v4.substringBefore('/'), 32)
             .addRoute("0.0.0.0", 0)
         if (acc.v6.isNotBlank()) {
@@ -283,7 +395,7 @@ class WarpService : VpnService() {
         return fd
     }
 
-    private fun startKankiWatch(mine: Int, o: Options) {
+    private fun startKankiWatch(mine: Int, o: Options, game: Boolean = false) {
         watch?.cancel()
         watch = scope.launch {
             var tick = 0
@@ -304,7 +416,12 @@ class WarpService : VpnService() {
                     Engine.update { it.copy(gateway = st.gateway.ifBlank { it.gateway },
                         message = if (st.state == "reconnecting") "اتصال افتاد؛ وصل کردن دوباره…" else "",
                         actual = Kanki.persian(st.detail).ifBlank { it.actual }) }
-                    if (st.ready) Kanki.remember(this@WarpService, o.transport, st.gateway)
+                    if (st.ready && !game) Kanki.remember(this@WarpService, o.transport, st.gateway)
+                }
+                // the gamer sees the ping every 5 s (a small request through the core's SOCKS port:
+                // the app itself is outside the VPN)
+                if (game && tick > 0 && tick % 5 == 0 && st.ready) Probe.traceOnce(o.port, 2500, 0)?.let { e ->
+                    Engine.update { s -> s.copy(egress = s.egress?.copy(pingMs = e.pingMs) ?: e) }
                 }
                 if (tick > 0 && tick % 30 == 0 && st.ready) {
                     Probe.trace(o.port, 5000)?.let { e -> Engine.update { it.copy(egress = e) } }
@@ -376,7 +493,8 @@ class WarpService : VpnService() {
             Kanki.stop()
             runCatching { tun?.close() }
             tun = null
-            if (error == null) Engine.update { cafe.kankipro.warp.core.ConnState() }
+            Engine.gameOnCore = false
+            if (error == null) Engine.update { ConnState() }
             stopForeground(STOP_FOREGROUND_REMOVE)
             Engine.stopCore()
             Engine.pumpLog()
@@ -430,6 +548,14 @@ class WarpService : VpnService() {
         private const val NEXT_PROBE_MS = 35_000L
         const val ACTION_START = "cafe.kankipro.warp.START"
         const val ACTION_STOP = "cafe.kankipro.warp.STOP"
+        const val ACTION_GAME = "cafe.kankipro.warp.GAME"
+        const val EXTRA_ENDPOINT = "endpoint"
+
+        /** The gamer mode on our core (when it loaded); [endpoint] is the gateway picked by hand, if any. */
+        fun startGame(ctx: Context, endpoint: String?) {
+            ctx.startForegroundService(Intent(ctx, WarpService::class.java).setAction(ACTION_GAME)
+                .apply { endpoint?.let { putExtra(EXTRA_ENDPOINT, it) } })
+        }
 
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, WarpService::class.java).setAction(ACTION_START))

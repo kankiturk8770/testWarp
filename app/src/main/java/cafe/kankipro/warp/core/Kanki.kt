@@ -76,7 +76,7 @@ object Kanki {
             Engine.note("kanki register $kind → $file${if (team.isNotEmpty()) " (team)" else ""}")
             val reply = runCatching { JSONObject(Native.kankiRegister(req.toString()) ?: "{}") }.getOrElse { JSONObject() }
             pumpLog()
-            if (reply.optBoolean("ok")) null else reply.optString("error").ifBlank { "اکانت ساخته نشد" }
+            if (reply.optBoolean("ok")) null else reply.optString("error_fa").ifBlank { reply.optString("error") }.ifBlank { "اکانت ساخته نشد" }
         }
     }
 
@@ -95,6 +95,8 @@ object Kanki {
     data class Status(
         val state: String, val gateway: String, val inner: String, val detail: String, val error: String,
         val up: Long, val down: Long, val connects: Int,
+        /** where the core's own check came out, and the junk level that passed */
+        val colo: String = "", val loc: String = "", val exitIp: String = "", val level: String = "",
     ) {
         val ready: Boolean get() = state == "ready"
         val ended: Boolean get() = state == "failed" || state == "stopped"
@@ -103,7 +105,9 @@ object Kanki {
     fun status(): Status = runCatching {
         val j = JSONObject(Native.kankiStatus() ?: "{}")
         Status(j.optString("state", "stopped"), j.optString("gateway"), j.optString("inner"), j.optString("detail"),
-            j.optString("error"), j.optLong("up"), j.optLong("down"), j.optInt("connects"))
+            // the short Persian reason when the core has one, the English one in brackets for the log
+            j.optString("error_fa").ifBlank { j.optString("error") }, j.optLong("up"), j.optLong("down"), j.optInt("connects"),
+            j.optString("colo"), j.optString("loc"), j.optString("exit_ip"), j.optString("level"))
     }.getOrElse { Status("stopped", "", "", "", it.message.orEmpty(), 0, 0, 0) }
 
     /** Starts a session; null on success, else the reason. */
@@ -112,7 +116,7 @@ object Kanki {
         val logged = JSONObject(cfg.toString()).apply { remove("tun_fd") }
         Engine.note("kanki ${logged}")
         val reply = runCatching { JSONObject(Native.kankiStart(cfg.toString()) ?: "{}") }.getOrElse { JSONObject() }
-        return if (reply.optBoolean("ok")) null else reply.optString("error").ifBlank { "هسته شروع نشد" }
+        return if (reply.optBoolean("ok")) null else reply.optString("error_fa").ifBlank { reply.optString("error") }.ifBlank { "هسته شروع نشد" }
     }
 
     fun stop() {
@@ -163,9 +167,9 @@ object Kanki {
         val junk = when (o.noize) {
             Noize.OFF -> return null
             Noize.AUTO -> if (o.transport == Transport.AMNEZIA) GameJunk.NORMAL else return null
-            Noize.LIGHT -> GameJunk.LIGHT
-            Noize.FIREWALL -> GameJunk.NORMAL
-            Noize.GFW -> GameJunk.HEAVY
+            Noize.LIGHT, Noize.BALANCED -> GameJunk.LIGHT
+            Noize.FIREWALL, Noize.LADDER -> GameJunk.NORMAL
+            Noize.AGGRESSIVE, Noize.GFW -> GameJunk.HEAVY
         }
         val j = JSONObject().put("jc", junk.jc).put("jmin", junk.jmin).put("jmax", junk.jmax)
         if (o.transport == Transport.AMNEZIA) j.put("i", JSONArray(SIGNATURES))
@@ -192,11 +196,48 @@ object Kanki {
             val f = if (o.iran && o.frag == Frag.STANDARD) Frag.IRAN else o.frag
             j.put("fragment", true).put("frag_size", f.size).put("frag_delay", f.delay)
         }
+        if (o.fragment || o.iran) j.put("frag_mode", o.fragMode.value)
+        if (o.apiShield) j.put("frag_api", o.fragment || o.iran).put("ech_api", o.ech)
         o.noize.value?.takeIf { it != "off" }?.let { j.put("noize", it) }
-        if (o.iran && o.noize == Noize.AUTO) j.put("noize", "firewall")
+        if (o.iran && o.noize == Noize.AUTO) j.put("noize", "auto")
         awg(o)?.let { j.put("awg", it) }
+        j.put("tls", JSONObject().put("profile", o.tlsPrint.value))
+        when (o.ip) {
+            IpFamily.V4 -> j.put("ip", "v4")
+            IpFamily.V6 -> j.put("ip", "v6")
+            else -> {}
+        }
+        if (o.proxy.isNotBlank()) j.put("proxy", o.proxy.trim())
+        if (o.doh) j.put("doh", "https://1.1.1.1/dns-query")
+        exitList(o.exitAllow).takeIf { it.isNotEmpty() }?.let { j.put("exit", JSONObject().put("allow", JSONArray(it))) }
+        j.put("verify_wait", if (o.iran) 15 else 10)
         return j
     }
+
+    /**
+     * The gamer mode on our core: WireGuard straight to the gateway (no fragmenting, no MASQUE),
+     * the gamer's own Amnezia junk and MTU, and [account] (wg.json, or a Zero Trust team's file).
+     */
+    fun gameConfig(ctx: Context, o: Options, tunFd: Int, peers: List<String>, account: String): JSONObject {
+        val g = o.copy(transport = o.gameTransport, iran = false, fragment = false, noize = Noize.OFF)
+        val j = config(ctx, g, tunFd, peers)
+            .put("wg_account", account)
+            .put("mtu", o.gameMtu)
+            .put("keepalive", 15)
+            .put("peer_wait", 6)
+            // a game notices a dead tunnel quickly: check every 10 s, two misses and it reconnects
+            .put("health", 10)
+        j.remove("fragment"); j.remove("frag_mode"); j.remove("noize")
+        if (o.gameTransport == Transport.AMNEZIA) {
+            val k = o.gameJunk
+            j.put("awg", JSONObject().put("jc", k.jc).put("jmin", k.jmin).put("jmax", k.jmax).put("i", JSONArray(SIGNATURES)))
+        } else j.remove("awg")
+        return j
+    }
+
+    /** «DE, fra» → [DE, FRA]: countries and data centres, as the core reads them. */
+    fun exitList(s: String): List<String> =
+        s.split(',', ' ', '،', '\n').map { it.trim().uppercase() }.filter { it.length in 2..3 && it.all(Char::isLetter) }.distinct()
 
     // ------------------------------------------------------------------- peers
 
@@ -253,6 +294,7 @@ object Kanki {
 
     /** Gateways of [o]'s (outer) kind that answer from this network right now, fastest first. */
     private suspend fun quickScan(ctx: Context, o: Options): List<String> = withContext(Dispatchers.IO) {
+        coreScan(ctx, o)?.let { return@withContext it }
         val rnd = Random(System.nanoTime())
         when {
             o.transport == Transport.AMNEZIA || o.transport == Transport.WIREGUARD -> {
@@ -272,6 +314,75 @@ object Kanki {
                 val targets = IpTest.randomTargets(H2Scan.PREFIXES.take(4), H3Scan.PORTS, 60, rnd)
                 H3Scan.probe(targets, 1500, rnd, { 8L }).entries.sortedBy { it.value }.map { it.key }
             }
+        }
+    }
+
+    /**
+     * The same scan by our core: a real WireGuard handshake with our key, a QUIC handshake with
+     * the MASQUE key, or TLS over TCP. Null when the core is not here (then the app's own scan).
+     */
+    private fun coreScan(ctx: Context, o: Options): List<String>? {
+        if (!available()) return null
+        val wg = o.transport == Transport.AMNEZIA || o.transport == Transport.WIREGUARD
+        val kind = when {
+            wg -> "wg"
+            mode(o).second -> "h2"
+            else -> "h3"
+        }
+        val req = JSONObject().put("kind", kind).put("accounts", dir(ctx).absolutePath)
+            .put("mode", if (o.iran) "thorough" else "balanced")
+            .put("budget", if (o.iran) 18 else 10).put("keep", 6)
+        if (o.proxy.isNotBlank() && !wg) req.put("proxy", o.proxy.trim())
+        if (o.ip == IpFamily.V6) req.put("v6", true)
+        val reply = runCatching { JSONObject(Native.kankiScan(req.toString()) ?: "{}") }.getOrElse { JSONObject() }
+        pumpLog()
+        if (!reply.optBoolean("ok")) {
+            Engine.note("kanki scan $kind: ${reply.optString("error").ifBlank { "no answer" }}")
+            return null
+        }
+        val hits = reply.optJSONArray("hits") ?: JSONArray()
+        return (0 until hits.length()).map { hits.getJSONObject(it).optString("endpoint") }.filter { it.isNotBlank() }
+    }
+
+    /** Stops a scan of ours under way (the user left the page or connected). */
+    fun cancelScan() {
+        if (available()) runCatching { Native.kankiScanCancel() }
+    }
+
+    /**
+     * A short real tunnel to [endpoint] with the account [file] and one request through it:
+     * where the traffic came out (colo, country) and how long the request took. Null if it
+     * did not pass.
+     */
+    data class Probed(val ip: String, val colo: String, val loc: String, val rttMs: Int)
+
+    suspend fun probe(ctx: Context, file: String, kind: String, endpoint: String, awg: JSONObject? = null, timeoutS: Int = 15): Probed? =
+        withContext(Dispatchers.IO) {
+            if (!available()) return@withContext null
+            val req = JSONObject().put("account", File(dir(ctx), file).absolutePath).put("kind", kind)
+                .put("endpoint", endpoint).put("timeout_s", timeoutS)
+            awg?.let { req.put("awg", it) }
+            val r = runCatching { JSONObject(Native.kankiProbe(req.toString()) ?: "{}") }.getOrElse { JSONObject() }
+            pumpLog()
+            if (!r.optBoolean("ok")) null else Probed(r.optString("ip"), r.optString("colo"), r.optString("loc"), r.optInt("rtt_ms"))
+        }
+
+    /**
+     * Once per phone: the old core's accounts (identity*.toml) become ours, so the user keeps
+     * the same WARP device (and a Zero Trust team's) without registering again.
+     */
+    fun importOld(ctx: Context) {
+        if (!available()) return
+        val sp = sp(ctx)
+        if (sp.getBoolean("kanki_imported", false)) return
+        val req = JSONObject().put("from", File(ctx.filesDir, "warp").absolutePath).put("to", dir(ctx).absolutePath)
+        val r = runCatching { JSONObject(Native.kankiImport(req.toString()) ?: "{}") }.getOrElse { JSONObject() }
+        if (r.optBoolean("ok")) {
+            val made = r.optJSONArray("made")?.length() ?: 0
+            Engine.note("kanki import: $made account(s) from the old core")
+            sp.edit().putBoolean("kanki_imported", true).apply()
+        } else {
+            Engine.note("kanki import: ${r.optString("error")}")
         }
     }
 }

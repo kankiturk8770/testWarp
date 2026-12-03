@@ -170,7 +170,7 @@ jobs:
           CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" \
           CGO_ENABLED=1 GOOS=android GOARCH=arm64 \
             go build -buildmode=c-shared -trimpath -buildvcs=false \
-            -ldflags "-s -w -X main.Version=$ver -extldflags=-Wl,-z,max-page-size=16384" \
+            -ldflags "-s -w -X main.Version=$ver -extldflags '-Wl,-z,max-page-size=16384 -Wl,-soname,libkanki.so'" \
             -o "$out/libkanki.so" ./lib
           cp "$out/libkanki.so" "$GITHUB_WORKSPACE/app/src/main/jniLibs/$ABI/"
 

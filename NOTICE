@@ -11,6 +11,8 @@ Our own core, libkanki.so (the Go module in core/, written for this app), links 
   * golang.org/x/net, x/crypto, x/sys, x/text, x/time, x/exp by the Go Authors (BSD-3-Clause)
   * httpsfv by Kévin Dunglas (BSD-3-Clause), uritemplate by Hiroki Kumazaki (BSD-3-Clause),
     btree by Google (Apache-2.0), abool by Tevin Zhang (MIT), go.uber.org/atomic by Uber (MIT)
+  * uTLS by refraction-networking — https://github.com/refraction-networking/utls (BSD-3-Clause)
+  * compress by Klaus Post (BSD-3-Clause / Apache-2.0 / MIT parts), brotli by Andy Balholm (MIT)
 How Cloudflare's MASQUE gateways expect to be spoken to was learned by reading usque by
 Diniboy1123 — https://github.com/Diniboy1123/usque (MIT). No code of Aether or RIX is in core/.
 

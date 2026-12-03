@@ -215,6 +215,32 @@ func kanki_scan(req *C.char) *C.char {
 //export kanki_scan_cancel
 func kanki_scan_cancel() { core.CancelScan() }
 
+// kanki_probe: a short tunnel to one gateway and one request through it (its city).
+//
+//export kanki_probe
+func kanki_probe(req *C.char) *C.char {
+	var r struct {
+		Account  string    `json:"account"`
+		Kind     string    `json:"kind"`
+		Endpoint string    `json:"endpoint"`
+		AWG      *core.AWG `json:"awg,omitempty"`
+		TimeoutS int       `json:"timeout_s,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(C.GoString(req)), &r); err != nil {
+		return fail(err)
+	}
+	if r.TimeoutS <= 0 {
+		r.TimeoutS = 20
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.TimeoutS)*time.Second)
+	defer cancel()
+	t, err := core.ProbeThrough(ctx, r.Account, r.Kind, r.Endpoint, r.AWG)
+	if err != nil {
+		return fail(err)
+	}
+	return reply(map[string]any{"ok": true, "ip": t.IP, "colo": t.Colo, "loc": t.Loc, "warp": t.Warp, "rtt_ms": t.RTT})
+}
+
 // kanki_import turns the old core's account files into ours.
 //
 //export kanki_import

@@ -339,4 +339,19 @@ class CoreTest {
         assertEquals("", w.assigned)
         assertNull(WarpWg.parseJson("""{"kind":"masque","id":"d","private_key":"x","peer_public":"y"}"""))
     }
+
+    @Test
+    fun exitListReadsCountriesAndCities() {
+        assertEquals(listOf("DE", "FRA", "TR"), Kanki.exitList(" de, fra،TR  de x 1234"))
+        assertTrue(Kanki.exitList("").isEmpty())
+    }
+
+    @Test
+    fun newOptionsSurviveSaving() {
+        val o = Options(fragMode = FragMode.BOTH, tlsPrint = TlsPrint.FIREFOX, doh = true, exitAllow = "DE", proxy = "socks5://h:1",
+            apiShield = true, noize = Noize.LADDER)
+        assertEquals(o, Options.fromJson(o.toJson()))
+        // «همه، قوی به ضعیف» is ours only: the old core is not given a value it does not know
+        assertTrue("--noize auto" !in o.toArgs("/x").joinToString(" "))
+    }
 }

@@ -145,6 +145,19 @@ object GameEngine {
         val city = HashMap<String, Pair<String, Int>>() // range → (colo, dns ping)
         for ((n, h) in heads.withIndex()) {
             onStep(n, heads.size, city.size)
+            // our core: a tunnel of its own inside the app (no VPN, no engine), one request through it
+            if (Kanki.available() && Kanki.account(ctx, Kanki.WG) != null) {
+                val awg = if (!disguise) null else Prefs.options(ctx).gameJunk.let { k ->
+                    org.json.JSONObject().put("jc", k.jc).put("jmin", k.jmin).put("jmax", k.jmax)
+                        .put("i", org.json.JSONArray(Kanki.SIGNATURES))
+                }
+                val p = Kanki.probe(ctx, Kanki.WG, "wg", h.endpoint, awg, timeoutS = (waitMs / 1000).toInt().coerceIn(6, 20))
+                if (p != null && p.colo.isNotBlank()) {
+                    city[range(h)] = p.colo.uppercase() to p.rttMs
+                    Engine.note("scan: ${h.endpoint} → ${p.colo} ${p.rttMs}ms (kanki)")
+                } else Engine.note("scan: ${h.endpoint} not usable (kanki)")
+                continue
+            }
             try {
                 up(ctx, id.config(h.endpoint, disguise))
                 var e: Probe.Egress? = null
