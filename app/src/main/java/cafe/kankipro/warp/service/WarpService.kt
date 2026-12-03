@@ -24,6 +24,7 @@ import cafe.kankipro.warp.core.Route
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.GameEngine
 import cafe.kankipro.warp.core.ZeroTrust
+import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.Traffic
 import cafe.kankipro.warp.core.Transport
@@ -300,7 +301,9 @@ class WarpService : VpnService() {
             Kanki.ensure(this, if (h3) Transport.MASQUE_H3 else Transport.WIREGUARD)
                 ?.let { error("اکانت ${if (h3) "MASQUE" else "WireGuard"} ساخته نشد: $it") }
             val net = GameEngine.networkKey(this)
-            val saved = if (h3) EndpointStore.of(this).list(Category.NORMAL_H3, NetKind.of(this)).map { it.endpoint }
+            val store = EndpointStore.of(this)
+            val kind = NetKind.of(this)
+            val saved = if (h3) (store.list(Category.GAME_H3, kind) + store.list(Category.NORMAL_H3, kind)).map { it.endpoint }
                 else Prefs.gameHits(this, net).map { it.endpoint }
             var tries = (listOfNotNull(endpoint) + saved).distinct().take(4)
             if (tries.isEmpty()) {
@@ -308,7 +311,10 @@ class WarpService : VpnService() {
                 tries = Kanki.peers(this, o.copy(transport = t, pins = emptyMap())) {}.take(6)
             }
             // our core has Zero Trust only over WireGuard: MASQUE in the gamer mode is personal WARP
-            val team = if (h3) null else ZeroTrust.team(this)?.takeIf { Kanki.account(this, "team-$it.json") != null }
+            // «مسیر Z» on and a team joined: the team's account first, personal WARP if it does not pass
+            val team = if (h3 || !o.gameZ) null else ZeroTrust.team(this)?.takeIf { Kanki.account(this, "team-$it.json") != null }
+            // the Z scan's verified list, for the team's account only (its pool is its own)
+            val zSaved = if (team == null) emptyList() else store.list(Category.GAME_Z, kind).map { it.endpoint }
             val accounts = listOfNotNull(team?.let { "team-$it.json" to " · Zero Trust ($it)" }) +
                 ((if (h3) Kanki.MASQUE else Kanki.WG) to "")
             var last: String? = null
@@ -319,7 +325,7 @@ class WarpService : VpnService() {
                 // each account only on its own ranges (a team on 162.159.193.x, personal never there),
                 // the account's own gateway always first
                 val route = if (label.isNotEmpty()) Route.ZERO_TRUST else Route.PERSONAL
-                val peers = (listOfNotNull(acc.endpoint.takeIf { it.isNotBlank() }) + tries)
+                val peers = (listOfNotNull(acc.endpoint.takeIf { it.isNotBlank() }) + (if (label.isNotEmpty()) zSaved.take(4) else emptyList()) + tries)
                     .filter { EndpointPools.allows(route, proto, it) }.distinct()
                 if (peers.isEmpty()) { last = "هیچ دروازه‌ای در بازه‌ی این اکانت نیست"; continue }
                 if (label.isNotEmpty()) Engine.note("game (kanki): trying$label first")
@@ -372,8 +378,9 @@ class WarpService : VpnService() {
             val actual = Kanki.persian(st.detail).ifBlank { t.title } + label
             Engine.note("game (kanki): verified ${st.gateway}: ${egress.ip} ${egress.colo}")
             Engine.note("✓ وصل با: $actual")
-            GameEngine.loadSaved(this)
-            GameEngine.scan.value.hits.firstOrNull { it.endpoint == st.gateway }?.let { GameEngine.pick(this, it) }
+            // the gateway that carried it goes to the top of its list
+            EndpointStore.of(this).list(Category.GAME_NORMAL, NetKind.of(this)).firstOrNull { it.endpoint == st.gateway }
+                ?.let { IpTest.pick(this, Category.GAME_NORMAL, it) }
             Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
                 egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime(), gamer = true) }
             foreground("حالت بازی · ${egress.colo}")

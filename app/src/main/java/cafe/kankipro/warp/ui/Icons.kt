@@ -44,4 +44,12 @@ object Ic {
     val plane = icon("plane", "M2.01 21L23 12 2.01 3 2 10l15 2-15 2z")
     /** A tray with an arrow into it, for «import». */
     val inbox = icon("inbox", "M19 3H4.99c-1.11 0-1.98.9-1.98 2L3 19c0 1.1.88 2 1.99 2H19c1.1 0 2-.9 2-2V5c0-1.11-.9-2-2-2zm0 12h-4c0 1.66-1.35 3-3 3s-3-1.34-3-3H4.99V5H19v10zm-3-5h-2V7h-4v3H8l4 4 4-4z")
+    /** A bin, for «delete this list». */
+    val trash = icon("trash", "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z")
+    /** A clock with a turning arrow, for «bring the previous list back». */
+    val restore = icon("restore", "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z")
+    /** A wifi fan, for the network line. */
+    val wifi = icon("wifi", "M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8l3 3 3-3a4.237 4.237 0 0 0-6 0zm-4-4l2 2a7.074 7.074 0 0 1 10 0l2-2C15.14 9.14 8.87 9.14 5 13z")
+    /** A lightning bolt, for speed. */
+    val bolt = icon("bolt", "M7 2v11h3v9l7-12h-4l4-8z")
 }

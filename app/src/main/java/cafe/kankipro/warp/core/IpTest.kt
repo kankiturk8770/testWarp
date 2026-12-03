@@ -5,97 +5,94 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import java.io.File
-import java.net.InetSocketAddress
-import java.net.Socket
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.random.Random
 
 /**
- * The «تست آی‌پی» screen. Each scan has its own ranges and its own proof, and its results stay apart:
- *  - GAMING: WireGuard's ranges, a real WireGuard handshake (Amnezia's disguise when that engine is picked);
- *  - AMNEZIA / WIREGUARD (normal user): the same handshake, with or without the disguise;
- *  - H2: MASQUE's ranges, a TLS handshake on TCP 443;
- *  - H3: MASQUE's ranges and ports, a QUIC packet (H3Scan); Gool and MASQUE-in-MASQUE use these too.
- * Every run takes random ranges, addresses and ports, a few at a time with random pauses.
- *
- * Stage 1 alive (the protocol's own answer; TCP 443/80 for the silent ones, kept as «alive only»),
- * stage 2 exact (ping, jitter, loss), stage 3 the city (WireGuard kinds: one short real connection per
- * /24, GameEngine.locate; MASQUE kinds take the city a /24 already showed on this network).
- * The proof is never TCP alone: some networks (and the cloud test machine's proxy) open every TCP connect.
+ * One scan: whose pool ([route]), which tunnel ([proto]), with Amnezia's junk or not, for the gamer
+ * or the normal user, quick or full. The engine (IpTest) is the same for all of them; only the pool,
+ * the account and the list the results go to differ.
  */
-object IpTest {
-    enum class Kind(val title: String, val sub: String) {
-        GAMING("گیمینگ", "WireGuard / Amnezia مستقیم"),
-        AMNEZIA("Amnezia", "دست‌دادن با پوشش"),
-        WIREGUARD("WireGuard", "دست‌دادن ساده"),
-        H2("MASQUE · HTTP/2", "TLS روی TCP 443"),
-        H3("MASQUE · HTTP/3", "QUIC؛ برای Gool و MASQUE در MASQUE هم");
+data class ScanJob(val route: Route, val proto: Proto, val disguise: Boolean, val gamer: Boolean, val fast: Boolean) {
+    init {
+        // our core has a Zero Trust account for WireGuard only (team-<team>.json); no team MASQUE account exists
+        require(route == Route.PERSONAL || proto == Proto.WG) { "Zero Trust scans WireGuard/Amnezia only" }
+        require(proto == Proto.WG || !disguise) { "the Amnezia junk is WireGuard's" }
+    }
 
-        /** The normal user's transports an address of this scan can be the fixed IP of. */
-        val transports: List<Transport>
-            get() = when (this) {
-                GAMING, AMNEZIA, WIREGUARD -> listOf(Transport.AMNEZIA, Transport.WIREGUARD)
-                H2 -> listOf(Transport.MASQUE_H2)
-                H3 -> listOf(Transport.MASQUE_H3, Transport.GOOL, Transport.MIM)
-            }
+    /** The list the verified results go to. */
+    val category: Category
+        get() = when {
+            !gamer -> when (proto) { Proto.WG -> Category.NORMAL_WG; Proto.H3 -> Category.NORMAL_H3; Proto.H2 -> Category.NORMAL_H2 }
+            route == Route.ZERO_TRUST -> Category.GAME_Z
+            proto == Proto.H3 -> Category.GAME_H3
+            else -> Category.GAME_NORMAL
+        }
 
-        val wireguard: Boolean get() = this == GAMING || this == AMNEZIA || this == WIREGUARD
+    /** The small tag of each result row: WG, AWG, H3, H2, «Z·» in front for Zero Trust. */
+    val tag: String
+        get() = (if (route == Route.ZERO_TRUST) "Z·" else "") + when (proto) {
+            Proto.H3 -> "H3"; Proto.H2 -> "H2"; Proto.WG -> if (disguise) "AWG" else "WG"
+        }
 
-        companion object {
-            val NORMAL = listOf(AMNEZIA, WIREGUARD, H2, H3)
+    /** How many of the best get a real tunnel of our core and a request through it. */
+    val verifyCount: Int get() = if (fast) 5 else 8
+
+    val label: String get() = listOf(if (gamer) "game" else "normal", tag.lowercase(), if (fast) "quick" else "full").joinToString(" ")
+
+    companion object {
+        /** The normal user's «WG / Amnezia», «Masque H3», «Masque H2»; WG with the junk unless plain WireGuard is the one picked. */
+        fun normal(proto: Proto, transport: Transport, fast: Boolean) =
+            ScanJob(Route.PERSONAL, proto, proto == Proto.WG && transport != Transport.WIREGUARD, gamer = false, fast = fast)
+
+        /** The gamer's engine [t] (WireGuard, Amnezia, MASQUE H3), on the personal pool or Zero Trust's ([z]). */
+        fun gamer(t: Transport, z: Boolean, fast: Boolean): ScanJob {
+            val proto = if (t == Transport.MASQUE_H3) Proto.H3 else Proto.WG
+            return ScanJob(if (z && proto == Proto.WG) Route.ZERO_TRUST else Route.PERSONAL, proto, t == Transport.AMNEZIA, gamer = true, fast = fast)
         }
     }
+}
 
-    data class Found(
-        val endpoint: String,
-        val kind: Kind,
-        /** The protocol itself answered (handshake, TLS or QUIC). */
-        val proto: Boolean,
-        /** TCP 443 or 80 opened (the address is alive, maybe only that). */
-        val tcp: Boolean,
-        val pingMs: Int = 0,
-        val jitterMs: Int = 0,
-        /** -1: answered once, not measured again (too many to sample). */
-        val lossPct: Int = 0,
-        val colo: String = "",
-        val network: String = "",
-        val seenAt: Long = 0,
-    ) {
-        val country: String get() = Colos.country(colo)
-        val score: Int get() = pingMs + jitterMs * 3 + lossPct.coerceAtLeast(0) * 20
-        val range: String get() = endpoint.substringBeforeLast(':').substringBeforeLast('.')
-        fun hit() = WgScan.Hit(endpoint, pingMs, jitterMs, lossPct.coerceAtLeast(0), colo)
-    }
-
+/**
+ * The scan engine behind «تست آی‌پی» and the gamer's scan bar, the same four stages for every pool:
+ *  0. the ports this network lets through: every port of the pool on a few base addresses at once
+ *     (EndpointPools.discoveryTargets), about two seconds; stage 1 then scans only those
+ *     (all of them if none answered);
+ *  1. a balanced sample of the pool (a full scan covers both official /24s and all of MASQUE's),
+ *     one real probe each: the account's WireGuard handshake (Amnezia's junk first when disguised),
+ *     a QUIC packet that forces Version Negotiation, or a TLS handshake on TCP 443;
+ *  2. the best [Scanner.SHORTLIST] (the fastest of every /24 among them) five more times: ping,
+ *     jitter, loss; ranked loss 0 → ping → jitter, at most [Scanner.KEEP] kept;
+ *  3. our core opens a short real tunnel to the best few and sends a request through it: those get
+ *     «تایید هسته» and their city; the others of the same /24 take that city (anycast routes by range).
+ * Nothing is guessed: a row is only what a probe of this network really answered.
+ */
+object IpTest {
     data class State(
         val running: Boolean = false,
-        /** The scan running now, and which of how many. */
-        val kind: Kind? = null,
-        val step: Int = 0,
-        val steps: Int = 0,
-        /** 1 alive, 2 exact, 3 city. */
+        val job: ScanJob? = null,
+        /** 0 ports, 1 wide, 2 exact, 3 our core's check. */
         val stage: Int = 0,
+        /** Stage 0: the ports that answered here, and how many were asked. */
+        val openPorts: List<Int> = emptyList(),
+        val portsAsked: Int = 0,
         val done: Int = 0,
         val total: Int = 0,
-        val found: Int = 0,
-        val network: String = "",
-        /** This network's results by scan, newest of each address. */
-        val results: Map<Kind, List<Found>> = emptyMap(),
-        /** The archive of every network. */
-        val archived: Int = 0,
+        val answered: Int = 0,
+        val healthy: Int = 0,
+        val verified: Int = 0,
+        val network: NetKind = NetKind.WIFI,
+        val lists: Map<Category, List<WgScan.Hit>> = emptyMap(),
+        val backups: Set<Category> = emptySet(),
         val result: String? = null,
+        val failed: Boolean = false,
     ) {
-        fun of(k: Kind): List<Found> = results[k].orEmpty()
+        fun of(c: Category): List<WgScan.Hit> = lists[c].orEmpty()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -103,17 +100,11 @@ object IpTest {
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
 
-    /** The golden list's limit: a game is still fine up to about 200 ms. */
-    const val MAX_GAME_PING = 200
+    /** Stage 1's WireGuard handshakes: one account, one socket, this far apart (WgHello.stamp keeps them rising). */
+    private const val WG_GAP_MS = 10L
+    private const val STAGE0_WAIT_MS = 800
 
     // ------------------------------------------------------------ pure parts (tested)
-
-    /**
-     * [n] distinct «ip:port» from [prefixes] (each a /24 like «162.159.192»), in random order: the
-     * ranges shuffled, then a random range, a random address 1..254 and a random port each time.
-     */
-    /** The screen's own record of recent results; the lists connect uses are EndpointStore's (40 each). */
-    const val ARCHIVE_CAP = 400
 
     fun randomTargets(prefixes: List<String>, ports: List<Int>, n: Int, rnd: Random): List<String> {
         val ranges = prefixes.shuffled(rnd)
@@ -126,361 +117,240 @@ object IpTest {
     }
 
     private val V4 = Regex("""(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?(?![\d.])""")
-    private val V6 = Regex("""\[([0-9a-fA-F:]+)]:(\d{1,5})""")
 
     /**
-     * The «ip:port» in text pasted from a channel (one per line, or mixed with other words), for [kind].
-     * A bare IPv4 is taken only for HTTP/2 (port 443); the other kinds need the port, which is what
-     * differs between networks. Invalid octets or ports are dropped, duplicates once, at most [max].
+     * The «ip:port» in text pasted from a channel (one per line, or mixed with other words), for a
+     * scan of [proto]. A bare IPv4 is taken only for HTTP/2 (port 443); the others need the port.
+     * Invalid octets or ports are dropped, duplicates once, at most [max].
      */
-    fun parseList(text: String, kind: Kind, max: Int = 1000): List<String> {
+    fun parseList(text: String, proto: Proto, max: Int = 1000): List<String> {
         val out = LinkedHashSet<String>()
         for (m in V4.findAll(text)) {
             val ip = m.groupValues[1]
             if (ip.split('.').any { it.toInt() > 255 }) continue
-            val port = m.groupValues[2].toIntOrNull() ?: if (kind == Kind.H2) 443 else continue
+            val port = m.groupValues[2].toIntOrNull() ?: if (proto == Proto.H2) 443 else continue
             if (port !in 1..65535) continue
             out += "$ip:$port"
-        }
-        for (m in V6.findAll(text)) {
-            val port = m.groupValues[2].toInt()
-            if (port in 1..65535) out += "[${m.groupValues[1]}]:$port"
         }
         return out.take(max)
     }
 
-    /** Usable now: the protocol answered and the last measurement did not lose everything. */
-    fun working(list: List<Found>): List<Found> =
-        list.filter { it.proto && it.pingMs > 0 && it.lossPct < 100 }.sortedBy { it.pingMs }
+    /** The /24 of an «ip:port», as «a.b.c». */
+    fun range(endpoint: String): String = endpoint.substringBeforeLast(':').substringBeforeLast('.')
 
-    /** The golden gaming list: measured, ping up to [MAX_GAME_PING], no or little loss; loss first, then ping. */
-    fun golden(list: List<Found>): List<Found> =
-        working(list).filter { it.lossPct in 0..10 && it.pingMs <= MAX_GAME_PING }
-            .sortedWith(compareBy({ it.lossPct }, { it.pingMs }, { it.jitterMs }))
+    /** The countries of [list] with at least one row, best row first (Scanner.RANK); unknown last. */
+    fun countries(list: List<WgScan.Hit>): List<Pair<String, Int>> =
+        Scanner.rank(list).groupBy { it.country.ifBlank { "??" } }.toList()
+            .sortedBy { it.first == "??" }.map { it.first to it.second.size }
 
-    /** Every working one by country, each country lowest ping first; Turkey and Germany first, unknown last. */
-    fun byCountry(list: List<Found>): List<Pair<String, List<Found>>> =
-        working(list).groupBy { it.country.ifBlank { "??" } }.toList()
-            .sortedWith(compareBy({ it.first != "TR" }, { it.first != "DE" }, { it.first == "??" }, { it.second.first().pingMs }))
+    /** [list] ranked, only country [cc] ("" for all). */
+    fun inCountry(list: List<WgScan.Hit>, cc: String): List<WgScan.Hit> =
+        Scanner.rank(list).filter { cc.isEmpty() || it.country.ifBlank { "??" } == cc }
 
-    /** The city of each /24 this network has already shown (newest first wins). */
-    fun knownColos(list: List<Found>): Map<String, String> =
-        list.filter { it.colo.isNotBlank() }.sortedByDescending { it.seenAt }
-            .groupBy { it.range }.mapValues { it.value.first().colo }
-
-    /** Old and new results together: the newest of each kind+address+network wins, at most [cap], newest first. */
-    fun merge(old: List<Found>, new: List<Found>, cap: Int = ARCHIVE_CAP): List<Found> =
-        (new + old).sortedByDescending { it.seenAt }
-            .distinctBy { Triple(it.kind, it.endpoint, it.network) }.take(cap)
-
-    fun line(f: Found): String = listOf(
-        f.kind.name, f.endpoint, if (f.proto) 1 else 0, if (f.tcp) 1 else 0, f.pingMs, f.jitterMs, f.lossPct,
-        f.colo, f.network.replace(',', ' ').replace('\n', ' '), f.seenAt,
-    ).joinToString(",")
-
-    fun parse(line: String): Found? = runCatching {
-        val p = line.split(',')
-        if (p.size < 10) return null
-        // 0.11.0 wrote the MASQUE · HTTP/2 scan as NORMAL
-        val kind = if (p[0] == "NORMAL") Kind.H2 else Kind.valueOf(p[0])
-        Found(p[1], kind, p[2] == "1", p[3] == "1", p[4].toInt(), p[5].toInt(), p[6].toInt(), p[7], p[8], p[9].toLong())
-    }.getOrNull()
-
-    // ------------------------------------------------------------ the archive
-
-    private fun file(ctx: Context) = File(File(ctx.filesDir, "iptest").apply { mkdirs() }, "archive.csv")
-
-    @Synchronized fun archive(ctx: Context): List<Found> =
-        runCatching { file(ctx).readLines().mapNotNull(::parse) }.getOrDefault(emptyList())
-
-    @Synchronized internal fun save(ctx: Context, new: List<Found>): List<Found> {
-        val all = merge(archive(ctx), new)
-        runCatching { file(ctx).writeText(all.joinToString("\n") { line(it) }) }
-        return all
+    /**
+     * The city of each row: its own when our core checked it, else the one a checked row of its /24
+     * showed now, else one this network showed before ([known], /24 → colo).
+     */
+    fun withCities(hits: List<WgScan.Hit>, checked: Map<String, String>, known: Map<String, String>): List<WgScan.Hit> {
+        val byRange = HashMap<String, String>()
+        hits.forEach { h -> checked[h.endpoint]?.let { byRange.putIfAbsent(range(h.endpoint), it) } }
+        return hits.map { h ->
+            val own = checked[h.endpoint]
+            h.copy(colo = own ?: byRange[range(h.endpoint)] ?: known[range(h.endpoint)] ?: h.colo, verified = own != null)
+        }
     }
 
-    /** Shows this network's archive (the screen calls it when it opens). */
+    /** The best rows to check with our core: one of every /24 first (more cities known), at most [n]. */
+    fun toVerify(ranked: List<WgScan.Hit>, n: Int): List<WgScan.Hit> =
+        (ranked.groupBy { range(it.endpoint) }.values.map { it.first() }.sortedWith(Scanner.RANK) + ranked).distinct().take(n)
+
+    // ------------------------------------------------------------ lists
+
+    private fun refresh(ctx: Context, s: State = _state.value): State {
+        val store = EndpointStore.of(ctx).also { it.migrateLegacy() }
+        val n = NetKind.of(ctx)
+        return s.copy(network = n, lists = Category.entries.associateWith { store.list(it, n) },
+            backups = Category.entries.filter { store.backup(it, n).isNotEmpty() }.toSet())
+    }
+
+    /** The saved lists of this kind of network (the screens call it when they open). */
     fun load(ctx: Context) {
         if (_state.value.running) return
-        show(ctx, archive(ctx), _state.value.result)
+        _state.value = refresh(ctx)
     }
 
-    private fun show(ctx: Context, all: List<Found>, result: String?, s: State = _state.value) {
-        val net = GameEngine.networkKey(ctx)
-        val here = all.filter { it.network == net }
-        _state.value = s.copy(network = net, archived = all.size, result = result, results = here.groupBy { it.kind })
-    }
-
-    fun clear(ctx: Context) {
+    fun restoreBackup(ctx: Context, c: Category) {
         if (_state.value.running) return
-        runCatching { file(ctx).delete() }
-        show(ctx, emptyList(), "بایگانی پاک شد")
+        val ok = EndpointStore.of(ctx).restoreBackup(c, NetKind.of(ctx))
+        _state.value = refresh(ctx).copy(result = if (ok) "لیست قبلی برگشت" else "بکاپی نیست", failed = !ok)
+    }
+
+    fun clear(ctx: Context, c: Category) {
+        if (_state.value.running) return
+        EndpointStore.of(ctx).clearCategory(c, NetKind.of(ctx))
+        _state.value = refresh(ctx).copy(result = "لیست پاک شد (بکاپ می‌ماند)", failed = false)
+    }
+
+    /** Puts [hit] at the top of [c]: the gateway connect tries first. */
+    fun pick(ctx: Context, c: Category, hit: WgScan.Hit) {
+        EndpointStore.of(ctx).promote(c, NetKind.of(ctx), hit.endpoint)
+        _state.value = refresh(ctx)
     }
 
     // ------------------------------------------------------------ running
 
     fun cancel() {
         job?.cancel()
-        _state.value = _state.value.copy(running = false, stage = 0, kind = null, result = "اسکن متوقف شد")
+        _state.value = _state.value.copy(running = false, job = null, stage = 0, result = "اسکن متوقف شد", failed = false)
     }
 
-    /**
-     * Runs the [kinds] one after another; the WireGuard kinds learn cities with a short connection, so
-     * the VPN must be allowed first. [gamingDisguise]: the gamer engine is Amnezia.
-     */
-    fun start(ctx: Context, kinds: List<Kind>, gamingDisguise: Boolean, given: List<String>? = null) {
-        if (_state.value.running || GameEngine.scan.value.running || kinds.isEmpty()) return
-        val net = GameEngine.networkKey(ctx)
-        _state.value = _state.value.copy(running = true, kind = kinds.first(), step = 1, steps = kinds.size, stage = 1,
-            done = 0, total = 0, found = 0, network = net, result = null)
+    /** Runs [scan]; [given]: addresses pasted from a channel, tested instead of a sample of the pool. */
+    fun start(ctx: Context, scan: ScanJob, given: List<String>? = null) {
+        if (_state.value.running) return
+        _state.value = refresh(ctx).copy(running = true, job = scan, stage = 0, openPorts = emptyList(), portsAsked = 0,
+            done = 0, total = 0, answered = 0, healthy = 0, verified = 0, result = null, failed = false)
         job = scope.launch {
-            val rnd = Random(System.nanoTime())
-            val lines = ArrayList<String>()
-            for ((i, kind) in kinds.withIndex()) {
-                _state.value = _state.value.copy(kind = kind, step = i + 1, stage = 1, done = 0, total = 0, found = 0)
-                val found = try {
-                    run(ctx, kind, net, gamingDisguise, rnd, given)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Engine.note("ip test ${kind.name.lowercase()}: ${e.message}")
-                    lines += "${kind.title}: ${e.message ?: "خطا"}"
-                    continue
-                }
-                val all = save(ctx, found)
-                keep(ctx, kind, found)
-                val ok = working(found).size
-                val alive = found.count { !it.proto && it.tcp }
-                Engine.note("ip test ${kind.name.lowercase()}: ${found.count { it.proto }} answered, $ok working, $alive tcp only; archive ${all.size}")
-                lines += "${kind.title}: " + if (ok == 0) "چیزی پیدا نشد" else "${fa(ok)} آی‌پی کارکن" +
-                    (if (kind == Kind.GAMING) "، ${fa(golden(found).size)} طلایی" else "")
-                show(ctx, all, null)
+            val line = try {
+                run(ctx, scan, given)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Engine.note("scan ${scan.label}: ${e.message}")
+                _state.value = refresh(ctx).copy(running = false, job = null, stage = 0, result = e.message ?: "خطا", failed = true)
+                return@launch
             }
-            show(ctx, archive(ctx), lines.joinToString("\n"), _state.value.copy(running = false, stage = 0, kind = null))
+            _state.value = refresh(ctx).copy(running = false, job = null, stage = 0, result = line, failed = false)
         }
     }
 
-    private fun progress(stage: Int, done: Int, total: Int, found: Int) {
-        _state.value = _state.value.copy(stage = stage, done = done, total = total, found = found)
+    private fun progress(f: (State) -> State) { _state.value = f(_state.value) }
+
+    /** The account's own gateway address (endpoint_v4 / assigned_endpoint), without a port. */
+    private fun seed(ctx: Context, scan: ScanJob, wg: WarpWg?): String? {
+        val raw = when {
+            scan.route == Route.ZERO_TRUST -> wg?.assigned?.ifBlank { null } ?: ZeroTrust.team(ctx)?.let { Kanki.account(ctx, "team-$it.json")?.endpoint }
+            scan.proto == Proto.WG -> Kanki.account(ctx, Kanki.WG)?.endpoint
+            else -> Kanki.account(ctx, Kanki.MASQUE)?.endpoint
+        }?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val ip = if (raw.count { it == ':' } == 1) raw.substringBefore(':') else raw
+        return ip.takeIf { runCatching { EndpointPools.ipToLong(it) }.isSuccess }
     }
 
-    /** The personal pool of each kind (EndpointPools): nothing outside it is scanned or kept. */
-    fun proto(kind: Kind): Proto = when (kind) {
-        Kind.GAMING, Kind.AMNEZIA, Kind.WIREGUARD -> Proto.WG
-        Kind.H2 -> Proto.H2
-        Kind.H3 -> Proto.H3
-    }
-
-    /** Where a kind's verified endpoints are kept (at most 40 per network kind, with a backup). */
-    fun category(kind: Kind): Category = when (kind) {
-        Kind.GAMING -> Category.GAME_NORMAL
-        Kind.AMNEZIA, Kind.WIREGUARD -> Category.NORMAL_WG
-        Kind.H2 -> Category.NORMAL_H2
-        Kind.H3 -> Category.NORMAL_H3
-    }
-
-    /** The account's own gateway address (endpoint_v4), the first seed of every scan. */
-    private fun seed(ctx: Context, kind: Kind): String? =
-        Kanki.account(ctx, if (proto(kind) == Proto.WG) Kanki.WG else Kanki.MASQUE)?.endpoint
-            ?.takeIf { it.isNotBlank() }?.let { if (it.count { c -> c == ':' } == 1) it.substringBefore(':') else it }
-
-    /**
-     * [given]: addresses pasted from a channel, tested instead of random ones (in random order all
-     * the same), the ones outside this kind's pool dropped. Otherwise a stratified draw over the pool.
-     */
-    private suspend fun run(ctx: Context, kind: Kind, net: String, gamingDisguise: Boolean, rnd: Random, given: List<String>?): List<Found> {
-        val p = proto(kind)
-        val list = given?.shuffled(rnd)?.let { g ->
-            val port = if (p == Proto.WG) 2408 else 443
-            g.map { if (':' in it) it else "$it:$port" }.filter { EndpointPools.allows(Route.PERSONAL, p, it) }
+    /** One probe of [scan]'s kind to each endpoint; the round trip of each that answered. */
+    private suspend fun probeAll(
+        scan: ScanJob, wg: WarpWg?, junk: GameJunk, endpoints: List<String>, timeoutMs: Int, gapMs: Long,
+        onEach: (done: Int, answered: Int) -> Unit,
+    ): Map<String, Int> = when (scan.proto) {
+        Proto.WG -> {
+            var answered = 0
+            var done = 0
+            WgScan.probe(wg!!, scan.disguise, endpoints, waitMs = timeoutMs.toLong(), gapMs = { gapMs }, junk = junk, onEach = { d, ok ->
+                if (ok) answered++ else done = d
+                onEach(done, answered)
+            })
         }
-        if (given != null && list.isNullOrEmpty()) error("هیچ‌کدام از آی‌پی‌ها در بازه‌ی این پروتکل نبود")
-        fun draw(n: Int) = EndpointPools.stratified(Route.PERSONAL, p, n, seed(ctx, kind), rnd)
-        return when (kind) {
-            Kind.GAMING -> wireguard(ctx, kind, net, gamingDisguise, rnd, list ?: draw(700), sample = 200, samples = 6)
-            Kind.AMNEZIA -> wireguard(ctx, kind, net, true, rnd, list ?: draw(500), sample = 150, samples = 4)
-            Kind.WIREGUARD -> wireguard(ctx, kind, net, false, rnd, list ?: draw(500), sample = 150, samples = 4)
-            Kind.H2 -> h2(ctx, net, rnd, (list ?: draw(240)).map { it.substringBeforeLast(':') })
-            Kind.H3 -> h3(ctx, net, rnd, list ?: draw(500))
-        }
+        Proto.H3 -> Scanner.stage1(endpoints, Scanner.WORKERS, onEach) { Scanner.quicProbe(it, timeoutMs) }
+        Proto.H2 -> Scanner.stage1(endpoints, 48, onEach) { H2Scan.handshake(it.substringBeforeLast(':'), timeoutMs) }
     }
 
-    /**
-     * A scan's verified endpoints (the protocol answered, measured) go to the kind's list; the list
-     * they replace becomes its backup. Amnezia and WireGuard share one list, so the other's entries stay.
-     */
-    internal fun keep(ctx: Context, kind: Kind, found: List<Found>) {
-        val p = proto(kind)
-        val good = found.filter { it.proto && it.pingMs > 0 && it.lossPct >= 0 && EndpointPools.allows(Route.PERSONAL, p, it.endpoint) }
-            .map { it.hit() }
-        if (good.isEmpty()) return
-        val store = EndpointStore.of(ctx)
-        val cat = category(kind)
+    private suspend fun run(ctx: Context, scan: ScanJob, given: List<String>?): String {
+        val o = Prefs.options(ctx)
         val n = NetKind.of(ctx)
-        val other = if (cat == Category.NORMAL_WG) store.list(cat, n).filter { o -> good.none { it.endpoint == o.endpoint } } else emptyList()
-        store.save(cat, n, good + other)
-    }
-
-    private suspend fun wireguard(
-        ctx: Context, kind: Kind, net: String, disguise: Boolean, rnd: Random, targets: List<String>, sample: Int, samples: Int,
-    ): List<Found> {
-        val err = Engine.register(ctx, Transport.WIREGUARD)
-        val id = WarpWg.load(ctx) ?: error("اکانت WireGuard ساخته نشد: ${err ?: "?"}")
-        val now = System.currentTimeMillis()
-        // Stage 1: one handshake per random address, in groups of 50, a random 15–45 ms apart, a random rest between groups.
-        val first = HashMap<String, Int>()
-        var done = 0
-        for (group in targets.chunked(50)) {
-            first += WgScan.probe(id, disguise, group, waitMs = 2000, gapMs = { rnd.nextLong(15, 46) })
-            done += group.size
-            progress(1, done, targets.size, first.size)
-            delay(rnd.nextLong(150, 450))
-        }
-        // The silent ones: is the address itself alive? (TCP; archive only.)
-        val answeredHosts = first.keys.map { it.substringBeforeLast(':') }.toSet()
-        val silent = targets.map { it.substringBeforeLast(':') }.distinct().filter { it !in answeredHosts }.shuffled(rnd).take(120)
-        val tcpAlive = tcpCheck(silent, rnd) { d -> progress(1, targets.size, targets.size, first.size + d) }
-        // Stage 2: every one that answered (up to [sample], fastest first), [samples] more handshakes.
-        val best = first.entries.sortedBy { it.value }.map { it.key }.take(sample)
-        val rtts = HashMap<String, MutableList<Int>>()
-        repeat(samples) { round ->
-            progress(2, round, samples, best.size)
-            WgScan.probe(id, disguise, best.shuffled(rnd), waitMs = 1500, gapMs = { rnd.nextLong(15, 36) })
-                .forEach { (ep, ms) -> rtts.getOrPut(ep) { ArrayList() } += ms }
-            delay(rnd.nextLong(80, 220))
-        }
-        val hits = best.map { ep ->
-            rtts[ep]?.let { WgScan.summarize(ep, it, samples) } ?: WgScan.Hit(ep, first[ep] ?: 0, 0, 100)
-        }
-        // Stage 3: the city of each /24 not yet known on this network, with a short real connection.
-        val known = knownColos(archive(ctx).filter { it.network == net }).toMutableMap()
-        val unknown = hits.filter { it.lossPct < 100 && known[it.endpoint.substringBeforeLast(':').substringBeforeLast('.')] == null }
-        if (unknown.isNotEmpty()) {
-            GameEngine.locate(ctx, id, disguise, unknown, 5000) { d, t, f -> progress(3, d, t, f) }.forEach {
-                known[it.endpoint.substringBeforeLast(':').substringBeforeLast('.')] = it.colo
+        val pools = EndpointPools.pools(scan.route, scan.proto)
+        val wg: WarpWg? = when {
+            scan.proto != Proto.WG -> null
+            scan.route == Route.ZERO_TRUST -> ZeroTrust.identity(ctx) ?: error("Zero Trust ثبت نشده؛ از تنظیمات گیمر ثبتش کن")
+            else -> {
+                val err = Engine.register(ctx, Transport.WIREGUARD)
+                WarpWg.load(ctx) ?: error("اکانت WireGuard ساخته نشد: ${err ?: "?"}")
             }
         }
-        val measured = hits.map { h ->
-            Found(h.endpoint, kind, proto = true, tcp = false, pingMs = h.pingMs, jitterMs = h.jitterMs, lossPct = h.lossPct,
-                colo = known[h.endpoint.substringBeforeLast(':').substringBeforeLast('.')].orEmpty(), network = net, seenAt = now)
-        }
-        // beyond [sample]: answered once, kept with that ping, loss not measured
-        val rest = first.keys.filter { it !in best }.map { ep ->
-            Found(ep, kind, proto = true, tcp = false, pingMs = first[ep] ?: 0, lossPct = -1,
-                colo = known[ep.substringBeforeLast(':').substringBeforeLast('.')].orEmpty(), network = net, seenAt = now)
-        }
-        val alive = tcpAlive.map { Found("$it:443", kind, proto = false, tcp = true, network = net, seenAt = now) }
-        return measured + rest + alive
-    }
+        val seed = seed(ctx, scan, wg)
+        val stage1Timeout = if (scan.proto == Proto.H2) 1500 else Scanner.STAGE1_TIMEOUT_MS
+        val sampleTimeout = if (scan.proto == Proto.H2) 2000 else 1000
 
-    private suspend fun h2(ctx: Context, net: String, rnd: Random, hosts: List<String>): List<Found> {
-        val now = System.currentTimeMillis()
-        // Stage 1: TLS on 443, at most eight at a time, each after a random pause.
-        val gate = Semaphore(8)
-        var done = 0
-        var ok = 0
-        val first = coroutineScope {
-            hosts.map { h ->
-                async(Dispatchers.IO) {
-                    gate.withPermit {
-                        ensureActive()
-                        delay(rnd.nextLong(20, 160))
-                        val ms = H2Scan.handshake(h, 2500)
-                        synchronized(this@IpTest) {
-                            done++
-                            if (ms != null) ok++
-                            progress(1, done, hosts.size, ok)
-                        }
-                        ms?.let { h to it }
-                    }
-                }
-            }.awaitAll().filterNotNull().toMap()
+        // ---- stage 0: which of the pool's ports this network lets through
+        val asked = EndpointPools.discoveryTargets(pools, seed)
+        progress { it.copy(stage = 0, done = 0, total = asked.size, portsAsked = pools.flatMap { p -> p.ports }.distinct().size) }
+        val zero = probeAll(scan, wg, o.gameJunk, asked, STAGE0_WAIT_MS, 5) { d, a -> progress { it.copy(done = d, answered = a) } }
+        val narrowed = EndpointPools.narrow(pools, zero.keys)
+        val open = if (zero.isEmpty()) emptyList() else narrowed.flatMap { it.ports }.distinct()
+        progress { it.copy(openPorts = open) }
+        Engine.note("scan ${scan.label}: stage 0 open ports ${if (open.isEmpty()) "none (all ports kept)" else open.joinToString(",")}" +
+            " of ${pools.flatMap { it.ports }.distinct().size}; ${zero.size} of ${asked.size} probes answered")
+
+        // ---- stage 1: the wide sample (or the pasted list)
+        val targets = given?.map { if (':' in it) it else "$it:${if (scan.proto == Proto.WG) 2408 else 443}" }
+            ?.filter { EndpointPools.allows(scan.route, scan.proto, it) }?.distinct()?.shuffled()
+            ?: EndpointPools.stratified(narrowed, EndpointPools.budget(narrowed, scan.fast), seed)
+        if (given != null && targets.isEmpty()) error("هیچ‌کدام از آی‌پی‌ها در بازه‌ی این دسته نبود")
+        progress { it.copy(stage = 1, done = 0, total = targets.size, answered = 0) }
+        val first = HashMap<String, Int>(zero.filterKeys { given == null })
+        first += probeAll(scan, wg, o.gameJunk, targets, stage1Timeout, WG_GAP_MS) { d, a -> progress { it.copy(done = d, answered = a) } }
+        progress { it.copy(answered = first.size) }
+        if (first.isEmpty()) {
+            Engine.note("scan ${scan.label}: tested ${targets.size}; nothing answered")
+            error("از ${fa(targets.size)} آدرس هیچ‌کدام جواب نداد")
         }
-        val silent = hosts.filter { it !in first }.shuffled(rnd).take(100)
-        val tcpAlive = tcpCheck(silent, rnd) { d -> progress(1, hosts.size, hosts.size, ok + d) }
-        // Stage 2: the fastest 30 again four times, one after another.
-        val best = first.entries.sortedBy { it.value }.map { it.key }.take(30)
-        val samples = 4
-        val rtts = HashMap<String, MutableList<Int>>()
-        for (round in 0 until samples) {
-            progress(2, round, samples, best.size)
-            for (h in best.shuffled(rnd)) {
-                kotlin.coroutines.coroutineContext.ensureActive()
-                H2Scan.handshake(h, 2500)?.let { rtts.getOrPut(h) { ArrayList() } += it }
-                delay(rnd.nextLong(30, 120))
+
+        // ---- stage 2: five samples of the shortlist
+        val cands = Scanner.shortlist(first)
+        progress { it.copy(stage = 2, done = 0, total = cands.size) }
+        val measured: List<WgScan.Hit> = if (scan.proto == Proto.WG) {
+            val rtts = HashMap<String, MutableList<Int>>()
+            repeat(Scanner.SAMPLES) { round ->
+                WgScan.probe(wg!!, scan.disguise, cands.shuffled(), waitMs = sampleTimeout.toLong(), gapMs = { WG_GAP_MS }, junk = o.gameJunk)
+                    .forEach { (ep, ms) -> rtts.getOrPut(ep) { ArrayList() } += ms }
+                progress { it.copy(done = (round + 1) * cands.size / Scanner.SAMPLES, healthy = rtts.size) }
+                delay(60)
+            }
+            cands.mapNotNull { ep -> rtts[ep]?.let { Scanner.summarize(ep, it, Scanner.SAMPLES) } }
+        } else {
+            Scanner.stage2(cands, Scanner.SAMPLES, workers = 16, onEach = { d -> progress { it.copy(done = d) } }) { ep ->
+                if (scan.proto == Proto.H3) Scanner.quicProbe(ep, sampleTimeout) else H2Scan.handshake(ep.substringBeforeLast(':'), sampleTimeout)
             }
         }
-        val known = knownColos(archive(ctx).filter { it.network == net })
-        val exact = best.map { h ->
-            val s = rtts[h]?.let { WgScan.summarize("$h:443", it, samples) }
-            Found("$h:443", Kind.H2, proto = true, tcp = true, pingMs = s?.pingMs ?: first[h] ?: 0, jitterMs = s?.jitterMs ?: 0,
-                lossPct = s?.lossPct ?: 100, colo = known[h.substringBeforeLast('.')].orEmpty(), network = net, seenAt = now)
-        }
-        val rest = first.keys.filter { it !in best }.map { h ->
-            Found("$h:443", Kind.H2, proto = true, tcp = true, pingMs = first[h] ?: 0, lossPct = -1,
-                colo = known[h.substringBeforeLast('.')].orEmpty(), network = net, seenAt = now)
-        }
-        val alive = tcpAlive.map { Found("$it:443", Kind.H2, proto = false, tcp = true, network = net, seenAt = now) }
-        return exact + rest + alive
-    }
+        val ranked = Scanner.rank(measured.filter { it.lossPct < 100 }).take(Scanner.KEEP).map { it.copy(tag = scan.tag) }
+        progress { it.copy(healthy = ranked.size) }
+        if (ranked.isEmpty()) error("${fa(first.size)} آدرس یک بار جواب داد ولی در سنجش دوباره همه افت داشتند")
 
-    private suspend fun h3(ctx: Context, net: String, rnd: Random, targets: List<String>): List<Found> {
-        val now = System.currentTimeMillis()
-        // Stage 1: one QUIC packet per address and port, in groups of 50 with random pauses.
-        val first = HashMap<String, Int>()
-        var done = 0
-        for (group in targets.chunked(50)) {
-            first += H3Scan.probe(group, waitMs = 2000, rnd = rnd, gapMs = { rnd.nextLong(15, 46) })
-            done += group.size
-            progress(1, done, targets.size, first.size)
-            delay(rnd.nextLong(150, 450))
+        // ---- stage 3: our core's real tunnel to the best few, and their city
+        val file = when {
+            scan.route == Route.ZERO_TRUST -> ZeroTrust.team(ctx)?.let { "team-$it.json" }
+            scan.proto == Proto.WG -> Kanki.WG
+            else -> Kanki.MASQUE
         }
-        // Stage 2: up to 150 of them, four more times.
-        val best = first.entries.sortedBy { it.value }.map { it.key }.take(150)
-        val samples = 4
-        val rtts = HashMap<String, MutableList<Int>>()
-        repeat(samples) { round ->
-            progress(2, round, samples, best.size)
-            H3Scan.probe(best.shuffled(rnd), waitMs = 1500, rnd = rnd, gapMs = { rnd.nextLong(15, 36) })
-                .forEach { (ep, ms) -> rtts.getOrPut(ep) { ArrayList() } += ms }
-            delay(rnd.nextLong(80, 220))
+        val checked = HashMap<String, String>()
+        val pick = toVerify(ranked, scan.verifyCount)
+        if (!Kanki.available()) Engine.note("scan ${scan.label}: our core is not loaded; no core check")
+        else if (file == null || Kanki.account(ctx, file) == null) Engine.note("scan ${scan.label}: no ${file ?: "team"} account; no core check")
+        else {
+            progress { it.copy(stage = 3, done = 0, total = pick.size) }
+            val awg = if (!scan.disguise) null else o.gameJunk.let { k ->
+                JSONObject().put("jc", k.jc).put("jmin", k.jmin).put("jmax", k.jmax).put("i", JSONArray(Kanki.SIGNATURES))
+            }
+            val kind = when (scan.proto) { Proto.WG -> "wg"; Proto.H3 -> "h3"; Proto.H2 -> "h2" }
+            for ((i, h) in pick.withIndex()) {
+                val p = Kanki.probe(ctx, file, kind, h.endpoint, awg, timeoutS = 12)
+                if (p != null && p.colo.isNotBlank()) {
+                    checked[h.endpoint] = p.colo.uppercase()
+                    Engine.note("scan ${scan.label}: ${h.endpoint} → ${p.colo} (core check)")
+                } else Engine.note("scan ${scan.label}: ${h.endpoint} did not carry a request (core check)")
+                progress { it.copy(done = i + 1, verified = checked.size) }
+            }
         }
-        val known = knownColos(archive(ctx).filter { it.network == net })
-        val exact = best.map { ep ->
-            val s = rtts[ep]?.let { WgScan.summarize(ep, it, samples) }
-            Found(ep, Kind.H3, proto = true, tcp = false, pingMs = s?.pingMs ?: first[ep] ?: 0, jitterMs = s?.jitterMs ?: 0,
-                lossPct = s?.lossPct ?: 100, colo = known[ep.substringBeforeLast(':').substringBeforeLast('.')].orEmpty(), network = net, seenAt = now)
-        }
-        val rest = first.keys.filter { it !in best }.map { ep ->
-            Found(ep, Kind.H3, proto = true, tcp = false, pingMs = first[ep] ?: 0, lossPct = -1,
-                colo = known[ep.substringBeforeLast(':').substringBeforeLast('.')].orEmpty(), network = net, seenAt = now)
-        }
-        return exact + rest
+        val store = EndpointStore.of(ctx)
+        val known = Category.entries.flatMap { store.list(it, n) }.filter { it.colo.isNotBlank() }
+            .sortedByDescending { it.verified }.groupBy { range(it.endpoint) }.mapValues { it.value.first().colo }
+        val final = withCities(ranked, checked, known)
+        val other = if (scan.category == Category.NORMAL_WG) store.list(scan.category, n).filter { o2 -> final.none { it.endpoint == o2.endpoint } } else emptyList()
+        store.save(scan.category, n, final + other)
+        Engine.note("scan ${scan.label}: stage 0 open ports ${open.size}; tested ${targets.size}; stage 1 answered ${first.size};" +
+            " stage 2 healthy ${ranked.size}; verified by our core ${checked.size}; cities ${final.count { it.colo.isNotBlank() }}")
+        val cc = final.map { it.country }.filter { it.isNotBlank() && it != "??" }.distinct().size
+        return "${fa(ranked.size)} سالم از ${fa(first.size)} جواب" + (if (checked.isNotEmpty()) " · ${fa(checked.size)} تایید هسته" else "") +
+            (if (cc > 0) " · ${fa(cc)} کشور" else "")
     }
-
-    /** Which of [hosts] open TCP 443 or 80; six at a time with random pauses. Not a proof of WARP: only «alive». */
-    private suspend fun tcpCheck(hosts: List<String>, rnd: Random, onFound: (Int) -> Unit): List<String> {
-        val gate = Semaphore(6)
-        var n = 0
-        return coroutineScope {
-            hosts.map { h ->
-                async(Dispatchers.IO) {
-                    gate.withPermit {
-                        ensureActive()
-                        delay(rnd.nextLong(20, 120))
-                        val alive = tcp(h, 443) || tcp(h, 80)
-                        if (alive) synchronized(this@IpTest) { n++; onFound(n) }
-                        h.takeIf { alive }
-                    }
-                }
-            }.awaitAll().filterNotNull()
-        }
-    }
-
-    private fun tcp(host: String, port: Int): Boolean = runCatching {
-        Socket().use { it.connect(InetSocketAddress(host, port), 800) }
-        true
-    }.getOrDefault(false)
 
     private const val FA = "۰۱۲۳۴۵۶۷۸۹"
     private fun fa(n: Int): String = n.toString().map { if (it in '0'..'9') FA[it - '0'] else it }.joinToString("")

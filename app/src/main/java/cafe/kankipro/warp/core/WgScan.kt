@@ -36,6 +36,10 @@ object WgScan {
         val lossPct: Int,
         /** The Cloudflare data centre a short real connection came out of (FRA, IST, …); blank until checked. */
         val colo: String = "",
+        /** A short real tunnel of our core carried a request through this gateway («تایید هسته»). */
+        val verified: Boolean = false,
+        /** What found it: WG, AWG, H3, H2, with «Z·» in front for the Zero Trust route. */
+        val tag: String = "",
     ) {
         val country: String get() = Colos.country(colo)
 
@@ -114,6 +118,8 @@ object WgScan {
         waitMs: Long,
         /** Time before the next handshake; the IP test gives a random one so the sends have no fixed rhythm. */
         gapMs: () -> Long = { GAP_MS },
+        /** Amnezia's junk packets (sent before each disguised handshake so DPI sees noise first). */
+        junk: GameJunk = GameJunk.NORMAL,
         onEach: (Int, Boolean) -> Unit = { _, _ -> },
     ): Map<String, Int> {
         class Out(val ep: String, val hello: WgHello, val sent: WgHello.Sent, val t0: Long)
@@ -146,17 +152,18 @@ object WgScan {
             try {
                 for (ep in endpoints) {
                     coroutineContext.ensureActive()
-                    val hello = WgHello.of(id.config(ep, disguise))
+                    val hello = WgHello.of(id.config(ep, disguise, junk = junk))
                     val host = ep.substringBeforeLast(':')
                     val port = ep.substringAfterLast(':').toIntOrNull()
                     if (hello != null && port != null) {
                         runCatching {
                             val to = InetSocketAddress(host, port)
                             val sent = hello.hello(WgHello.stamp())
-                            sent.junk.forEach { s.send(DatagramPacket(it, it.size, to)) }
+                            val out = datagrams(sent)
+                            out.dropLast(1).forEach { s.send(DatagramPacket(it, it.size, to)) }
                             val t0 = System.nanoTime()
                             pending[sent.sender] = Out(ep, hello, sent, t0)
-                            s.send(DatagramPacket(sent.packet, sent.packet.size, to))
+                            s.send(DatagramPacket(out.last(), out.last().size, to))
                         }
                     }
                     done++
@@ -204,6 +211,9 @@ object WgScan {
             "$out, answer ${pkt.length} bytes, head $head, valid ${hello.answers(buf.copyOf(pkt.length), sent)}"
         }
     }.getOrElse { "error ${it.message}" }
+
+    /** What goes on the wire for one handshake, in order: Amnezia's junk packets first, the handshake last. */
+    fun datagrams(sent: WgHello.Sent): List<ByteArray> = sent.junk + listOf(sent.packet)
 
     fun summarize(ep: String, rtts: List<Int>, sent: Int): Hit {
         val avg = rtts.average().toInt()

@@ -29,14 +29,33 @@ import kotlin.math.abs
  * The probes themselves are real packets of each protocol, below; nothing is assumed or made up.
  */
 object Scanner {
-    const val STAGE1_TIMEOUT_MS = 400
-    const val MAX_WORKERS = 40
+    const val STAGE1_TIMEOUT_MS = 500
+    const val MAX_WORKERS = 64
+    /** Workers of stage 1 for the probes that each wait on their own socket (QUIC, TLS). */
+    const val WORKERS = 56
     const val SAMPLES = 5
+    /** How many of stage 1's answers stage 2 measures, and how many a list keeps. */
+    const val SHORTLIST = 60
+    const val KEEP = 40
+
+    /** The reserved QUIC version of the probe (RFC 9000 §15: 0x?a?a?a?a never names a real one). */
+    const val PROBE_VERSION = 0x0a0a0a0a
 
     /** Packet loss 0 first, then the lowest round trip, then the lowest jitter; the endpoint breaks a tie. */
     val RANK: Comparator<WgScan.Hit> = compareBy<WgScan.Hit>({ it.lossPct != 0 }, { it.pingMs }, { it.jitterMs }, { it.endpoint })
 
     fun rank(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.sortedWith(RANK)
+
+    /**
+     * Which of stage 1's answers ([first]: endpoint → round trip) go on to stage 2: the fastest of
+     * every /24 first (another range is where another city shows up, so no country is lost to a
+     * crowd of fast Frankfurt addresses), then the rest fastest first, at most [n].
+     */
+    fun shortlist(first: Map<String, Int>, n: Int = SHORTLIST): List<String> {
+        val sorted = first.entries.sortedWith(compareBy({ it.value }, { it.key })).map { it.key }
+        val perRange = sorted.groupBy { it.substringBeforeLast(':').substringBeforeLast('.') }.values.map { it.first() }
+        return (perRange + sorted).distinct().take(n)
+    }
 
     /** How many endpoints the first stage looks at and how many go on to the second. */
     data class Budget(val wide: Int, val keep: Int)
@@ -53,7 +72,7 @@ object Scanner {
      */
     suspend fun stage1(
         endpoints: List<String>,
-        workers: Int = MAX_WORKERS,
+        workers: Int = WORKERS,
         onEach: (Int, Int) -> Unit = { _, _ -> },
         probe: suspend (String) -> Int?,
     ): Map<String, Int> = withContext(Dispatchers.IO) {
@@ -152,9 +171,10 @@ object Scanner {
         val dcid = ByteArray(8).also { rnd.nextBytes(it) }
         val scid = ByteArray(8).also { rnd.nextBytes(it) }
         val p = ByteArray(1200)
+        // Header Form 1, Fixed Bit 1, type Initial (00), the low bits random
         p[0] = (0xC0 or (rnd.nextInt() and 0x0f)).toByte()
-        // reserved version 0x1a2a3a4a: forces version negotiation
-        p[1] = 0x1a; p[2] = 0x2a; p[3] = 0x3a; p[4] = 0x4a
+        // reserved version 0x0a0a0a0a: forces version negotiation
+        p[1] = 0x0a; p[2] = 0x0a; p[3] = 0x0a; p[4] = 0x0a
         p[5] = 8; dcid.copyInto(p, 6)
         p[14] = 8; scid.copyInto(p, 15)
         val pad = ByteArray(1200 - 23).also { rnd.nextBytes(it) }

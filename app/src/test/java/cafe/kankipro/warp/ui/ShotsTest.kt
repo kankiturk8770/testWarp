@@ -94,56 +94,50 @@ class ShotsTest {
         ConnState(phase = Phase.ERROR, proven = 1, error = "هیچ‌کدام از پروتکل‌ها جواب نداد. گزارش را ببین یا پروتکل دیگری امتحان کن."),
     )
 
-    @Test fun gamer() {
+    private fun save(c: cafe.kankipro.warp.core.Category, vararg hits: cafe.kankipro.warp.core.WgScan.Hit) {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val net = cafe.kankipro.warp.core.GameEngine.networkKey(ctx)
-        cafe.kankipro.warp.core.Prefs.saveGameHits(ctx, net, listOf(
-            cafe.kankipro.warp.core.WgScan.Hit("188.114.97.3:4500", 74, 3, 0, "FRA"),
-            cafe.kankipro.warp.core.WgScan.Hit("162.159.192.7:2408", 61, 6, 0, "IST"),
-            cafe.kankipro.warp.core.WgScan.Hit("162.159.195.40:1701", 95, 9, 0, "DUS"),
-            cafe.kankipro.warp.core.WgScan.Hit("188.114.96.9:1002", 88, 12, 0, "IST"),
-            cafe.kankipro.warp.core.WgScan.Hit("188.114.99.4:8854", 78, 4, 0, "MXP"),
-            cafe.kankipro.warp.core.WgScan.Hit("162.159.198.2:500", 92, 7, 0, "VIE"),
-            cafe.kankipro.warp.core.WgScan.Hit("162.159.199.9:2408", 118, 15, 0, "DXB"),
-        ))
-        shot("7-gamer", ConnState(), options = Options(gamer = true))
+        val st = cafe.kankipro.warp.core.EndpointStore.of(ctx)
+        val n = cafe.kankipro.warp.core.NetKind.of(ctx)
+        st.clearCategory(c, n)
+        st.save(c, n, hits.toList())
+        cafe.kankipro.warp.core.IpTest.load(ctx)
     }
 
-    private fun ipSample() {
-        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val net = cafe.kankipro.warp.core.GameEngine.networkKey(ctx)
-        val g = cafe.kankipro.warp.core.IpTest.Kind.GAMING
-        val h2 = cafe.kankipro.warp.core.IpTest.Kind.H2
-        val h3 = cafe.kankipro.warp.core.IpTest.Kind.H3
-        fun f(ep: String, k: cafe.kankipro.warp.core.IpTest.Kind, ping: Int, j: Int, loss: Int, colo: String, proto: Boolean = true) =
-            cafe.kankipro.warp.core.IpTest.Found(ep, k, proto, !proto, ping, j, loss, colo, net, 1)
-        cafe.kankipro.warp.core.IpTest.save(ctx, listOf(
-            f("162.159.193.10:2408", g, 74, 3, 0, "IST"), f("188.114.97.3:4500", g, 81, 4, 0, "FRA"),
-            f("162.159.192.7:1002", g, 66, 9, 16, "IST"), f("188.114.99.4:8854", g, 92, 5, 0, "MXP"),
-            f("162.159.195.40:1701", g, 140, 12, 0, "DUS"), f("162.159.198.2:500", g, 176, 7, 0, "VIE"),
-            f("188.114.98.244:1010", g, 338, 54, 0, "MXP"), f("188.114.96.86:7559", g, 912, 49, -1, "MXP"),
-            f("162.159.204.9:443", g, 0, 0, 0, "", proto = false),
-            f("162.159.198.12:443", h2, 96, 6, 0, "IST"), f("162.159.199.77:443", h2, 131, 14, 25, ""),
-            f("162.159.198.40:4443", h3, 88, 4, 0, "IST"),
-        ))
+    private fun h(ep: String, ping: Int, j: Int, loss: Int, colo: String, tag: String, ok: Boolean = false) =
+        cafe.kankipro.warp.core.WgScan.Hit(ep, ping, j, loss, colo, ok, tag)
+
+    private fun gamerSample() = save(cafe.kankipro.warp.core.Category.GAME_NORMAL,
+        h("188.114.97.3:4500", 74, 3, 0, "FRA", "AWG", true), h("162.159.192.7:2408", 61, 6, 0, "IST", "AWG", true),
+        h("162.159.195.40:1701", 95, 9, 0, "DUS", "AWG"), h("188.114.96.9:1002", 88, 12, 0, "IST", "AWG"),
+        h("188.114.99.4:8854", 78, 4, 0, "MXP", "AWG", true), h("188.114.98.21:2408", 132, 15, 20, "VIE", "AWG"),
+        h("162.159.195.9:500", 118, 15, 0, "", "AWG"))
+
+    @Test fun gamer() { gamerSample(); shot("7-gamer", ConnState(), options = Options(gamer = true)) }
+
+    private fun normalSample() {
+        save(cafe.kankipro.warp.core.Category.NORMAL_H3,
+            h("162.159.198.1:8443", 88, 4, 0, "IST", "H3", true), h("162.159.198.14:443", 96, 6, 0, "FRA", "H3", true),
+            h("162.159.198.40:4443", 101, 3, 0, "FRA", "H3"), h("162.159.198.77:500", 140, 14, 20, "", "H3"))
+        save(cafe.kankipro.warp.core.Category.NORMAL_WG,
+            h("162.159.192.7:2408", 82, 3, 0, "FRA", "AWG", true), h("188.114.99.4:8854", 92, 5, 0, "MXP", "AWG"))
     }
 
-    @Test fun ipTest() { ipSample(); shot("8-iptest", ConnState(), Tab.IPTEST) }
-
-    @Test fun ipTestAll() {
-        ipSample()
-        shot("8b-iptest-all", ConnState(), Tab.IPTEST) {
-            rule.onNodeWithText("همه‌ی دروازه‌های کارکن").performClick()
-            rule.onNodeWithText("فهرست طلایی").performClick()
-        }
+    @Test fun ipTest() {
+        gamerSample()
+        shot("8-iptest-gamer", ConnState(), Tab.IPTEST, Options(gamer = true))
     }
 
     @Test fun ipTestNormal() {
-        ipSample()
+        normalSample()
         shot("8c-iptest-normal", ConnState(), Tab.IPTEST) {
-            rule.onNodeWithText("کاربر عادی").performClick()
-            rule.mainClock.advanceTimeBy(500)
-            rule.onAllNodesWithText("MASQUE · HTTP/2")[1].performClick()
+            rule.onNodeWithText("Masque H3").performClick()
+        }
+    }
+
+    @Test fun ipTestCountry() {
+        gamerSample()
+        shot("8b-iptest-country", ConnState(), Tab.IPTEST, Options(gamer = true)) {
+            rule.onNodeWithText("ترکیه", substring = true).performClick()
         }
     }
 

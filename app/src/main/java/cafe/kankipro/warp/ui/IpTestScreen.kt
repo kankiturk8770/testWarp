@@ -1,16 +1,13 @@
 package cafe.kankipro.warp.ui
 
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,9 +30,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -45,580 +45,418 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cafe.kankipro.warp.core.Category
 import cafe.kankipro.warp.core.Colos
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.IpTest
-import cafe.kankipro.warp.core.IpTest.Kind
 import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Phase
+import cafe.kankipro.warp.core.Proto
+import cafe.kankipro.warp.core.ScanJob
+import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.WgScan
+import cafe.kankipro.warp.core.ZeroTrust
 
 /**
- * «تست آی‌پی», two pages that never mix: گیمینگ and کاربر عادی.
- * Gaming: the scan card, the golden list (a row that slides sideways; the arrow opens all of it),
- * then every working gateway behind an arrow: countries as chips that slide sideways, the chosen
- * country's addresses as one list, lowest ping first, any ping.
- * Normal: tick which protocols to scan, one scan card, then each protocol in its own closed card
- * with the same country chips. Tapping an address offers what it can be: the gamer's gateway, or the
- * fixed IP of each protocol that can use it, or a copy.
+ * «تست آی‌پی»: the one place every scanner lives. Two tabs, «عادی» and «گیمر», each one list (the
+ * best 40 of its kind on this network), a country filter, the previous list back, and a bin.
+ * Tapping a row makes it the gateway connect goes to first; a long press copies it.
  */
 @Composable
-internal fun IpTestScreen(
-    options: Options,
-    onOptions: (Options) -> Unit,
-    onScan: (List<Kind>) -> Unit,
-    onImport: (Kind, List<String>) -> Unit,
-    onConnect: (WgScan.Hit) -> Unit,
-) {
+internal fun IpTestScreen(options: Options, onOptions: (Options) -> Unit, onScan: (ScanJob, List<String>?) -> Unit) {
     val ctx = LocalContext.current
     val st by IpTest.state.collectAsState()
-    val conn by Engine.state.collectAsState()
-    val free = conn.phase == Phase.IDLE || conn.phase == Phase.ERROR
     LaunchedEffect(Unit) { IpTest.load(ctx) }
-    var page by rememberSaveable { mutableStateOf(if (st.kind != null && st.kind != Kind.GAMING) 1 else 0) }
-    var action by remember { mutableStateOf<IpTest.Found?>(null) }
-    var importing by remember { mutableStateOf<Kind?>(null) }
+    var page by rememberSaveable { mutableStateOf(if (options.gamer) 1 else 0) }
+    var normalProto by rememberSaveable { mutableStateOf(Proto.WG) }
+    var listZ by rememberSaveable { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    val launch = scanLauncher(onScan)
+    val teamJoined = remember(st.lists) { ZeroTrust.team(ctx) != null }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("تست آی‌پی", style = T.title, color = K.champagne)
-                Text(
-                    if (free) "شبکه: " + st.network.removePrefix("cell:").replace("wifi", "وای‌فای") else "برای اسکن اول قطع کن",
-                    style = T.small.copy(fontSize = 11.sp), color = if (free) K.rose else K.warn,
-                )
-            }
-            Badge("بایگانی ${fa(st.archived)}", K.rose)
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("تست آی‌پی", style = T.title, color = K.champagne, modifier = Modifier.weight(1f))
+            Icon(Ic.wifi, null, tint = K.rose, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(st.network.title, style = T.small, color = K.rose)
         }
-        Spacer(Modifier.height(12.dp))
-        Segments(page) { page = it }
+        Segmented(listOf("عادی" to Ic.shield, "گیمر" to Ic.gamepad), page, if (page == 1) K.amber else K.gold) { page = it }
         Spacer(Modifier.height(14.dp))
-        if (page == 0) GamingPage(st, free, onScan, { importing = Kind.GAMING }) { action = it }
-        else NormalPage(st, free, onScan, { importing = Kind.H2 }) { action = it }
-        if (!st.running && st.result != null) {
+        val category: Category
+        val accent: Color
+        if (page == 0) {
+            accent = K.gold
+            val job = { fast: Boolean -> ScanJob.normal(normalProto, options.transport, fast) }
+            category = job(true).category
+            PillRow(listOf(Proto.WG to "WG / Amnezia", Proto.H3 to "Masque H3", Proto.H2 to "Masque H2"), normalProto, accent, !st.running) { normalProto = it }
             Spacer(Modifier.height(10.dp))
-            Text(st.result!!, style = T.small.copy(fontSize = 11.sp), color = K.rose)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton("اسکن سریع", Ic.bolt, accent, filled = true, enabled = !st.running, modifier = Modifier.weight(1f)) { launch(job(true), null) }
+                ActionButton("اسکن کامل", Ic.radar, accent, filled = false, enabled = !st.running, modifier = Modifier.weight(1f)) { launch(job(false), null) }
+            }
+        } else {
+            accent = K.amber
+            val t = options.gameTransport
+            val zOk = teamJoined && t != Transport.MASQUE_H3
+            if (!zOk) listZ = false
+            category = ScanJob.gamer(t, listZ, fast = false).category
+            PillRow(listOf(Transport.WIREGUARD to "WireGuard", Transport.AMNEZIA to "Amnezia", Transport.MASQUE_H3 to "Masque H3"), t, accent, !st.running) {
+                onOptions(options.copy(gameTransport = it))
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton("اسکن عادی", Ic.radar, accent, filled = true, enabled = !st.running, modifier = Modifier.weight(1f)) {
+                    listZ = false; launch(ScanJob.gamer(t, false, fast = false), null)
+                }
+                ActionButton("اسکن Z", Ic.lock, K.z, filled = true, enabled = !st.running && zOk, modifier = Modifier.weight(1f)) {
+                    listZ = true; launch(ScanJob.gamer(t, true, fast = false), null)
+                }
+            }
+            if (!zOk) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (!teamJoined) "اسکن Z بعد از ثبت Zero Trust (تنظیمات گیمر) فعال می‌شود" else "مسیر Z فقط برای WireGuard و Amnezia است",
+                    style = T.small.copy(fontSize = 11.sp), color = K.rose,
+                )
+            } else {
+                Spacer(Modifier.height(10.dp))
+                PillRow(listOf(false to "لیست عادی", true to "لیست Z"), listZ, if (listZ) K.z else accent, true) { listZ = it }
+            }
         }
-        if (st.archived > 0 && !st.running) {
-            Spacer(Modifier.height(14.dp))
-            SmallButton("پاک کردن بایگانی", K.ember, true) { IpTest.clear(ctx) }
-        }
+        Spacer(Modifier.height(10.dp))
+        Text("چسباندن آی‌پی از کانال", style = T.small.copy(fontSize = 12.sp), color = accent,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !st.running) { importing = true }.padding(vertical = 4.dp))
+        Spacer(Modifier.height(10.dp))
+        ScanProgress(st, accent)
+        Spacer(Modifier.height(12.dp))
+        ServerList(
+            hits = st.of(category), category = category, accent = accent, enabled = !st.running,
+            hasBackup = category in st.backups,
+            empty = if (page == 0) "هنوز خالی؛ «اسکن سریع» را بزن" else "هنوز خالی؛ «اسکن عادی» را بزن",
+            onRestore = { IpTest.restoreBackup(ctx, category) },
+            onClear = { IpTest.clear(ctx, category) },
+        ) { hit -> choose(ctx, options, onOptions, category, hit) }
         Spacer(Modifier.height(24.dp))
     }
-    importing?.let { k ->
-        ImportDialog(k, onClose = { importing = null }) { kind, list -> importing = null; onImport(kind, list) }
-    }
-    action?.let { f ->
-        ActionDialog(f, free, onClose = { action = null },
-            onConnect = { onConnect(f.hit()); action = null },
-            onPin = { t ->
-                onOptions(options.copy(pins = options.pins + (t to f.endpoint), pinPing = options.pinPing + (t to f.pingMs)))
-                Toast.makeText(ctx, "آی‌پی ثابت ${t.title} شد", Toast.LENGTH_SHORT).show()
-                action = null
-            },
-            onCopy = { copy(ctx, f.endpoint); action = null })
+    if (importing) {
+        val job = if (page == 0) ScanJob.normal(normalProto, options.transport, fast = false)
+            else ScanJob.gamer(options.gameTransport, listZ && options.gameTransport != Transport.MASQUE_H3, fast = false)
+        ImportDialog(job.proto, onClose = { importing = false }) { list -> importing = false; launch(job, list) }
     }
 }
 
-/** «گیمینگ» | «کاربر عادی»: one capsule, the pill slides. */
+/**
+ * Makes [hit] the gateway connect uses first: the top of its list, and for the normal user the
+ * fixed IP of the protocol that reads that list (Amnezia or WireGuard, MASQUE H3, MASQUE H2).
+ */
+private fun choose(ctx: android.content.Context, options: Options, onOptions: (Options) -> Unit, c: Category, hit: WgScan.Hit) {
+    IpTest.pick(ctx, c, hit)
+    val t = when (c) {
+        Category.NORMAL_WG -> if (options.transport == Transport.WIREGUARD) Transport.WIREGUARD else Transport.AMNEZIA
+        Category.NORMAL_H3 -> Transport.MASQUE_H3
+        Category.NORMAL_H2 -> Transport.MASQUE_H2
+        else -> null
+    }
+    when {
+        t != null -> {
+            onOptions(options.copy(transport = t, pins = options.pins + (t to hit.endpoint), pinPing = options.pinPing + (t to hit.pingMs)))
+            Toast.makeText(ctx, "دروازه‌ی ${t.title}: ${hit.endpoint}", Toast.LENGTH_SHORT).show()
+        }
+        c == Category.GAME_Z -> { onOptions(options.copy(gameZ = true)); Toast.makeText(ctx, "دروازه‌ی بازی (Z): ${hit.endpoint}", Toast.LENGTH_SHORT).show() }
+        else -> Toast.makeText(ctx, "دروازه‌ی بازی: ${hit.endpoint}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/**
+ * Starts a scan, but first asks when a connection is up: a scan measures this network itself, so
+ * the tunnel goes down first («قطع اتصال و شروع اسکن»).
+ */
 @Composable
-private fun Segments(page: Int, onPick: (Int) -> Unit) {
+internal fun scanLauncher(onScan: (ScanJob, List<String>?) -> Unit): (ScanJob, List<String>?) -> Unit {
+    val conn by Engine.state.collectAsState()
+    var waiting by remember { mutableStateOf<Pair<ScanJob, List<String>?>?>(null) }
+    waiting?.let { (job, list) ->
+        AlertDialog(
+            onDismissRequest = { waiting = null },
+            containerColor = K.wine,
+            title = { Text("اتصال برقرار است", style = T.strong, color = K.champagne) },
+            text = { Text("اسکن باید خود شبکه را بسنجد، نه تونل را. اول اتصال قطع می‌شود، بعد اسکن شروع می‌شود.", style = T.small, color = K.rose) },
+            confirmButton = { TextButton({ waiting = null; onScan(job, list) }) { Text("قطع اتصال و شروع اسکن", style = T.strong, color = K.ember) } },
+            dismissButton = { TextButton({ waiting = null }) { Text("بستن", style = T.strong, color = K.champagne) } },
+        )
+    }
+    return { job, list ->
+        if (conn.phase == Phase.RUNNING || conn.phase == Phase.CONNECTING) waiting = job to list else onScan(job, list)
+    }
+}
+
+// ---------------------------------------------------------------- shared parts (also on the home screen)
+
+/** A capsule with [items]; the chosen one filled with [accent]. */
+@Composable
+internal fun Segmented(items: List<Pair<String, androidx.compose.ui.graphics.vector.ImageVector>>, selected: Int, accent: Color, enabled: Boolean = true, onPick: (Int) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(21.dp)).background(K.wine)
-            .border(1.dp, K.wineLine, RoundedCornerShape(21.dp)).padding(3.dp),
+        Modifier.fillMaxWidth().height(46.dp).clip(RoundedCornerShape(23.dp)).background(K.wine)
+            .border(1.dp, K.wineLine, RoundedCornerShape(23.dp)).padding(4.dp),
     ) {
-        listOf(Triple("گیمینگ", Ic.gamepad, K.amber), Triple("کاربر عادی", Ic.shield, K.gold)).forEachIndexed { i, (name, icon, color) ->
-            val on = page == i
+        items.forEachIndexed { i, (name, icon) ->
+            val on = i == selected
             Row(
-                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(18.dp)).background(if (on) color else Color.Transparent)
-                    .clickable { onPick(i) },
+                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(19.dp)).background(if (on) accent else Color.Transparent)
+                    .clickable(enabled = enabled) { onPick(i) },
                 horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(icon, null, tint = if (on) K.night else K.rose, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(7.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(name, style = T.strong.copy(fontSize = 14.sp), color = if (on) K.night else K.champagne)
             }
         }
     }
 }
 
-// ---------------------------------------------------------------- gaming
-
+/** Equal capsules in one row (the names are short, so they never get cut). */
 @Composable
-private fun GamingPage(st: IpTest.State, free: Boolean, onScan: (List<Kind>) -> Unit, onImport: () -> Unit, onTap: (IpTest.Found) -> Unit) {
-    val list = st.of(Kind.GAMING)
-    val golden = IpTest.golden(list)
-    val working = IpTest.working(list)
-    ScanCard(
-        title = "اسکن گیمینگ", sub = "بازه‌های WireGuard · دست‌دادن واقعی · شهر هر دروازه",
-        color = K.amber, icon = Ic.gamepad, st = st, mine = { it == Kind.GAMING }, enabled = free,
-    ) { onScan(listOf(Kind.GAMING)) }
-    Spacer(Modifier.height(8.dp))
-    ImportButton(K.amber, free && !st.running, onImport)
-    Spacer(Modifier.height(18.dp))
-
-    // the golden list: a sideways row; the arrow opens all of it
-    var allGolden by rememberSaveable { mutableStateOf(false) }
-    SectionHeader(Ic.star, "فهرست طلایی", "افت صفر یا کم، پینگ تا ${fa(IpTest.MAX_GAME_PING)}", golden.size, K.amber,
-        open = allGolden, canOpen = golden.size > 2) { allGolden = !allGolden }
-    Spacer(Modifier.height(8.dp))
-    when {
-        golden.isEmpty() -> EmptyNote("هنوز خالی؛ «اسکن گیمینگ» را بزن")
-        allGolden -> golden.chunked(2).forEach { row ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { f -> GoldCard(f, Modifier.weight(1f)) { onTap(f) } }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
-            }
-        }
-        else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 2.dp)) {
-            items(golden, key = { it.endpoint }) { f -> GoldCard(f, Modifier.width(150.dp)) { onTap(f) } }
+internal fun <E> PillRow(items: List<Pair<E, String>>, selected: E, accent: Color, enabled: Boolean, onPick: (E) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items.forEach { (v, name) ->
+            val on = v == selected
+            Box(
+                Modifier.weight(1f).heightIn(min = 38.dp).clip(RoundedCornerShape(19.dp))
+                    .background(if (on) accent.copy(alpha = 0.16f) else K.wine)
+                    .border(1.dp, if (on) accent else K.wineLine, RoundedCornerShape(19.dp))
+                    .clickable(enabled = enabled) { onPick(v) }.padding(horizontal = 4.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(name, style = T.strong.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr), color = if (on) accent else K.champagne, textAlign = TextAlign.Center) }
         }
     }
-    Spacer(Modifier.height(18.dp))
-
-    // every working gateway, any ping, behind an arrow
-    var all by rememberSaveable { mutableStateOf(false) }
-    SectionHeader(Ic.globe, "همه‌ی دروازه‌های کارکن", "کشور به کشور، پینگ کم به زیاد (۳۰۰ و ۱۰۰۰ هم)", working.size, K.amber,
-        open = all, canOpen = working.isNotEmpty()) { all = !all }
-    AnimatedVisibility(all) {
-        Column { Spacer(Modifier.height(8.dp)); CountryBrowser(working, K.amber, onTap) }
-    }
-    val alive = list.count { !it.proto && it.tcp }
-    if (alive > 0) {
-        Spacer(Modifier.height(8.dp))
-        Text("${fa(alive)} آی‌پی دیگر فقط زنده‌اند (TCP)؛ در بایگانی برای روز سخت", style = T.small.copy(fontSize = 11.sp), color = K.rose)
-    }
-    Spacer(Modifier.height(10.dp))
-    Text("کلادفلر انیکست است: این‌که کدام شهرها پیدا شود دست مسیر شبکه‌ی توست، نه اسکن. همه‌ی بازه‌ها امتحان می‌شود.",
-        style = T.small.copy(fontSize = 11.sp), color = K.rose.copy(alpha = 0.75f))
 }
 
-/** A golden gateway as a small card: flag and city, big ping, loss and jitter, the address. */
 @Composable
-private fun GoldCard(f: IpTest.Found, modifier: Modifier, onClick: () -> Unit) {
-    Column(
-        modifier.clip(RoundedCornerShape(16.dp))
-            .background(Brush.verticalGradient(listOf(K.amber.copy(alpha = 0.14f), K.wine)))
-            .border(1.dp, K.amber.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick).padding(12.dp),
+internal fun ActionButton(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color, filled: Boolean, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val c = if (enabled) color else K.wineLine
+    Row(
+        modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (filled && enabled) color else if (filled) K.wine else Color.Transparent)
+            .border(1.dp, c, RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(place(f), style = T.small, color = K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(4.dp))
-        Text("${f.pingMs} ms", style = T.title.copy(fontSize = 22.sp, textDirection = TextDirection.Ltr), color = pingColor(f.pingMs))
-        Text("افت ${fa(f.lossPct)}٪ · لرزش ${fa(f.jitterMs)}", style = T.small.copy(fontSize = 10.sp),
-            color = if (f.lossPct == 0) K.ok else K.warn)
-        Spacer(Modifier.height(4.dp))
-        Text(f.endpoint, style = T.small.copy(fontSize = 10.sp, textDirection = TextDirection.Ltr), color = K.rose, maxLines = 1)
+        val fg = when { !enabled -> K.rose; filled -> K.night; else -> color }
+        Icon(icon, null, tint = fg, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, style = T.strong.copy(fontSize = 14.sp), color = fg)
     }
 }
 
-// ---------------------------------------------------------------- normal
+private val STAGES = listOf("کشف پورت", "اسکن گسترده", "سنجش دقیق", "تایید هسته")
 
+/** The scan under way: its four stages as segments, the current one filling; then the numbers; tap «توقف». */
 @Composable
-private fun NormalPage(st: IpTest.State, free: Boolean, onScan: (List<Kind>) -> Unit, onImport: () -> Unit, onTap: (IpTest.Found) -> Unit) {
-    var picked by rememberSaveable { mutableStateOf(Kind.NORMAL.map { it.name }) }
-    val kinds = Kind.NORMAL.filter { it.name in picked }
-    Text("برای کدام پروتکل‌ها؟", style = T.small, color = K.rose)
-    Spacer(Modifier.height(6.dp))
-    Kind.NORMAL.chunked(2).forEach { row ->
-        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            row.forEach { k ->
-                val on = k.name in picked
-                Row(
-                    Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if (on) K.wine else Color.Transparent)
-                        .border(1.dp, if (on) K.gold else K.wineLine, RoundedCornerShape(12.dp))
-                        .clickable(enabled = !st.running) { picked = if (on) picked - k.name else picked + k.name }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.size(18.dp).clip(RoundedCornerShape(5.dp)).background(if (on) K.gold else Color.Transparent)
-                            .border(1.5.dp, if (on) K.gold else K.rose, RoundedCornerShape(5.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) { if (on) Icon(Ic.check, null, tint = K.night, modifier = Modifier.size(13.dp)) }
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(k.title, style = T.strong.copy(fontSize = 13.sp), color = if (on) K.gold else K.champagne, maxLines = 1)
-                        Text(k.sub, style = T.small.copy(fontSize = 10.sp), color = K.rose, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+internal fun ScanProgress(st: IpTest.State, accent: Color) {
+    if (!st.running) {
+        st.result?.let { Text(it, style = T.small.copy(fontSize = 12.sp), color = if (st.failed) K.ember else K.ok) }
+        return
+    }
+    val job = st.job
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(K.wine)
+            .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(16.dp)).padding(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("مرحله‌ی ${fa(st.stage)}: ${STAGES[st.stage.coerceIn(0, 3)]}", style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
+                job?.let { Text("${it.tag} · ${if (it.fast) "سریع" else "کامل"}", style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose) }
+            }
+            SmallButton("توقف", K.ember, true) { IpTest.cancel() }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (i in 0..3) {
+                val frac = when {
+                    i < st.stage -> 1f
+                    i == st.stage && st.total > 0 -> st.done.toFloat() / st.total
+                    else -> 0f
+                }
+                val anim by animateFloatAsState(frac.coerceIn(0f, 1f), tween(300), label = "seg")
+                Box(Modifier.weight(1f).height(4.dp).clip(CircleShape).background(K.wineLine)) {
+                    Box(Modifier.fillMaxWidth(anim).fillMaxHeight().background(if (i < st.stage) K.ok else accent))
                 }
             }
         }
-    }
-    Text("Psiphon آی‌پی کلادفلر ندارد؛ اسکن و آی‌پی ثابت لازم ندارد.", style = T.small.copy(fontSize = 10.sp), color = K.rose.copy(alpha = 0.75f))
-    Spacer(Modifier.height(10.dp))
-    ScanCard(
-        title = "اسکن کاربر عادی", sub = if (kinds.isEmpty()) "اول یک پروتکل را تیک بزن" else kinds.joinToString(" · ") { it.title },
-        color = K.gold, icon = Ic.radar, st = st, mine = { it != Kind.GAMING }, enabled = free && kinds.isNotEmpty(),
-    ) { onScan(kinds) }
-    Spacer(Modifier.height(8.dp))
-    ImportButton(K.gold, free && !st.running, onImport)
-    Spacer(Modifier.height(14.dp))
-    Kind.NORMAL.forEach { k ->
-        ProtocolResults(k, st.of(k), onTap)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Stat(Modifier.weight(1f), "پورت باز", if (st.stage == 0) "…" else if (st.openPorts.isEmpty()) "همه" else fa(st.openPorts.size))
+            Stat(Modifier.weight(1f), "تست‌شده", "${fa(st.done)}/${fa(st.total)}")
+            Stat(Modifier.weight(1f), "جواب", fa(st.answered))
+            Stat(Modifier.weight(1f), "سالم", fa(st.healthy))
+        }
+        if (st.openPorts.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(st.openPorts.joinToString("  "), style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = accent)
+        }
     }
 }
 
-/** One protocol's results in a card of its own, closed until its arrow is tapped. */
 @Composable
-private fun ProtocolResults(k: Kind, list: List<IpTest.Found>, onTap: (IpTest.Found) -> Unit) {
-    var open by rememberSaveable(k.name) { mutableStateOf(false) }
-    val working = IpTest.working(list)
-    val alive = list.count { !it.proto && it.tcp }
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(K.wine)
-            .border(1.dp, if (open) K.gold.copy(alpha = 0.6f) else K.wineLine, RoundedCornerShape(16.dp)),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().clickable(enabled = working.isNotEmpty()) { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(k.title, style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
-                Text(
-                    when {
-                        working.isEmpty() && list.isEmpty() -> "هنوز اسکن نشده"
-                        working.isEmpty() -> "چیزی کار نکرد" + if (alive > 0) " · ${fa(alive)} فقط زنده" else ""
-                        else -> "بهترین ${working.first().pingMs} ms" + (if (alive > 0) " · ${fa(alive)} فقط زنده" else "") +
-                            " · برای " + k.transports.joinToString("، ") { it.title }
-                    },
-                    style = T.small.copy(fontSize = 10.sp), color = K.rose, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            CountPill(working.size, K.gold)
-            Spacer(Modifier.width(4.dp))
-            Arrow(open, if (working.isNotEmpty()) K.gold else K.wineLine)
-        }
-        AnimatedVisibility(open) {
-            Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) { CountryBrowser(working, K.gold, onTap) }
-        }
+private fun Stat(modifier: Modifier, label: String, value: String) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = T.strong.copy(fontSize = 15.sp), color = K.champagne)
+        Text(label, style = T.small.copy(fontSize = 10.sp), color = K.rose)
     }
 }
-
-// ---------------------------------------------------------------- shared
 
 /**
- * Countries as chips that slide sideways (flag, name, count; «همه» first), and the chosen country's
- * addresses below as one plain list, lowest ping first.
+ * One sorted list (loss 0 → ping → jitter) with its toolbar: countries that slide sideways, the
+ * previous list back, and a bin that asks first.
  */
 @Composable
-private fun CountryBrowser(list: List<IpTest.Found>, accent: Color, onTap: (IpTest.Found) -> Unit) {
-    val countries = IpTest.byCountry(list)
-    var cc by rememberSaveable { mutableStateOf("") }
+internal fun ServerList(
+    hits: List<WgScan.Hit>, category: Category, accent: Color, enabled: Boolean, hasBackup: Boolean, empty: String,
+    onRestore: () -> Unit, onClear: () -> Unit, onPick: (WgScan.Hit) -> Unit,
+) {
+    var cc by rememberSaveable(category) { mutableStateOf("") }
+    var asking by remember { mutableStateOf(false) }
+    val countries = IpTest.countries(hits)
     if (cc.isNotEmpty() && countries.none { it.first == cc }) cc = ""
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-        item { Chip("همه", list.size, cc == "", accent) { cc = "" } }
-        items(countries, key = { it.first }) { (code, l) ->
-            Chip(listOfNotNull(flag(code), if (code == "??") "نامعلوم" else Colos.countryName(code)).joinToString(" "), l.size, cc == code, accent) { cc = code }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 2.dp)) {
+            item { Chip("همه", hits.size, cc == "", accent) { cc = "" } }
+            items(countries, key = { it.first }) { (code, n) ->
+                Chip(listOfNotNull(flag(code), if (code == "??") "دیگر" else Colos.countryName(code)).joinToString(" "), n, cc == code, accent) { cc = code }
+            }
         }
+        if (hasBackup) ToolIcon(Ic.restore, "بازیابی بکاپ قبلی", K.champagne, enabled) { onRestore() }
+        if (hits.isNotEmpty()) ToolIcon(Ic.trash, "حذف لیست این دسته", K.ember, enabled) { asking = true }
     }
-    Spacer(Modifier.height(6.dp))
-    val shown = if (cc.isEmpty()) list else countries.firstOrNull { it.first == cc }?.second.orEmpty()
-    shown.forEach { f -> AddrRow(f, accent) { onTap(f) } }
+    Spacer(Modifier.height(8.dp))
+    val shown = IpTest.inCountry(hits, cc)
+    if (shown.isEmpty()) {
+        Text(empty, style = T.small.copy(fontSize = 12.sp), color = K.rose, textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).border(1.dp, K.wineLine, RoundedCornerShape(14.dp)).padding(16.dp))
+    }
+    val top = hits.firstOrNull()?.endpoint
+    shown.forEach { h -> ServerRow(h, h.endpoint == top, category == Category.GAME_Z, accent, enabled) { onPick(h) } }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            containerColor = K.wine,
+            title = { Text("حذف لیست این دسته؟", style = T.strong, color = K.champagne) },
+            text = { Text("${fa(hits.size)} دروازه پاک می‌شود؛ لیست قبلی به‌عنوان بکاپ می‌ماند.", style = T.small, color = K.rose) },
+            confirmButton = { TextButton({ asking = false; onClear() }) { Text("حذف", style = T.strong, color = K.ember) } },
+            dismissButton = { TextButton({ asking = false }) { Text("بستن", style = T.strong, color = K.champagne) } },
+        )
+    }
 }
 
 @Composable
-private fun Chip(text: String, n: Int, on: Boolean, accent: Color, showCount: Boolean = true, onClick: () -> Unit) {
+private fun ToolIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, color: Color, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.padding(start = 4.dp).size(38.dp).clip(CircleShape).background(K.wine).border(1.dp, K.wineLine, CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, tint = if (enabled) color else K.rose, modifier = Modifier.size(18.dp)) }
+}
+
+@Composable
+private fun Chip(text: String, n: Int, on: Boolean, accent: Color, onClick: () -> Unit) {
     Row(
         Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) accent else K.wine)
             .border(1.dp, if (on) accent else K.wineLine, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, style = T.small.copy(fontSize = 12.sp), color = if (on) K.night else K.champagne, maxLines = 1)
-        if (showCount) {
-            Spacer(Modifier.width(6.dp))
-            Text(fa(n), style = T.small.copy(fontSize = 11.sp), color = if (on) K.night.copy(alpha = 0.7f) else K.rose)
-        }
+        Text(text, style = T.small.copy(fontSize = 12.sp), color = if (on) K.night else K.champagne)
+        Spacer(Modifier.width(6.dp))
+        Text(fa(n), style = T.small.copy(fontSize = 11.sp), color = if (on) K.night.copy(alpha = 0.7f) else K.rose)
     }
 }
 
-/** One address on one line: ping dot, city, the address, loss; ping on the far side. */
-@Composable
-private fun AddrRow(f: IpTest.Found, accent: Color, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(pingColor(f.pingMs)))
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text(place(f), style = T.small.copy(fontSize = 12.sp), color = K.champagne, maxLines = 1)
-            Text(f.endpoint, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose, maxLines = 1)
-        }
-        Column(horizontalAlignment = Alignment.End) {
-            Text("${f.pingMs} ms", style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = pingColor(f.pingMs))
-            Text(if (f.lossPct < 0) "یک بار" else "افت ${fa(f.lossPct)}٪", style = T.small.copy(fontSize = 10.sp),
-                color = if (f.lossPct == 0) K.ok else K.rose)
-        }
-    }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(K.wineLine.copy(alpha = 0.5f)))
-}
-
-/** The scan key as a card: icon, name, what it scans; while it runs, the three stages and a bar, tap to stop. */
-@Composable
-private fun ScanCard(
-    title: String, sub: String, color: Color, icon: ImageVector, st: IpTest.State, mine: (Kind) -> Boolean,
-    enabled: Boolean, onStart: () -> Unit,
-) {
-    val busy = st.running && st.kind?.let(mine) == true
-    val other = st.running && !busy
-    val pulse by rememberInfiniteTransition(label = "pulse")
-        .animateFloat(0.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "p")
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-            .background(Brush.horizontalGradient(listOf(color.copy(alpha = if (busy) 0.22f else 0.12f), K.wine)))
-            .border(1.dp, if (enabled || busy) color else K.wineLine, RoundedCornerShape(18.dp))
-            .clickable(enabled = (enabled && !other) || busy) { if (busy) IpTest.cancel() else onStart() }
-            .padding(14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(44.dp).clip(CircleShape).background(color.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center,
-            ) { Icon(icon, null, tint = color, modifier = Modifier.size(24.dp).alpha(if (busy) pulse else 1f)) }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(if (busy) "$title…" else title, style = T.strong.copy(fontSize = 16.sp), color = K.champagne)
-                Text(
-                    if (busy && st.steps > 1) "${st.kind?.title} · ${fa(st.step)} از ${fa(st.steps)}" else sub,
-                    style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Box(
-                Modifier.clip(RoundedCornerShape(14.dp)).background(if (busy) K.ember.copy(alpha = 0.18f) else if (enabled && !other) color else K.wineLine)
-                    .padding(horizontal = 14.dp, vertical = 7.dp),
-            ) {
-                Text(if (busy) "توقف" else "شروع", style = T.strong.copy(fontSize = 13.sp),
-                    color = if (busy) K.ember else if (enabled && !other) K.night else K.rose)
-            }
-        }
-        if (busy) {
-            Spacer(Modifier.height(12.dp))
-            val wg = st.kind?.wireguard == true
-            val names = if (wg) listOf("زنده", "پینگ و افت", "شهر") else listOf("زنده", "پینگ و افت")
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                names.forEachIndexed { i, n ->
-                    val stage = i + 1
-                    val c = when { stage < st.stage -> K.ok; stage == st.stage -> color; else -> K.wineLine }
-                    Column(Modifier.weight(1f)) {
-                        Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(K.wineLine)) {
-                            val frac = when {
-                                stage < st.stage -> 1f
-                                stage == st.stage && st.total > 0 -> st.done.toFloat() / st.total
-                                else -> 0f
-                            }
-                            val anim by animateFloatAsState(frac.coerceIn(0f, 1f), tween(300), label = "f")
-                            Box(Modifier.fillMaxWidth(anim).fillMaxHeight().background(c))
-                        }
-                        Spacer(Modifier.height(3.dp))
-                        Text("${fa(stage)}. $n", style = T.small.copy(fontSize = 10.sp), color = if (stage <= st.stage) K.champagne else K.rose)
-                    }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                when (st.stage) {
-                    1 -> "${percent(st.done, st.total)} · ${fa(st.found)} جواب"
-                    2 -> "دور ${fa((st.done + 1).coerceAtMost(st.total))} از ${fa(st.total)} · ${fa(st.found)} آی‌پی"
-                    else -> "${fa(st.done)} از ${fa(st.total)} بازه · ${fa(st.found)} شهر"
-                },
-                style = T.small.copy(fontSize = 11.sp), color = color,
-            )
-        }
-    }
-}
-
-@Composable
-private fun SectionHeader(
-    icon: ImageVector, title: String, sub: String, n: Int, color: Color, open: Boolean, canOpen: Boolean, onToggle: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(enabled = canOpen, onClick = onToggle).padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = color, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = T.strong, color = color)
-            Text(sub, style = T.small.copy(fontSize = 10.sp), color = K.rose, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        CountPill(n, color)
-        Spacer(Modifier.width(4.dp))
-        Arrow(open, if (canOpen) color else K.wineLine)
-    }
-}
-
-@Composable
-private fun CountPill(n: Int, color: Color) {
-    Box(Modifier.clip(RoundedCornerShape(10.dp)).background(color.copy(alpha = 0.15f)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-        Text(fa(n), style = T.small.copy(fontSize = 12.sp), color = color)
-    }
-}
-
-@Composable
-private fun Arrow(open: Boolean, color: Color) {
-    val turn by animateFloatAsState(if (open) 180f else 0f, tween(220), label = "arrow")
-    Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
-        Icon(Ic.down, if (open) "بستن" else "باز کردن", tint = color, modifier = Modifier.size(24.dp).rotate(turn))
-    }
-}
-
-@Composable
-private fun EmptyNote(text: String) = Text(text, style = T.small.copy(fontSize = 12.sp), color = K.rose,
-    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, K.wineLine, RoundedCornerShape(12.dp)).padding(14.dp),
-    textAlign = TextAlign.Center)
-
-private fun place(f: IpTest.Found): String = when {
-    !f.proto -> "فقط زنده (TCP)"
-    f.colo.isNotBlank() -> listOfNotNull(flag(f.country), Colos.NAMES[f.colo] ?: f.colo).joinToString(" ")
-    else -> "شهر نامعلوم"
-}
-
-/** What an address can be: the gamer's gateway, each protocol's fixed IP, or a copy. */
-@Composable
-private fun ActionDialog(
-    f: IpTest.Found, free: Boolean, onClose: () -> Unit, onConnect: () -> Unit,
-    onPin: (cafe.kankipro.warp.core.Transport) -> Unit, onCopy: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onClose,
-        containerColor = K.wine,
-        title = {
-            Column {
-                Text(place(f), style = T.strong, color = K.champagne)
-                Text(f.endpoint, style = T.small.copy(textDirection = TextDirection.Ltr), color = K.rose)
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${f.pingMs} ms · " + (if (f.lossPct < 0) "یک بار سنجیده شد" else "افت ${fa(f.lossPct)}٪ · لرزش ${fa(f.jitterMs)}"),
-                    style = T.small, color = pingColor(f.pingMs))
-                if (f.kind == Kind.GAMING) WideButton("وصل گیمر با این", Ic.gamepad, K.amber, free, onConnect)
-                f.kind.transports.forEach { t -> WideButton("آی‌پی ثابت ${t.title}", Ic.edit, K.gold, true) { onPin(t) } }
-                WideButton("کپی آی‌پی:پورت", Ic.copy, K.champagne, true, onCopy)
-                if (f.kind == Kind.GAMING && !free) Text("برای وصل گیمر اول قطع کن", style = T.small.copy(fontSize = 11.sp), color = K.warn)
-            }
-        },
-        confirmButton = { TextButton(onClose) { Text("بستن", style = T.strong, color = K.rose) } },
-    )
-}
-
-@Composable
-private fun WideButton(text: String, icon: ImageVector, color: Color, enabled: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(RoundedCornerShape(12.dp))
-            .border(1.dp, if (enabled) color.copy(alpha = 0.7f) else K.wineLine, RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = if (enabled) color else K.wineLine, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
-        Text(text, style = T.strong.copy(fontSize = 13.sp), color = if (enabled) K.champagne else K.rose)
-    }
-}
-
-/** «آی‌پی از کانال»: a paper plane landing in a tray, on a glowing badge. */
-@Composable
-private fun ImportButton(color: Color, enabled: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-            .background(Brush.horizontalGradient(listOf(K.wine, color.copy(alpha = 0.10f))))
-            .border(1.dp, if (enabled) color.copy(alpha = 0.5f) else K.wineLine, RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ChannelBadge(color, 40)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text("آی‌پی از کانال", style = T.strong.copy(fontSize = 14.sp), color = if (enabled) K.champagne else K.rose)
-            Text("آی‌پی:پورت‌هایی که کانال‌ها می‌گذارند را بچسبان؛ همین‌جا تست و جدا ذخیره می‌شوند",
-                style = T.small.copy(fontSize = 10.sp), color = K.rose, maxLines = 2)
-        }
-        Icon(Ic.edit, null, tint = if (enabled) color else K.wineLine, modifier = Modifier.size(18.dp))
-    }
-}
-
-@Composable
-private fun ChannelBadge(color: Color, size: Int) {
-    Box(
-        Modifier.size(size.dp).clip(CircleShape)
-            .background(Brush.linearGradient(listOf(Color(0xFF2AABEE), color))),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(Ic.inbox, null, tint = Color.White.copy(alpha = 0.35f), modifier = Modifier.size((size * 0.62f).dp))
-        Icon(Ic.plane, null, tint = Color.White, modifier = Modifier.size((size * 0.42f).dp).rotate(-28f))
-    }
-}
+/** «🇩🇪 فرانکفورت», or the range when no city is known yet («162.159.198.x»). */
+internal fun placeOf(h: WgScan.Hit): String =
+    if (h.colo.isNotBlank()) listOfNotNull(flag(h.country), Colos.NAMES[h.colo] ?: h.colo).joinToString(" ")
+    else "رنج " + ltr("${IpTest.range(h.endpoint)}.x")
 
 /**
- * Paste what a channel posted: every «ip:port» in it is taken (other words are skipped), for one scan
- * at a time, so the lists never mix. Then the same stages as a scan test them.
+ * One server: flag and city, the exact ip:port under it, a coloured ping chip, loss and jitter, the
+ * tunnel's tag, and «تایید هسته» when our core carried a request through it. The chosen one is lit.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ImportDialog(start: Kind, onClose: () -> Unit, onGo: (Kind, List<String>) -> Unit) {
+internal fun ServerRow(h: WgScan.Hit, chosen: Boolean, z: Boolean, accent: Color, enabled: Boolean, onPick: () -> Unit) {
     val ctx = LocalContext.current
-    var kind by remember { mutableStateOf(start) }
+    val edge = if (chosen) accent else K.wineLine
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (chosen) accent.copy(alpha = 0.10f) else K.wine)
+            .border(if (chosen) 1.5.dp else 1.dp, edge, RoundedCornerShape(14.dp))
+            .combinedClickable(enabled = enabled, onClick = onPick, onLongClick = { copy(ctx, h.endpoint) })
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(placeOf(h), style = T.strong.copy(fontSize = 14.sp), color = if (chosen) accent else K.champagne)
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(h.endpoint, style = T.small.copy(fontSize = 12.sp, textDirection = TextDirection.Ltr), color = K.rose)
+                }
+            }
+            Box(Modifier.clip(RoundedCornerShape(10.dp)).background(pingColor(h.pingMs).copy(alpha = 0.16f)).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                Text("${h.pingMs} ms", style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = pingColor(h.pingMs))
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("افت ${fa(h.lossPct)}٪ · لرزش ${fa(h.jitterMs)}", style = T.small.copy(fontSize = 11.sp),
+                color = if (h.lossPct == 0) K.ok else K.warn, modifier = Modifier.weight(1f))
+            h.tag.ifBlank { null }?.let { Badge(it, if (z || it.startsWith("Z")) K.z else K.rose) }
+            if (h.verified) {
+                Row(Modifier.clip(RoundedCornerShape(8.dp)).background(K.ok.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Ic.check, null, tint = K.ok, modifier = Modifier.size(12.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("تایید هسته", style = T.small.copy(fontSize = 10.sp), color = K.ok)
+                }
+            }
+        }
+    }
+}
+
+/** Paste what a channel posted: every «ip:port» in it (other words skipped) is tested like a scan. */
+@Composable
+internal fun ImportDialog(proto: Proto, onClose: () -> Unit, onGo: (List<String>) -> Unit) {
+    val ctx = LocalContext.current
     var text by remember { mutableStateOf("") }
-    val found = remember(text, kind) { IpTest.parseList(text, kind) }
-    val kinds = if (start == Kind.GAMING) listOf(Kind.GAMING) else Kind.NORMAL
-    val accent = if (start == Kind.GAMING) K.amber else K.gold
+    val found = remember(text, proto) { IpTest.parseList(text, proto) }
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = K.wine,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ChannelBadge(accent, 34)
-                Spacer(Modifier.width(10.dp))
-                Text("آی‌پی از کانال", style = T.strong, color = K.champagne)
-            }
-        },
+        title = { Text("آی‌پی از کانال", style = T.strong, color = K.champagne) },
         text = {
             Column {
-                if (kinds.size > 1) {
-                    Text("این آی‌پی‌ها برای کدام است؟", style = T.small, color = K.rose)
-                    Spacer(Modifier.height(6.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(kinds) { k -> Chip(k.title, 0, k == kind, accent, showCount = false) { kind = k } }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                } else {
-                    Text("برای گیمینگ (WireGuard / Amnezia)", style = T.small, color = K.rose)
-                    Spacer(Modifier.height(8.dp))
-                }
-                androidx.compose.runtime.CompositionLocalProvider(
-                    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
-                ) {
-                    androidx.compose.material3.OutlinedTextField(
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    OutlinedTextField(
                         text, { text = it }, minLines = 4, maxLines = 8,
                         placeholder = { Text("162.159.192.7:2408\n188.114.97.3:1002\n…", color = K.rose.copy(alpha = 0.6f)) },
                         textStyle = T.small.copy(textDirection = TextDirection.Ltr, color = K.champagne),
-                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = accent, unfocusedBorderColor = K.wineLine, cursorColor = accent),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (found.isEmpty()) (if (kind == Kind.H2) "آی‌پی یا آی‌پی:پورت بچسبان" else "آی‌پی:پورت بچسبان (پورت لازم است)")
+                        if (found.isEmpty()) (if (proto == Proto.H2) "آی‌پی یا آی‌پی:پورت بچسبان" else "آی‌پی:پورت بچسبان (پورت لازم است)")
                         else "${fa(found.size)} آی‌پی:پورت پیدا شد",
                         style = T.small.copy(fontSize = 11.sp), color = if (found.isEmpty()) K.rose else K.ok, modifier = Modifier.weight(1f),
                     )
-                    SmallButton("چسباندن", accent, true) {
+                    SmallButton("چسباندن", K.gold, true) {
                         val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.let { text = if (text.isBlank()) it else text + "\n" + it }
                     }
@@ -626,8 +464,8 @@ internal fun ImportDialog(start: Kind, onClose: () -> Unit, onGo: (Kind, List<St
             }
         },
         confirmButton = {
-            TextButton({ onGo(kind, found) }, enabled = found.isNotEmpty()) {
-                Text("تست و ذخیره", style = T.strong, color = if (found.isNotEmpty()) accent else K.rose)
+            TextButton({ onGo(found) }, enabled = found.isNotEmpty()) {
+                Text("تست و ذخیره", style = T.strong, color = if (found.isNotEmpty()) K.gold else K.rose)
             }
         },
         dismissButton = { TextButton(onClose) { Text("بستن", style = T.strong, color = K.champagne) } },

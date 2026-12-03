@@ -120,31 +120,3 @@ private fun Box16(on: Boolean) {
             .padding(4.dp).clip(CircleShape).background(if (on) K.gold else Color.Transparent)
     )
 }
-
-/**
- * The gamer lists' backup keys for this network: bring the list before the last scan back (a second
- * tap undoes it), or empty the list. [onChange] reloads what the panel shows.
- */
-@Composable
-fun BackupRow(enabled: Boolean, onChange: () -> Unit) {
-    val ctx = LocalContext.current
-    var note by remember { mutableStateOf<String?>(null) }
-    Spacer(Modifier.height(8.dp))
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SmallButton("لیست قبلی", K.rose, enabled) {
-            val st = EndpointStore.of(ctx)
-            val n = NetKind.of(ctx)
-            val any = listOf(Category.GAME_NORMAL, Category.GAME_Z).map { st.restoreBackup(it, n) }.any { it }
-            note = if (any) "لیست قبلی برگشت" else "لیست قبلی‌ای نیست"
-            onChange()
-        }
-        SmallButton("پاک کردن لیست", K.ember, enabled) {
-            val st = EndpointStore.of(ctx)
-            val n = NetKind.of(ctx)
-            listOf(Category.GAME_NORMAL, Category.GAME_Z).forEach { st.clearCategory(it, n) }
-            note = "لیست این شبکه پاک شد"
-            onChange()
-        }
-    }
-    note?.let { Text(it, style = T.small.copy(fontSize = 11.sp), color = K.rose) }
-}

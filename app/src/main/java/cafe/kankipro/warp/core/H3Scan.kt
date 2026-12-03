@@ -31,7 +31,7 @@ object H3Scan {
     fun probe(rnd: Random): Probe {
         val dcid = ByteArray(8).also { rnd.nextBytes(it) }
         val scid = ByteArray(8).also { rnd.nextBytes(it) }
-        val head = byteArrayOf((0xC0 or rnd.nextInt(16)).toByte(), 0x1a, 0x2a, 0x3a, 0x4a, 8) + dcid + byteArrayOf(8) + scid
+        val head = byteArrayOf((0xC0 or rnd.nextInt(16)).toByte(), 0x0a, 0x0a, 0x0a, 0x0a, 8) + dcid + byteArrayOf(8) + scid
         return Probe(head + ByteArray(1200 - head.size), scid)
     }
 

@@ -6,7 +6,7 @@ import android.net.NetworkCapabilities
 
 /** The lists of verified endpoints, one per use. */
 enum class Category(val key: String) {
-    NORMAL_WG("normal_wg"), NORMAL_H3("normal_h3"), NORMAL_H2("normal_h2"), GAME_NORMAL("game_normal"), GAME_Z("game_z");
+    NORMAL_WG("normal_wg"), NORMAL_H3("normal_h3"), NORMAL_H2("normal_h2"), GAME_NORMAL("game_normal"), GAME_Z("game_z"), GAME_H3("game_h3");
 
     companion object {
         fun normal(t: Transport): Category? = when (Proto.of(t)) {
@@ -44,13 +44,14 @@ class EndpointStore(private val kv: Kv) {
         fun of(ctx: Context) = EndpointStore(SharedPrefsKv.of(ctx))
 
         fun encode(hits: List<WgScan.Hit>): String = hits.joinToString("\n") {
-            listOf(it.endpoint, it.pingMs, it.jitterMs, it.lossPct, it.colo).joinToString(",")
+            listOf(it.endpoint, it.pingMs, it.jitterMs, it.lossPct, it.colo, if (it.verified) 1 else 0, it.tag).joinToString(",")
         }
 
         fun decode(text: String?): List<WgScan.Hit> = text.orEmpty().lines().mapNotNull { l ->
             val p = l.split(',')
             if (p.size < 4) null else runCatching {
-                WgScan.Hit(p[0], p[1].toInt(), p[2].toInt(), p[3].toInt(), p.getOrNull(4).orEmpty())
+                WgScan.Hit(p[0], p[1].toInt(), p[2].toInt(), p[3].toInt(), p.getOrNull(4).orEmpty(),
+                    p.getOrNull(5) == "1", p.getOrNull(6).orEmpty())
             }.getOrNull()
         }
 

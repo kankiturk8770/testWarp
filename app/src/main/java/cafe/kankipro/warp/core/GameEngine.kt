@@ -76,134 +76,13 @@ object GameEngine {
     fun isUp(ctx: Context): Boolean =
         runCatching { backend(ctx).getState(tunnel) == Tunnel.State.UP }.getOrDefault(false)
 
-    // ------------------------------------------------------------ scanning
+    // ------------------------------------------------------------ the saved list
 
-    private val _scan = MutableStateFlow<ScanState>(ScanState())
-    val scan: StateFlow<ScanState> = _scan
-
-    data class ScanState(
-        val running: Boolean = false,
-        val done: Int = 0,
-        val total: Int = 0,
-        val found: Int = 0,
-        val hits: List<WgScan.Hit> = emptyList(),
-        val network: String = "",
-        val error: String? = null,
-        /** 1: finding gateways that answer; 2: a short real connection to each, to learn its city. */
-        val phase: Int = 1,
-        /** The quick scan: fewer addresses and samples, about a minute. */
-        val fast: Boolean = false,
-    )
-
-    /** The gamer scan for [transport] (Amnezia scans with its disguise): best paths of this network. */
-    fun startScan(ctx: Context, transport: Transport, fast: Boolean = false) {
-        // one scan at a time: the IP test uses the same engine to learn the cities
-        if (_scan.value.running || IpTest.state.value.running) return
-        val net = networkKey(ctx)
-        _scan.value = ScanState(running = true, network = net, hits = Prefs.gameHits(ctx, net), fast = fast)
-        scope.launch {
-            val err = Engine.register(ctx, Transport.WIREGUARD)
-            val id = WarpWg.load(ctx)
-            if (err != null || id == null) {
-                _scan.value = _scan.value.copy(running = false, error = err ?: "اکانت WireGuard پیدا نشد")
-                return@launch
-            }
-            val disguise = transport == Transport.AMNEZIA
-            // Phase 1: a wide sweep (about 1500 of WARP's ~96,000 address:port pairs), real handshakes.
-            val found = runCatching {
-                // Quick: ~800 pairs (about 10 s of handshakes), the best 30, 3 samples each; full: 2000 / 60 / 6.
-                // Earlier only 10/16 were kept and the screen showed 4: most of what answered was dropped.
-                val (wide, keep, samples) = if (fast) Triple(800, 30, 3) else Triple(2000, 60, 6)
-                WgScan.scan(id, disguise, wide = wide, keep = keep, samples = samples) { d, t, f ->
-                    _scan.value = _scan.value.copy(done = d, total = t, found = f, phase = 1)
-                }
-            }.getOrElse { emptyList() }
-            // Phase 2: the city of each, by connecting for a moment and asking Cloudflare where we came out.
-            Engine.note("scan: ${_scan.value.found} gateways answered; ${found.size} kept after the steadiness check")
-            val located = if (found.isEmpty()) emptyList() else locate(ctx, id, disguise, found, if (fast) 4000 else 6000) { d, t, f ->
-                _scan.value = _scan.value.copy(phase = 2, done = d, total = t, found = f)
-            }
-            val hits = (located.ifEmpty { found }).sortedWith(compareBy({ it.country !in setOf("DE", "TR") }, { it.score }))
-            if (hits.isNotEmpty()) Prefs.saveGameHits(ctx, net, hits)
-            _scan.value = _scan.value.copy(
-                running = false, hits = if (hits.isNotEmpty()) hits else _scan.value.hits,
-                error = if (hits.isEmpty()) "هیچ دروازه‌ای از این شبکه جواب نداد" else null,
-            )
-        }
-    }
-
-    /**
-     * Brings the engine up on each gateway for a few seconds, asks Cloudflare's trace which data centre
-     * answered, and measures the ping a game would see (DNS round trip through the tunnel). Anycast
-     * means only a real connection can tell; the handshake alone cannot.
-     */
-    internal suspend fun locate(
-        ctx: Context, id: WarpWg, disguise: Boolean, hits: List<WgScan.Hit>, waitMs: Long,
-        onStep: (done: Int, total: Int, found: Int) -> Unit,
-    ): List<WgScan.Hit> {
-        // Anycast is routed per address range: one gateway of each /24 tells the city of all of it,
-        // so only the best of each range is connected to; the rest take its city. Much quicker.
-        val range = { h: WgScan.Hit -> h.endpoint.substringBeforeLast(':').substringBeforeLast('.') }
-        val heads = hits.groupBy(range).values.map { it.first() }
-        val city = HashMap<String, Pair<String, Int>>() // range → (colo, dns ping)
-        for ((n, h) in heads.withIndex()) {
-            onStep(n, heads.size, city.size)
-            // our core: a tunnel of its own inside the app (no VPN, no engine), one request through it
-            if (Kanki.available() && Kanki.account(ctx, Kanki.WG) != null) {
-                val awg = if (!disguise) null else Prefs.options(ctx).gameJunk.let { k ->
-                    org.json.JSONObject().put("jc", k.jc).put("jmin", k.jmin).put("jmax", k.jmax)
-                        .put("i", org.json.JSONArray(Kanki.SIGNATURES))
-                }
-                val p = Kanki.probe(ctx, Kanki.WG, "wg", h.endpoint, awg, timeoutS = (waitMs / 1000).toInt().coerceIn(6, 20))
-                if (p != null && p.colo.isNotBlank()) {
-                    city[range(h)] = p.colo.uppercase() to p.rttMs
-                    Engine.note("scan: ${h.endpoint} → ${p.colo} ${p.rttMs}ms (kanki)")
-                } else Engine.note("scan: ${h.endpoint} not usable (kanki)")
-                continue
-            }
-            try {
-                up(ctx, id.config(h.endpoint, disguise))
-                var e: Probe.Egress? = null
-                val until = SystemClock.elapsedRealtime() + waitMs
-                while (e == null && SystemClock.elapsedRealtime() < until) {
-                    e = Probe.direct(2000)
-                    if (e == null) delay(200)
-                }
-                if (e != null) {
-                    val ping = Probe.dnsPing(3, 1200)?.toInt() ?: h.pingMs
-                    city[range(h)] = e.colo.uppercase() to ping
-                    Engine.note("scan: ${h.endpoint} → ${e.colo} ${ping}ms")
-                }
-            } catch (e: Exception) {
-                Engine.note("scan: ${h.endpoint} not usable (${reason(e)})")
-            } finally {
-                runCatching { backend(ctx).setState(tunnel, Tunnel.State.DOWN, null) }
-            }
-        }
-        onStep(heads.size, heads.size, city.size)
-        return hits.mapNotNull { h ->
-            val (colo, ping) = city[range(h)] ?: return@mapNotNull null
-            // the one connected to has the real in-tunnel ping; the others keep their handshake ping
-            if (h in heads) h.copy(colo = colo, pingMs = ping) else h.copy(colo = colo)
-        }
-    }
-
-    /** Makes [hit] this network's first choice (the one connect uses). */
+    /** Makes [hit] this network's first gamer choice (the one connect uses); the scan engine is IpTest. */
     fun pick(ctx: Context, hit: WgScan.Hit) {
-        val net = networkKey(ctx)
-        val store = EndpointStore.of(ctx)
-        val kind = EndpointStore.netOf(net)
-        // reordering is not a new scan: the backup stays as it is
-        if (store.list(Category.GAME_NORMAL, kind).none { it.endpoint == hit.endpoint })
-            Prefs.saveGameHits(ctx, net, listOf(hit) + Prefs.gameHits(ctx, net))
-        val hits = store.promote(Category.GAME_NORMAL, kind, hit.endpoint)
-        _scan.value = _scan.value.copy(hits = hits, network = net)
-    }
-
-    fun loadSaved(ctx: Context) {
-        if (_scan.value.running) return
-        val net = networkKey(ctx)
-        _scan.value = ScanState(network = net, hits = Prefs.gameHits(ctx, net))
+        val c = Category.entries.firstOrNull { c -> c.key.startsWith("game") && IpTest.state.value.of(c).any { it.endpoint == hit.endpoint } }
+            ?: Category.GAME_NORMAL
+        IpTest.pick(ctx, c, hit)
     }
 
     /** «wifi» or «cell:<operator>», so each network keeps its own best gateways. */
@@ -307,7 +186,7 @@ object GameEngine {
                 val out0 = egress ?: error("هیچ‌کدام از ${tries.size} دروازه از داخل تونل جواب نداد؛ دوباره «اسکن» بزن")
                 val out = out0.copy(pingMs = Probe.dnsPing() ?: out0.pingMs)
                 // The one that worked goes to the top of this network's list.
-                hits.firstOrNull { it.endpoint == used }?.let { pick(ctx, it) }
+                hits.firstOrNull { it.endpoint == used }?.let { IpTest.pick(ctx, Category.GAME_NORMAL, it) }
                 val ep = used
                 // Say what really connected: Amnezia only when the engine took the config with its junk packets.
                 val actual = when {

@@ -44,6 +44,13 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-03 — نسخه‌ی 0.16.0 «فاز ۲» (روی 0.15.2، برنچ `ccr-0a752a6c-9fqwzo`، فقط CI، به main نرفته؛ صاحب پروژه: «ادغام نکن، جلسه‌ی بعد ادامه»). `core/` و `bridge.c` دست نخورد.
+  چه شد: `IpTest` حالا موتور واحد اسکن (`ScanJob`: route/proto/disguise/gamer/fast؛ مرحله‌ی ۰ `EndpointPools.discoveryTargets`/`narrow`، `budget` کامل = /24 کامل،
+  `Scanner.shortlist` ۶۰، `KEEP` ۴۰، `toVerify`+`Kanki.probe` ۵/۸، `withCities`)؛ `GameEngine.startScan`/`locate`/`ScanState` و بایگانی قدیمی `IpTest.Found` حذف؛
+  `Hit.verified`/`tag` (۷ ستون در `EndpointStore`، خط‌های قدیمی هم خوانده می‌شود)؛ `Category.GAME_H3`؛ `Options.gameZ`؛ `WarpService.bringUpGame` لیست `GAME_Z` را برای اکانت تیم و
+  `GAME_H3` را برای H3 می‌خواند. UI: `IpTestScreen` از نو، `Home`/`GamerPanel`/`ProtocolGrid` از نو، `Theme` رنگ‌های تازه. خط گزارش: `scan <job>: stage 0 open ports …; tested …; stage 1
+  answered …; stage 2 healthy …; verified by our core …`. تست: ۷۱ سبز (`PhaseTwoTest`). محیط ابری: Android SDK در `/root/sdk` و Robolectric با `mvn dependency:get` نصب شد.
+  **عمداً نه:** اسکن Z برای Masque H3 (اکانت MASQUE تیم وجود ندارد). **مانده:** همان موارد ۱ و ۵ 0.15.2 (`NetWatch`، `199.x`)؛ روی گوشی هنوز نه.
 - 2026-12-03 — نسخه‌ی 0.15.2 (برنچ `ccr-f814898a-nx6bj7`، فقط CI، به main نرفته؛ صاحب پروژه گفت ادغام نکن، جلسه‌ی بعد ادامه): کار «فاز ۱» که اول اشتباهی روی 0.10.4
   ساخته شد (0.11.0، صاحب پروژه تستش کرد) حالا روی 0.15.1. چه شد: `EndpointPools` (بازه‌ی هر پروتکل/اکانت، `stratified` با دروازه‌ی اکانت اول)، `Scanner` (رتبه: افت صفر،
   بعد RTT، بعد jitter؛ مرحله‌ی ۱ با ۴۰۰ms و ۴۰ کارگر، مرحله‌ی ۲ پنج نمونه)، `EndpointStore` (۴۰ تا برای هر دسته و wifi/mobile، `backup_`، `restoreBackup`/`clearCategory`/`clearBackup`،

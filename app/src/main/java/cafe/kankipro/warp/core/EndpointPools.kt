@@ -91,8 +91,11 @@ object EndpointPools {
      * for that port. So a quick scan touches every subnet and every port evenly, and a full scan
      * widens the same spread instead of piling onto one corner.
      */
-    fun stratified(route: Route, proto: Proto, n: Int, seedIp: String? = null, rnd: Random = Random(System.nanoTime())): List<String> {
-        val pools = pools(route, proto)
+    fun stratified(route: Route, proto: Proto, n: Int, seedIp: String? = null, rnd: Random = Random(System.nanoTime())): List<String> =
+        stratified(pools(route, proto), n, seedIp, rnd)
+
+    /** The same balanced draw over [pools] (a route's pools, maybe narrowed to the ports that answered). */
+    fun stratified(pools: List<Pool>, n: Int, seedIp: String? = null, rnd: Random = Random(System.nanoTime())): List<String> {
         val out = LinkedHashSet<String>()
         if (!seedIp.isNullOrBlank() && runCatching { ipToLong(seedIp) }.isSuccess) {
             val ports = pools.firstOrNull { it.contains(seedIp) }?.ports ?: pools.first().ports
@@ -118,6 +121,54 @@ object EndpointPools {
         }
         return out.toList()
     }
+
+    // ------------------------------------------------------------ stage 0: which ports are open here
+
+    /**
+     * The few addresses stage 0 asks on every port of their pool: the account's own gateway
+     * ([seedIp]) in its pool, then .1, .2 and .10 of each /24 of a single-/24 pool, and .1 of each
+     * /24 of a wider one (the anycast /22: four subnets × 53 ports is already 212 probes).
+     */
+    fun discoveryBases(pool: Pool, seedIp: String?): List<String> {
+        val out = LinkedHashSet<String>()
+        if (!seedIp.isNullOrBlank() && pool.contains(seedIp)) out += seedIp
+        val tails = if (pool.subnets.size == 1) listOf(1, 2, 10) else listOf(1)
+        for (s in pool.subnets) for (t in tails) out += "$s.$t"
+        return out.toList()
+    }
+
+    /** Every (base, port) pair stage 0 probes, each pool on all of its own ports. */
+    fun discoveryTargets(pools: List<Pool>, seedIp: String?): List<String> =
+        pools.flatMap { pool -> discoveryBases(pool, seedIp).flatMap { ip -> pool.ports.map { "$ip:$it" } } }.distinct()
+
+    /** The ports of [pool] some of [answered] («ip:port») came back on. */
+    fun openPorts(pool: Pool, answered: Collection<String>): Set<Int> =
+        answered.filter { pool.contains(it.substringBeforeLast(':')) }
+            .mapNotNull { it.substringAfterLast(':').toIntOrNull() }.filter { it in pool.ports }.toSet()
+
+    /**
+     * The pools stage 1 scans: each on the ports stage 0 found open, a pool with none left out. When
+     * nothing answered at all (the bases may just be down), every pool on every port, as before.
+     */
+    fun narrow(pools: List<Pool>, answered: Collection<String>): List<Pool> {
+        val kept = pools.mapNotNull { p -> openPorts(p, answered).takeIf { it.isNotEmpty() }?.let { o -> Pool(p.cidr, p.ports.filter { it in o }) } }
+        return kept.ifEmpty { pools }
+    }
+
+    /** Every address:port pair of [pools]. */
+    fun size(pools: List<Pool>): Int = pools.sumOf { it.subnets.size * 254 * it.ports.size }
+
+    /**
+     * Stage 1's budget. Full: every address of a single-/24 pool on every port left (both official
+     * WireGuard /24s, all of MASQUE's), a wider pool (the anycast /22) a balanced [WIDE_FULL]; quick:
+     * [QUICK] balanced over all of them.
+     */
+    fun budget(pools: List<Pool>, fast: Boolean): Int =
+        if (fast) minOf(size(pools), QUICK)
+        else pools.sumOf { p -> if (p.subnets.size == 1) 254 * p.ports.size else minOf(p.subnets.size * 254 * p.ports.size, WIDE_FULL) }
+
+    const val QUICK = 700
+    const val WIDE_FULL = 1200
 
     fun ipToLong(ip: String): Long {
         val p = ip.split('.')

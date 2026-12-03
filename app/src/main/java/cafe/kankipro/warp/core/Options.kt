@@ -101,6 +101,8 @@ data class Options(
     /** Psiphon's exit country (two letters), "" = Psiphon picks. */
     val psiphonRegion: String = "",
     val gameTransport: Transport = Transport.AMNEZIA,
+    /** «مسیر Z»: the gamer connects with the Zero Trust team's account first (when one is joined). */
+    val gameZ: Boolean = true,
     // ---- against heavy filtering (normal user, the core)
     val frag: Frag = Frag.STANDARD,
     val noize: Noize = Noize.AUTO,
@@ -184,6 +186,7 @@ data class Options(
         .put("mtu", mtu)
         .put("psiphonRegion", psiphonRegion)
         .put("gameTransport", gameTransport.name)
+        .put("gameZ", gameZ)
         .put("frag", frag.name).put("noize", noize.name).put("sni", sni.name).put("ech", ech).put("quicV2", quicV2)
         .put("gameJunk", gameJunk.name).put("gameMtu", gameMtu)
         .put("fragMode", fragMode.name).put("tlsPrint", tlsPrint.name).put("doh", doh).put("exitAllow", exitAllow)
@@ -216,6 +219,7 @@ data class Options(
                     psiphonRegion = j.optString("psiphonRegion", ""),
                     gameTransport = Transport.of(j.optString("gameTransport"))
                         ?.takeIf { it in GAME_TRANSPORTS } ?: Transport.AMNEZIA,
+                    gameZ = j.optBoolean("gameZ", true),
                     frag = Frag.entries.firstOrNull { it.name == j.optString("frag") } ?: Frag.STANDARD,
                     noize = Noize.entries.firstOrNull { it.name == j.optString("noize") } ?: Noize.AUTO,
                     sni = Sni.entries.firstOrNull { it.name == j.optString("sni") } ?: Sni.CLOUDFLARE,

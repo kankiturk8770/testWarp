@@ -5,7 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import cafe.kankipro.warp.core.IpTest
+import cafe.kankipro.warp.core.Proto
 import cafe.kankipro.warp.core.Transport
 import org.junit.Rule
 import org.junit.Test
@@ -27,7 +27,7 @@ class DialogProbeTest {
     }
 
     @Test fun import() {
-        rule.setContent { KankiTheme { ImportDialog(IpTest.Kind.H2, {}) { _, _ -> } } }
+        rule.setContent { KankiTheme { ImportDialog(Proto.H2, {}) { } } }
         rule.onNodeWithText("تست و ذخیره").assertIsDisplayed()
     }
 }

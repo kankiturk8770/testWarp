@@ -247,12 +247,11 @@ class PhaseOneTest {
     }
 
     @Test fun eachIpTestKindKeepsToItsOwnPoolAndList() {
-        assertEquals(Category.GAME_NORMAL, IpTest.category(IpTest.Kind.GAMING))
-        assertEquals(Category.NORMAL_WG, IpTest.category(IpTest.Kind.AMNEZIA))
-        assertEquals(Category.NORMAL_WG, IpTest.category(IpTest.Kind.WIREGUARD))
-        assertEquals(Category.NORMAL_H2, IpTest.category(IpTest.Kind.H2))
-        assertEquals(Category.NORMAL_H3, IpTest.category(IpTest.Kind.H3))
-        assertEquals(Proto.H3, IpTest.proto(IpTest.Kind.H3))
+        assertEquals(Category.GAME_NORMAL, ScanJob.gamer(Transport.AMNEZIA, false, true).category)
+        assertEquals(Category.NORMAL_WG, ScanJob.normal(Proto.WG, Transport.AMNEZIA, true).category)
+        assertEquals(Category.NORMAL_WG, ScanJob.normal(Proto.WG, Transport.WIREGUARD, true).category)
+        assertEquals(Category.NORMAL_H2, ScanJob.normal(Proto.H2, Transport.AMNEZIA, true).category)
+        assertEquals(Category.NORMAL_H3, ScanJob.normal(Proto.H3, Transport.AMNEZIA, true).category)
         assertEquals(EndpointStore.netOf("cell:Turkcell"), NetKind.MOBILE)
         assertEquals(EndpointStore.netOf("wifi"), NetKind.WIFI)
     }
