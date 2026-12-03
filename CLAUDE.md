@@ -39,9 +39,16 @@
 | خطای فارسی کوتاه روی صفحه | از `core/errors_fa.go` | متن انگلیسی کامل در گزارش است |
 چیزهای مشکوک برای چک: پینگ گیمر حالا از راه پورت SOCKS هسته اندازه گرفته می‌شود (نه DNS)؛ اگر عدد عجیب بود ← `Probe.traceOnce`.
 تنظیمات تازه‌ای که شاید اتصال را خراب کنند (اول خاموش کن): پروکسی بیرونی، کشور خروج، «همین پوشش برای ساخت اکانت»، DoH.
-APK هر برنچ: Releases با تگ `build-<برنچ>` (این برنچ: `build-ccr-d9459cd4-eydiqt`).
+APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-03 — نسخه‌ی 0.15.1: گزارش گوشی 0.15.0 (ترکیه): هسته‌ی ما بار شد، ولی حالت عادی هیچ پروتکلی وصل نشد و گیمر با زدن اتصال برنامه را بست.
+  علت‌ها: ۱) **کرش گیمر:** `MainActivity.startGame` اول `GameEngine.disconnect` را صدا می‌زد ← `GoBackend` ← `libam-go.so` بار می‌شد؛ دو Go runtime (آن و `libkanki.so`)
+  در یک پروسه = بسته شدن برنامه. رفع: `GameEngine.backend` با `Native.kankiLoaded` هرگز بار نمی‌شود، جایگزین موتور قدیمی در `bringUpGame` برداشته شد (حالا خطا).
+  **قانون:** وقتی هسته‌ی ما بار شده، هیچ کتابخانه‌ی Go دیگری بار نکن. ۲) **H2:** `http://1.1.1.1/cdn-cgi/trace` حالا 301 می‌دهد ← «check page answered 301» با این‌که تونل کار می‌کرد.
+  رفع: `verify.go` اول HTTPS (گواهی واقعی، `verifyRoots`) و 3xx هم یعنی جواب. ۳) **H3:** اسکن (v1 بی ECH) دروازه پیدا کرد ولی اتصال با QUIC v2 + ECH روی همه `context deadline exceeded`.
+  رفع: ECH/v2 نصف وقت (`halfLeft`)، بعد v1 ساده. ۴) H2 با ECH و «gateway key does not match» حالا یک بار بی ECH. **نامعلوم:** «tls: unknown certificate» روی `162.159.197.x`
+  (دروازه گواهی دستگاه را رد می‌کند؛ شاید بازه‌ی Zero Trust) و WireGuard (کاربر بعد ۵ ثانیه پروتکل را عوض کرد، پس معلوم نشد). تست: Go + `verify_test.go`، ۴۷ Kotlin. روی گوشی هنوز نه.
 - 2026-12-03 — نسخه‌ی 0.15.0: خواسته‌ی صاحب پروژه: «همه‌ی موارد `PLAN-CORE.md`». چه شد: uTLS مثل Chrome (`tlsfp.go`)، تکه کردن رکورد TLS، ECH روی H3 و API،
   سطح‌های آشغال با شکل IKEv2 و نردبان «auto» با حافظه (`memory.json`)، اسکن در هسته (`kanki_scan`)، سنجش با trace و سلامت و کشور خروج، Happy Eyeballs، پروکسی بالادستی،
   DoH داخل TUN، آدرس API تازه `api.devices.cloudflare.com`، وارد کردن اکانت‌های Aether (`kanki_import`)، خطای فارسی (`error_fa`)، `kanki_probe` (شهرسنجی بی VPN)،

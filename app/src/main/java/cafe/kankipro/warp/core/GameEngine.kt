@@ -42,6 +42,9 @@ object GameEngine {
     /** GoBackend's constructor differs between library versions: the one taking a Context first, the rest stubbed. */
     private fun backend(ctx: Context): Backend = backend ?: synchronized(this) {
         backend ?: run {
+            // libam-go.so is a second Go runtime: next to our core (libkanki.so, also Go) the
+            // process dies at once. This is what closed the app in gamer mode in 0.15.0.
+            check(!Native.kankiLoaded) { "amneziawg engine not loaded: our core is running in this process" }
             val c = GoBackend::class.java.constructors
                 .filter { it.parameterTypes.firstOrNull() == Context::class.java }
                 .maxBy { it.parameterTypes.size }

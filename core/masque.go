@@ -238,10 +238,21 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 	// The gateway wants 20-byte connection IDs; shorter ones get the session closed.
 	tr := &quic.Transport{Conn: pc, ConnectionIDLength: 20}
 	t.close = append(t.close, func() { _ = tr.Close() })
-	qconn, err := tr.Dial(ctx, raddr, tlsConf, qc)
-	if err != nil && tlsConf.EncryptedClientHelloConfigList != nil && ctx.Err() == nil {
-		logf("masque h3: ECH not taken by %s (%s); plain handshake", peer, shortErr(err))
+	// ECH and QUIC v2 are extras the gateway may ignore or drop silently (0.15.0 on a phone:
+	// every gateway the plain v1 scan reached timed out with them). They get half the time;
+	// then the handshake Cloudflare's own app makes (v1, no ECH) gets the rest.
+	var qconn *quic.Conn
+	if tlsConf.EncryptedClientHelloConfigList != nil || o.QUICv2 {
+		fctx, fcancel := context.WithTimeout(ctx, halfLeft(ctx))
+		qconn, err = tr.Dial(fctx, raddr, tlsConf, qc)
+		fcancel()
+		if err != nil && ctx.Err() == nil {
+			logf("masque h3: ECH/QUIC v2 not taken by %s (%s); plain v1 handshake", peer, shortErr(err))
+		}
+	}
+	if qconn == nil && ctx.Err() == nil {
 		tlsConf.EncryptedClientHelloConfigList = nil
+		qc.Versions = []quic.Version{quic.Version1}
 		qconn, err = tr.Dial(ctx, raddr, tlsConf, qc)
 	}
 	if err != nil {
@@ -298,13 +309,24 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 	if err != nil {
 		return nil, err
 	}
-	tc, alpn, err := tlsClient(dctx, wrap(newCoalesceConn(raw)), tlsConf, o.Print, echList)
-	if err != nil && echList != nil && dctx.Err() == nil && !errors.Is(err, errWrongKey) {
-		_ = raw.Close()
-		logf("masque h2: ECH not taken by %s (%s); plain handshake", peer, shortErr(err))
-		if raw, err = dial(); err != nil {
-			return nil, err
+	var tc net.Conn
+	var alpn string
+	if echList != nil {
+		// with ECH a gateway either refuses it (certificate error) or takes it as Cloudflare's
+		// web front and shows that certificate, not the gateway's (wrong key): both mean
+		// "no ECH here", so plain again with the rest of the time
+		ectx, ecancel := context.WithTimeout(dctx, halfLeft(dctx))
+		tc, alpn, err = tlsClient(ectx, wrap(newCoalesceConn(raw)), tlsConf, o.Print, echList)
+		ecancel()
+		if err != nil && dctx.Err() == nil {
+			_ = raw.Close()
+			logf("masque h2: ECH not taken by %s (%s); plain handshake", peer, shortErr(err))
+			if raw, err = dial(); err != nil {
+				return nil, err
+			}
+			tc, alpn, err = tlsClient(dctx, wrap(newCoalesceConn(raw)), tlsConf, o.Print, nil)
 		}
+	} else {
 		tc, alpn, err = tlsClient(dctx, wrap(newCoalesceConn(raw)), tlsConf, o.Print, nil)
 	}
 	if err != nil {
@@ -363,6 +385,15 @@ func explainTLS(err error) error {
 		return errUnknownDevice
 	}
 	return err
+}
+
+// halfLeft is half the time ctx has left (or 5 s without a deadline): for an extra that may
+// be dropped silently, so the plain way after it still has time.
+func halfLeft(ctx context.Context) time.Duration {
+	if dl, ok := ctx.Deadline(); ok {
+		return time.Until(dl) / 2
+	}
+	return 5 * time.Second
 }
 
 func shortErr(err error) string {

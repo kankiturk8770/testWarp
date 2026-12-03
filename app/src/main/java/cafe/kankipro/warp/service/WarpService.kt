@@ -316,15 +316,10 @@ class WarpService : VpnService() {
                 Engine.note("game (kanki)$label: $err")
             }
             if (!alive()) return
-            // our core did not carry it: the old game engine, exactly as before
-            Engine.note("game: our core did not connect (${last ?: "?"}); the amneziawg engine takes over")
-            Kanki.stop()
-            runCatching { tun?.close() }
-            tun = null
-            Engine.gameOnCore = false
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            GameEngine.connect(applicationContext, t, endpoint)
-            stopSelf()
+            // No fallback to the old amneziawg engine here: it is a second Go runtime and next to
+            // our core it closes the whole app (0.15.0 on the phone).
+            Engine.note("game: our core did not connect (${last ?: "?"})")
+            shutdown("حالت بازی وصل نشد: ${last ?: "هیچ دروازه‌ای جواب نداد"}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

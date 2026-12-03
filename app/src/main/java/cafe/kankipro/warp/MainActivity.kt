@@ -121,10 +121,12 @@ class MainActivity : ComponentActivity() {
         if (o.gamer) startGame(o, null) else WarpService.start(this)
     }
 
-    /** Gamer mode: on our own core when it loaded (it falls back to the amneziawg engine by itself), else the engine. */
+    /**
+     * Gamer mode: on our own core when it loaded, else the amneziawg engine. Never both: each is a
+     * Go runtime and two in one process close the app (0.15.0 did this on the connect button).
+     */
     private fun startGame(o: cafe.kankipro.warp.core.Options, endpoint: String?) {
         if (Kanki.available()) {
-            GameEngine.disconnect(applicationContext)
             WarpService.startGame(this, endpoint)
         } else GameEngine.connect(applicationContext, o.gameTransport, endpoint)
     }

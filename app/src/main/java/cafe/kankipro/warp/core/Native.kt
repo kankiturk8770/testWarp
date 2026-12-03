@@ -28,6 +28,9 @@ object Native {
     var kankiError: String? = null
         private set
 
+    /** True once our core (a Go runtime) is in this process: then no second Go library may load. */
+    val kankiLoaded: Boolean get() = kanki == true
+
     /** Loads the bridge and, through it, our own core libkanki.so (on its own: Aether is not needed). */
     @Synchronized
     fun kankiEnsure(): Boolean {

@@ -3,6 +3,8 @@ package core
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +29,8 @@ type Trace struct {
 }
 
 // defaultVerifyURLs: Cloudflare's trace by address (no lookup needed inside the tunnel).
-var defaultVerifyURLs = []string{"http://1.1.1.1/cdn-cgi/trace", "http://1.0.0.1/cdn-cgi/trace"}
+// HTTPS first: plain http://1.1.1.1 now answers 301 (to https) with no trace lines in it.
+var defaultVerifyURLs = []string{"https://1.1.1.1/cdn-cgi/trace", "https://1.0.0.1/cdn-cgi/trace", "http://1.1.1.1/cdn-cgi/trace"}
 
 // traceVia makes a real request through the tunnel (dial is the session's stack) and reads
 // where it came out. A 2xx answer without trace lines (a 204 check page) counts too.
@@ -49,17 +52,25 @@ func traceVia(ctx context.Context, dial func(ctx context.Context, network, addr 
 	return nil, last
 }
 
+// verifyRoots are the CAs the HTTPS check trusts: the system's (Go reads Android's
+// /system/etc/security/cacerts); nil means the same. Tests put their own here.
+var verifyRoots *x509.CertPool
+
 func traceOnce(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error), raw string, wait time.Duration) (*Trace, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, err
 	}
-	if u.Scheme != "http" {
-		return nil, fmt.Errorf("verify url must be http:// (%s)", raw)
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("verify url must be http:// or https:// (%s)", raw)
 	}
 	host := u.Host
 	if u.Port() == "" {
-		host = net.JoinHostPort(u.Hostname(), "80")
+		port := "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+		host = net.JoinHostPort(u.Hostname(), port)
 	}
 	cctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
@@ -70,6 +81,15 @@ func traceOnce(ctx context.Context, dial func(ctx context.Context, network, addr
 	defer c.Close()
 	if dl, ok := cctx.Deadline(); ok {
 		_ = c.SetDeadline(dl)
+	}
+	if u.Scheme == "https" {
+		// a real certificate check (1.1.1.1's certificate names its address): an answer that
+		// passes it came from Cloudflare through the tunnel, not from something on the way
+		tc := tls.Client(c, &tls.Config{ServerName: u.Hostname(), RootCAs: verifyRoots, MinVersion: tls.VersionTLS12})
+		if err := tc.HandshakeContext(cctx); err != nil {
+			return nil, err
+		}
+		c = tc
 	}
 	req, _ := http.NewRequest(http.MethodGet, raw, nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0")
@@ -86,10 +106,15 @@ func traceOnce(ctx context.Context, dial func(ctx context.Context, network, addr
 	defer rsp.Body.Close()
 	rtt := int(time.Since(start).Milliseconds())
 	body, _ := io.ReadAll(io.LimitReader(rsp.Body, 8<<10))
+	t := &Trace{RTT: rtt}
+	if rsp.StatusCode/100 == 3 {
+		// a redirect is still an answer from the far side: the tunnel carries traffic, only
+		// where it came out is unknown (an unknown exit passes the exit rule)
+		return t, nil
+	}
 	if rsp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("check page answered %s", rsp.Status)
 	}
-	t := &Trace{RTT: rtt}
 	for _, line := range strings.Split(string(body), "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok {
