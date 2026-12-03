@@ -160,7 +160,8 @@ class PhaseOneTest {
         val kv = MapKv()
         val st = EndpointStore(kv)
         val first = st.save(Category.NORMAL_WG, NetKind.WIFI, (1..60).map { hit(it) })
-        assertEquals(EndpointStore.MAX, first.size)
+        assertEquals(EndpointStore.TOP, first.size)
+        assertEquals(10, st.reserve(Category.NORMAL_WG, NetKind.WIFI).size)
         assertEquals(first, st.list(Category.NORMAL_WG, NetKind.WIFI))
         assertTrue(st.backup(Category.NORMAL_WG, NetKind.WIFI).isEmpty())
         val second = st.save(Category.NORMAL_WG, NetKind.WIFI, listOf(hit(200), hit(201, loss = 20)))
@@ -168,7 +169,7 @@ class PhaseOneTest {
         assertEquals(first, st.backup(Category.NORMAL_WG, NetKind.WIFI))
         // other categories and networks are their own
         assertTrue(st.list(Category.NORMAL_WG, NetKind.MOBILE).isEmpty())
-        assertTrue(st.list(Category.GAME_Z, NetKind.WIFI).isEmpty())
+        assertTrue(st.list(Category.GAME_Z_WG, NetKind.WIFI).isEmpty())
         // an empty scan changes nothing
         st.save(Category.NORMAL_WG, NetKind.WIFI, emptyList())
         assertEquals(second, st.list(Category.NORMAL_WG, NetKind.WIFI))
@@ -181,7 +182,7 @@ class PhaseOneTest {
         st.clearCategory(Category.NORMAL_WG, NetKind.WIFI)
         assertTrue(st.list(Category.NORMAL_WG, NetKind.WIFI).isEmpty())
         // a few kilobytes at most
-        assertTrue(kv.keys().sumOf { kv.get(it)!!.length } < 4096)
+        assertTrue(kv.keys().sumOf { kv.get(it)!!.length } < 8192)
     }
 
     @Test fun everyFieldSurvivesAndTheOldPileIsMigrated() {
@@ -193,10 +194,10 @@ class PhaseOneTest {
         val st = EndpointStore(kv)
         st.migrateLegacy()
         assertTrue(kv.keys().none { it.startsWith("game:") })
-        val wifi = st.list(Category.GAME_NORMAL, NetKind.WIFI)
-        assertEquals(EndpointStore.MAX, wifi.size)
+        val wifi = st.list(Category.GAME_NORMAL_WG, NetKind.WIFI)
+        assertEquals(EndpointStore.TOP, wifi.size)
         assertTrue(wifi.none { it.endpoint.startsWith("162.159.198.") }) // not a WireGuard pool address
-        assertEquals("188.114.97.3:1002", st.best(Category.GAME_NORMAL, NetKind.MOBILE)!!.endpoint)
+        assertEquals("188.114.97.3:1002", st.best(Category.GAME_NORMAL_WG, NetKind.MOBILE)!!.endpoint)
     }
 
     // ------------------------------------------------------------ connection
@@ -206,10 +207,12 @@ class PhaseOneTest {
         assertEquals(1280, Options().mtuFor(Transport.MASQUE_H3))
         assertEquals(1180, Options().mtuFor(Transport.GOOL))
         assertEquals(1180, Options().mtuFor(Transport.MIM))
-        assertEquals(1420, Options(mtu = 1420).mtuFor(Transport.GOOL))
+        assertEquals(1180, Options(mtu = 1420).mtuFor(Transport.GOOL))
+        assertEquals(1420, Options(mtu = 1420).mtuFor(Transport.WIREGUARD))
         val chain = Options.chain(Options(transport = Transport.WIREGUARD), Transport.GOOL)
-        assertEquals(1180, Options.chainMtu(chain))
-        assertEquals(1380, Options.fromJson(Options(mtu = 1380).toJson()).mtu)
+        assertEquals(1280, Options.chainMtu(chain)) // the TUN: never under 1280 (the inner tunnel is 1180)
+        assertEquals(1360, Options.fromJson(Options(mtu = 1360).toJson()).mtu)
+        assertEquals(0, Options.fromJson("{\"mtu\":1380}").mtu)
     }
 
     @Test fun smartFallbackPinsTheSavedBestAndKeepsTheCoresScanAsBackup() {
@@ -247,7 +250,7 @@ class PhaseOneTest {
     }
 
     @Test fun eachIpTestKindKeepsToItsOwnPoolAndList() {
-        assertEquals(Category.GAME_NORMAL, ScanJob.gamer(Transport.AMNEZIA, false, true).category)
+        assertEquals(Category.GAME_NORMAL_WG, ScanJob.gamer(Transport.AMNEZIA, false, true).category)
         assertEquals(Category.NORMAL_WG, ScanJob.normal(Proto.WG, Transport.AMNEZIA, true).category)
         assertEquals(Category.NORMAL_WG, ScanJob.normal(Proto.WG, Transport.WIREGUARD, true).category)
         assertEquals(Category.NORMAL_H2, ScanJob.normal(Proto.H2, Transport.AMNEZIA, true).category)

@@ -200,7 +200,8 @@ object Kanki {
         if (o.apiShield) j.put("frag_api", o.fragment || o.iran).put("ech_api", o.ech)
         o.noize.value?.takeIf { it != "off" }?.let { j.put("noize", it) }
         if (o.iran && o.noize == Noize.AUTO) j.put("noize", "auto")
-        awg(o)?.let { j.put("awg", it) }
+        val learnt = if (o.transport == Transport.AMNEZIA) Prefs.awgLevel(ctx, gamer = false) else null
+        AwgMemory.apply(awg(o), learnt)?.let { j.put("awg", it) }
         j.put("tls", JSONObject().put("profile", o.tlsPrint.value))
         when (o.ip) {
             IpFamily.V4 -> j.put("ip", "v4")
@@ -222,7 +223,10 @@ object Kanki {
         val g = o.copy(transport = o.gameTransport, iran = false, fragment = false, noize = Noize.OFF)
         val j = config(ctx, g, tunFd, peers)
             .put("wg_account", account)
-            .put("mtu", if (o.mtu in Options.MTU_MIN..Options.MTU_MAX) o.mtu else o.gameMtu)
+            .put("mtu", o.mtuFor(o.gameTransport))
+            // the core's memory.json keeps one «last gateway» per tunnel kind («wg»), the normal user's
+            // too: the gamer never reads or writes it, so the server picked here is the one used
+            .put("remember", false)
             .put("keepalive", 15)
             .put("peer_wait", 6)
             // a game notices a dead tunnel quickly: check every 10 s, two misses and it reconnects
@@ -230,7 +234,8 @@ object Kanki {
         j.remove("fragment"); j.remove("frag_mode"); j.remove("noize")
         if (o.gameTransport == Transport.AMNEZIA) {
             val k = o.gameJunk
-            j.put("awg", JSONObject().put("jc", k.jc).put("jmin", k.jmin).put("jmax", k.jmax).put("i", JSONArray(SIGNATURES)))
+            val full = JSONObject().put("jc", k.jc).put("jmin", k.jmin).put("jmax", k.jmax).put("i", JSONArray(SIGNATURES))
+            j.put("awg", AwgMemory.apply(full, Prefs.awgLevel(ctx, gamer = true)))
         } else j.remove("awg")
         return j
     }
@@ -254,45 +259,95 @@ object Kanki {
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences("kwarp", Context.MODE_PRIVATE)
 
-    /** The gateway that last carried [t] on this phone. */
-    fun remembered(ctx: Context, t: Transport): String? = sp(ctx).getString("kanki_gw:${t.name}", null)?.takeIf { it.isNotBlank() }
+    /** The gateway that last carried [t] on this kind of network (the normal user's; the gamer keeps none here). */
+    fun remembered(ctx: Context, t: Transport): String? =
+        sp(ctx).getString("kanki_gw:${t.name}@${NetKind.of(ctx).key}", null)?.takeIf { it.isNotBlank() }
 
     fun remember(ctx: Context, t: Transport, gateway: String) {
-        if (gateway.isNotBlank()) sp(ctx).edit().putString("kanki_gw:${t.name}", gateway).apply()
+        if (gateway.isNotBlank()) sp(ctx).edit().putString("kanki_gw:${t.name}@${NetKind.of(ctx).key}", gateway).apply()
+    }
+
+    /** The (outer) tunnel [o] connects with, and so the list its gateways come from. */
+    fun protoOf(o: Options): Proto = when {
+        o.transport == Transport.AMNEZIA || o.transport == Transport.WIREGUARD -> Proto.WG
+        mode(o).second -> Proto.H2
+        else -> Proto.H3
+    }
+
+    /** What [peers] found, for the log and to promote / demote once the core says which one carried it. */
+    data class Walk(val peers: List<String>, val category: Category, val tried: List<String>, val scanned: Boolean)
+
+    @Volatile var lastWalk: Walk? = null
+        private set
+
+    /**
+     * The gateways the core tries, in order. A pinned one is all there is (the user asked for it).
+     * Otherwise no scan first: the one that worked last time on this network, then this network's
+     * saved lists walked by Failover (top 50, then the reserve pool; [fromReserve]: the reserve only),
+     * a batch at a time with one live probe each, until some answer. Only when every saved one is
+     * silent (or there are none) a quick scan. [onScan] says the scan is under way.
+     */
+    suspend fun peers(ctx: Context, o: Options, fromReserve: Boolean = false, onScan: () -> Unit): List<String> {
+        val t = o.transport
+        o.pins[t]?.takeIf { o.pinnable && it.isNotBlank() && !fromReserve }?.let { return listOf(withPort(it.trim(), defaultPort(t))) }
+        val proto = protoOf(o)
+        val cat = Category.normal(if (proto == Proto.WG) Transport.WIREGUARD else if (proto == Proto.H2) Transport.MASQUE_H2 else Transport.MASQUE_H3)!!
+        val n = NetKind.of(ctx)
+        val store = EndpointStore.of(ctx)
+        val out = LinkedHashSet<String>()
+        if (!fromReserve) remembered(ctx, t)?.takeIf { cat.allows(it) }?.let { out += it }
+        val top = if (fromReserve) emptyList() else store.list(cat, n)
+        val order = Failover.order(null, top, store.reserve(cat, n), cat::allows, skip = out)
+        val wg = if (proto == Proto.WG) WarpWg.load(ctx) else null
+        val cfg: ((String) -> String)? = wg?.let { w -> { ep: String -> w.config(ep, t == Transport.AMNEZIA, junk = GameJunk.NORMAL) } }
+        val tried = ArrayList<String>()
+        var live = emptyList<String>()
+        for ((i, batch) in Failover.batches(order).withIndex()) {
+            if (i >= MAX_BATCHES) break
+            val rtt = Failover.probeLive(proto, batch.map { it.endpoint }, cfg)
+            live = Failover.live(batch, rtt)
+            val dead = batch.map { it.endpoint }.filter { it !in rtt }
+            store.demote(cat, n, dead)
+            tried += dead
+            Engine.note("kanki peers: ${cat.key} batch ${i + 1}: ${rtt.size} of ${batch.size} live" + (if (batch.any { it.source == Failover.Source.RESERVE }) " (reserve)" else ""))
+            if (live.isNotEmpty()) break
+        }
+        out += live
+        var scanned = false
+        if (out.isEmpty()) {
+            onScan()
+            scanned = true
+            val found = withTimeoutOrNull(if (o.iran) 20_000L else 12_000L) { quickScan(ctx, o) }.orEmpty()
+            out += found.filter { cat.allows(it) }.take(6)
+            out += if (proto == Proto.WG) WG_DEFAULTS else MASQUE_DEFAULTS
+        }
+        val before = out.size
+        out.retainAll { EndpointPools.allows(Route.PERSONAL, proto, it) }
+        if (out.size < before) Engine.note("kanki peers: ${before - out.size} outside the ${proto.name} pool dropped")
+        Engine.note("kanki peers: ${out.size}${if (scanned) " (after a quick scan)" else " from the saved lists, no scan"}")
+        val peers = out.take(10).toList()
+        lastWalk = Walk(peers, cat, tried, scanned)
+        return peers
+    }
+
+    /**
+     * After a connect from the saved lists: [gateway] carried it (to the front of the top list, from
+     * the reserve too), the ones handed out before it did not (to the end of the reserve).
+     */
+    fun settle(ctx: Context, gateway: String?, pingMs: Int? = null, colo: String = "") {
+        val w = lastWalk ?: return
+        val n = NetKind.of(ctx)
+        val store = EndpointStore.of(ctx)
+        val losers = Failover.losers(w.peers, gateway)
+        store.demote(w.category, n, losers)
+        if (gateway != null && w.category.allows(gateway)) store.promote(w.category, n, gateway, pingMs, colo)
+        lastWalk = null
     }
 
     /** A few well-known gateways of each kind, for when nothing else answered. */
     private val WG_DEFAULTS = listOf("162.159.192.1:2408", "162.159.195.1:2408", "188.114.97.1:2408", "162.159.192.1:500")
     private val MASQUE_DEFAULTS = listOf("162.159.198.1:443", "162.159.198.2:443", "162.159.198.3:443")
-
-    /**
-     * The gateways the core tries, in order. A pinned one is all there is (the user asked for it);
-     * otherwise: the one that worked last time, the best a quick scan of this network found, the
-     * IP test's best, then a few well-known ones. [onScan] says the scan is under way.
-     */
-    suspend fun peers(ctx: Context, o: Options, onScan: () -> Unit): List<String> {
-        val t = o.transport
-        o.pins[t]?.takeIf { o.pinnable && it.isNotBlank() }?.let { return listOf(withPort(it.trim(), defaultPort(t))) }
-        val out = LinkedHashSet<String>()
-        remembered(ctx, t)?.let { out += it }
-        onScan()
-        val found = withTimeoutOrNull(if (o.iran) 20_000L else 12_000L) { quickScan(ctx, o) }.orEmpty()
-        out += found.take(6)
-        val wg = t == Transport.AMNEZIA || t == Transport.WIREGUARD
-        val proto = when { wg -> Proto.WG; mode(o).second -> Proto.H2; else -> Proto.H3 }
-        // this network's verified list (the IP test) before the built-in ones
-        val cat = when (proto) { Proto.WG -> Category.NORMAL_WG; Proto.H2 -> Category.NORMAL_H2; Proto.H3 -> Category.NORMAL_H3 }
-        val kind = NetKind.of(ctx)
-        out += runCatching { EndpointStore.of(ctx).list(cat, kind).take(3).map { it.endpoint } }.getOrDefault(emptyList())
-        if (wg) out += runCatching { Prefs.gameHits(ctx, GameEngine.networkKey(ctx)).take(2).map { it.endpoint } }.getOrDefault(emptyList())
-        out += if (wg) WG_DEFAULTS else MASQUE_DEFAULTS
-        // personal WARP only on its own ranges and ports; anything else is dropped
-        val before = out.size
-        out.retainAll { EndpointPools.allows(Route.PERSONAL, proto, it) }
-        if (out.size < before) Engine.note("kanki peers: ${before - out.size} outside the ${proto.name} pool dropped")
-        Engine.note("kanki peers: ${out.size} (scan found ${found.size})")
-        return out.take(10).toList()
-    }
+    private const val MAX_BATCHES = 8
 
     /** Gateways of [o]'s (outer) kind that answer from this network right now, fastest first. */
     private suspend fun quickScan(ctx: Context, o: Options): List<String> = withContext(Dispatchers.IO) {
@@ -358,15 +413,22 @@ object Kanki {
      */
     data class Probed(val ip: String, val colo: String, val loc: String, val rttMs: Int)
 
+    /** Why the last [probe] did not pass, as the core said it (English, for the log and the blacklist). */
+    @Volatile var lastProbeError: String = ""
+        private set
+
     suspend fun probe(ctx: Context, file: String, kind: String, endpoint: String, awg: JSONObject? = null, timeoutS: Int = 15): Probed? =
         withContext(Dispatchers.IO) {
-            if (!available()) return@withContext null
+            if (!available()) { lastProbeError = "core not loaded"; return@withContext null }
             val req = JSONObject().put("account", File(dir(ctx), file).absolutePath).put("kind", kind)
                 .put("endpoint", endpoint).put("timeout_s", timeoutS)
             awg?.let { req.put("awg", it) }
             val r = runCatching { JSONObject(Native.kankiProbe(req.toString()) ?: "{}") }.getOrElse { JSONObject() }
             pumpLog()
-            if (!r.optBoolean("ok")) null else Probed(r.optString("ip"), r.optString("colo"), r.optString("loc"), r.optInt("rtt_ms"))
+            if (!r.optBoolean("ok")) {
+                lastProbeError = r.optString("error").ifBlank { r.optString("error_fa") }.ifBlank { "did not carry a request" }
+                null
+            } else Probed(r.optString("ip"), r.optString("colo"), r.optString("loc"), r.optInt("rtt_ms"))
         }
 
     /**

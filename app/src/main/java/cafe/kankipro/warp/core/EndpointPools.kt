@@ -69,9 +69,38 @@ object EndpointPools {
     private val ZT_H3 = listOf(Pool("162.159.197.0/24", H3_PORTS))
     private val ZT_H2 = listOf(Pool("162.159.197.0/24", H2_PORTS))
 
+    /** 162.159.199.0/24: MASQUE too, but only once our core has really carried a request through one of its gateways with the account's key. */
+    val MASQUE_199 = "162.159.199"
+    private val EXTRA_H3 = Pool("162.159.199.0/24", H3_PORTS)
+    private val EXTRA_H2 = Pool("162.159.199.0/24", H2_PORTS)
+
+    /** Set (from the saved flag, Prefs) once a 199.x gateway passed our core's check with the MASQUE key. */
+    @Volatile var masque199Verified: Boolean = false
+
     fun pools(route: Route, proto: Proto): List<Pool> = when (route) {
-        Route.PERSONAL -> when (proto) { Proto.WG -> PERSONAL_WG; Proto.H3 -> PERSONAL_H3; Proto.H2 -> PERSONAL_H2 }
+        Route.PERSONAL -> when (proto) {
+            Proto.WG -> PERSONAL_WG
+            Proto.H3 -> if (masque199Verified) PERSONAL_H3 + EXTRA_H3 else PERSONAL_H3
+            Proto.H2 -> if (masque199Verified) PERSONAL_H2 + EXTRA_H2 else PERSONAL_H2
+        }
         Route.ZERO_TRUST -> when (proto) { Proto.WG -> ZT_WG; Proto.H3 -> ZT_H3; Proto.H2 -> ZT_H2 }
+    }
+
+    /**
+     * MASQUE's real base gateways, tested before any random address: the account's own
+     * (assigned_endpoint, [seedIp]) and .1 to .20 of each /24, on every port of the pool (the
+     * ports stage 0 found open). For WireGuard nothing: its sample already starts with the seed.
+     */
+    fun priorityTargets(pools: List<Pool>, proto: Proto, seedIp: String?): List<String> {
+        if (proto == Proto.WG) return emptyList()
+        val out = LinkedHashSet<String>()
+        for (pool in pools) {
+            val ips = LinkedHashSet<String>()
+            if (!seedIp.isNullOrBlank() && pool.contains(seedIp)) ips += seedIp
+            for (sub in pool.subnets) for (t in 1..20) ips += "$sub.$t"
+            for (ip in ips) for (p in pool.ports) out += "$ip:$p"
+        }
+        return out.toList()
     }
 
     /** Whether [endpoint] («ip:port») is one this route and tunnel may use. */

@@ -44,6 +44,13 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-03 — نسخه‌ی 0.17.0 «فاز ۳» (روی 0.16.0، همان برنچ `ccr-0a752a6c-9fqwzo`، فقط CI، به main نرفته). `core/` و `bridge.c` دست نخورد.
+  چه شد: `Category` هفت‌تایی (`NORMAL_WG/H3/H2`، `GAME_NORMAL_WG/H3`، `GAME_Z_WG/H3`؛ کلیدهای 0.16.0 با `migrateLegacy` منتقل)؛ `EndpointStore` دو لایه (`TOP` ۵۰ + `reserve_` تا ۳۰۰۰، `backup_`/`backup_reserve_`، `sel_`، `promote`/`demote`/`drop`)؛
+  `Failover` (راه رفتن روی انتخابی ← برتر ← مخزن، دسته‌های ۱۶تایی با `probeLive`) در `Kanki.peers` و `WarpService.bringUpGame`؛ **علت قاطی شدن دروازه:** `memory.json` هسته یک «آخرین دروازه» برای هر `transport` دارد،
+  مشترک گیمر و عادی ← `gameConfig` حالا `"remember": false`. **علت افت دروغین:** سرور WireGuard دست‌دادن‌های نزدیک یک کلید و TAI64N تکراری را دور می‌ریزد ← `Scanner.wgHandshake` (سوکت تازه، `WgHello.nextSender`،
+  `stamp`، فاصله‌ی سراسری) و `PACING_MS` ۳۰۰. `AwgMemory` (سطح Amnezia برای هر شبکه، گیمر/عادی جدا)، `Options.tunMtu` ≥۱۲۸۰، `NetWatch`/`NetSwitch` در `startKankiWatch`، `ZeroTrust.masqueFile` (Z H3 بی گواهی تیم = خطا).
+  UI: `ServerSheet`، `SettingsScreen` (۵ کارت تاشو)، `IpTestScreen` با مخزن، نوار مهندسی در `LogScreen`. تست: ۹۲ سبز (`PhaseThreeTest`، `NarrowShotsTest` ۳۲۰dp). **دانستنی محیط:** Robolectric دو فایل می‌خواهد
+  (`android-all-instrumented` 14 و 15) با `mvn dependency:get`. **روی گوشی هنوز نه:** اتصال از مخزن، `NetWatch`، افت واقعی بعد از رفع.
 - 2026-12-03 — نسخه‌ی 0.16.0 «فاز ۲» (روی 0.15.2، برنچ `ccr-0a752a6c-9fqwzo`، فقط CI، به main نرفته؛ صاحب پروژه: «ادغام نکن، جلسه‌ی بعد ادامه»). `core/` و `bridge.c` دست نخورد.
   چه شد: `IpTest` حالا موتور واحد اسکن (`ScanJob`: route/proto/disguise/gamer/fast؛ مرحله‌ی ۰ `EndpointPools.discoveryTargets`/`narrow`، `budget` کامل = /24 کامل،
   `Scanner.shortlist` ۶۰، `KEEP` ۴۰، `toVerify`+`Kanki.probe` ۵/۸، `withCities`)؛ `GameEngine.startScan`/`locate`/`ScanState` و بایگانی قدیمی `IpTest.Found` حذف؛

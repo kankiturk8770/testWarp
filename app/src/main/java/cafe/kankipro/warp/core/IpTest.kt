@@ -20,19 +20,14 @@ import kotlin.random.Random
  */
 data class ScanJob(val route: Route, val proto: Proto, val disguise: Boolean, val gamer: Boolean, val fast: Boolean) {
     init {
-        // our core has a Zero Trust account for WireGuard only (team-<team>.json); no team MASQUE account exists
-        require(route == Route.PERSONAL || proto == Proto.WG) { "Zero Trust scans WireGuard/Amnezia only" }
         require(proto == Proto.WG || !disguise) { "the Amnezia junk is WireGuard's" }
+        require(gamer || route == Route.PERSONAL) { "the normal user has no Zero Trust route" }
+        require(route == Route.PERSONAL || proto != Proto.H2) { "the Zero Trust route has no MASQUE over HTTP/2 list" }
     }
 
-    /** The list the verified results go to. */
+    /** The list the results go to: one of seven, never another's. */
     val category: Category
-        get() = when {
-            !gamer -> when (proto) { Proto.WG -> Category.NORMAL_WG; Proto.H3 -> Category.NORMAL_H3; Proto.H2 -> Category.NORMAL_H2 }
-            route == Route.ZERO_TRUST -> Category.GAME_Z
-            proto == Proto.H3 -> Category.GAME_H3
-            else -> Category.GAME_NORMAL
-        }
+        get() = Category.entries.first { it.gamer == gamer && it.route == route && it.proto == proto }
 
     /** The small tag of each result row: WG, AWG, H3, H2, «Z·» in front for Zero Trust. */
     val tag: String
@@ -40,7 +35,7 @@ data class ScanJob(val route: Route, val proto: Proto, val disguise: Boolean, va
             Proto.H3 -> "H3"; Proto.H2 -> "H2"; Proto.WG -> if (disguise) "AWG" else "WG"
         }
 
-    /** How many of the best get a real tunnel of our core and a request through it. */
+    /** How many of the best must get a real tunnel of our core and a request through it. */
     val verifyCount: Int get() = if (fast) 5 else 8
 
     val label: String get() = listOf(if (gamer) "game" else "normal", tag.lowercase(), if (fast) "quick" else "full").joinToString(" ")
@@ -53,23 +48,27 @@ data class ScanJob(val route: Route, val proto: Proto, val disguise: Boolean, va
         /** The gamer's engine [t] (WireGuard, Amnezia, MASQUE H3), on the personal pool or Zero Trust's ([z]). */
         fun gamer(t: Transport, z: Boolean, fast: Boolean): ScanJob {
             val proto = if (t == Transport.MASQUE_H3) Proto.H3 else Proto.WG
-            return ScanJob(if (z && proto == Proto.WG) Route.ZERO_TRUST else Route.PERSONAL, proto, t == Transport.AMNEZIA, gamer = true, fast = fast)
+            return ScanJob(if (z) Route.ZERO_TRUST else Route.PERSONAL, proto, t == Transport.AMNEZIA, gamer = true, fast = fast)
         }
     }
 }
 
 /**
- * The scan engine behind «تست آی‌پی» and the gamer's scan bar, the same four stages for every pool:
- *  0. the ports this network lets through: every port of the pool on a few base addresses at once
- *     (EndpointPools.discoveryTargets), about two seconds; stage 1 then scans only those
- *     (all of them if none answered);
- *  1. a balanced sample of the pool (a full scan covers both official /24s and all of MASQUE's),
- *     one real probe each: the account's WireGuard handshake (Amnezia's junk first when disguised),
- *     a QUIC packet that forces Version Negotiation, or a TLS handshake on TCP 443;
- *  2. the best [Scanner.SHORTLIST] (the fastest of every /24 among them) five more times: ping,
- *     jitter, loss; ranked loss 0 → ping → jitter, at most [Scanner.KEEP] kept;
- *  3. our core opens a short real tunnel to the best few and sends a request through it: those get
- *     «تایید هسته» and their city; the others of the same /24 take that city (anycast routes by range).
+ * The scan engine behind «تست آی‌پی», the same four stages for every one of the seven lists:
+ *  0. the ports this network lets through: every port of the pool on a few base addresses
+ *     (EndpointPools.discoveryTargets), [Scanner.STAGE0_WORKERS] at a time, [Scanner.STAGE0_TIMEOUT_MS];
+ *     stage 1 then scans only those (all of them if none answered);
+ *  1. MASQUE's real base gateways first (EndpointPools.priorityTargets), then a balanced sample of
+ *     the pool, one real probe each, paced (Scanner): the account's WireGuard handshake (Amnezia's
+ *     junk first when disguised), a 1200-byte QUIC packet that forces Version Negotiation, or a
+ *     TLS handshake on TCP 443;
+ *  2. the best of them five more times each, a few at a time, 300 ms between the samples of one,
+ *     each WireGuard sample a new handshake (port, sender index, time): ping, jitter, loss. More
+ *     than [EndpointStore.MAX_LOSS] % lost and it is dropped, never saved;
+ *  3. our core opens a short real tunnel to the best ones and sends a request through it: those get
+ *     «تایید هسته» and their city. A MASQUE gateway it refuses (wrong key, no request through it) is
+ *     blacklisted for this scan, out of both layers, and the next one is checked instead.
+ * Then the two layers: the top 50 and the reserve pool (every other gateway that answered).
  * Nothing is guessed: a row is only what a probe of this network really answered.
  */
 object IpTest {
@@ -83,16 +82,26 @@ object IpTest {
         val portsAsked: Int = 0,
         val done: Int = 0,
         val total: Int = 0,
+        /** Every gateway that answered so far (stages 0 and 1). */
         val answered: Int = 0,
         val healthy: Int = 0,
         val verified: Int = 0,
+        val blacklisted: Int = 0,
+        /** After the scan: how many went to the top list and how many to the reserve. */
+        val top: Int = 0,
+        val reserved: Int = 0,
         val network: NetKind = NetKind.WIFI,
         val lists: Map<Category, List<WgScan.Hit>> = emptyMap(),
+        val reserves: Map<Category, List<ReserveHit>> = emptyMap(),
+        val selected: Map<Category, String> = emptyMap(),
         val backups: Set<Category> = emptySet(),
         val result: String? = null,
         val failed: Boolean = false,
     ) {
         fun of(c: Category): List<WgScan.Hit> = lists[c].orEmpty()
+        fun reserveOf(c: Category): List<ReserveHit> = reserves[c].orEmpty()
+        /** The chosen server of [c]: the one picked by hand, else the best of the top list. */
+        fun chosen(c: Category): String? = selected[c] ?: of(c).firstOrNull()?.endpoint
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -100,9 +109,8 @@ object IpTest {
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
 
-    /** Stage 1's WireGuard handshakes: one account, one socket, this far apart (WgHello.stamp keeps them rising). */
-    private const val WG_GAP_MS = 10L
-    private const val STAGE0_WAIT_MS = 800
+    /** «the core said no» for a MASQUE gateway: its key, or nothing came through it. */
+    private val REFUSED = Regex("gateway key does not match|did not carry a request|unknown certificate", RegexOption.IGNORE_CASE)
 
     // ------------------------------------------------------------ pure parts (tested)
 
@@ -170,7 +178,9 @@ object IpTest {
         val store = EndpointStore.of(ctx).also { it.migrateLegacy() }
         val n = NetKind.of(ctx)
         return s.copy(network = n, lists = Category.entries.associateWith { store.list(it, n) },
-            backups = Category.entries.filter { store.backup(it, n).isNotEmpty() }.toSet())
+            reserves = Category.entries.associateWith { store.reserve(it, n) },
+            selected = Category.entries.mapNotNull { c -> store.selected(c, n)?.let { c to it } }.toMap(),
+            backups = Category.entries.filter { store.hasBackup(it, n) }.toSet())
     }
 
     /** The saved lists of this kind of network (the screens call it when they open). */
@@ -182,18 +192,19 @@ object IpTest {
     fun restoreBackup(ctx: Context, c: Category) {
         if (_state.value.running) return
         val ok = EndpointStore.of(ctx).restoreBackup(c, NetKind.of(ctx))
-        _state.value = refresh(ctx).copy(result = if (ok) "لیست قبلی برگشت" else "بکاپی نیست", failed = !ok)
+        _state.value = refresh(ctx).copy(result = if (ok) "لیست و مخزن قبلی برگشت" else "بکاپی نیست", failed = !ok)
     }
 
+    /** Empties [c]'s top list and reserve (the backup stays). */
     fun clear(ctx: Context, c: Category) {
         if (_state.value.running) return
         EndpointStore.of(ctx).clearCategory(c, NetKind.of(ctx))
-        _state.value = refresh(ctx).copy(result = "لیست پاک شد (بکاپ می‌ماند)", failed = false)
+        _state.value = refresh(ctx).copy(result = "لیست و مخزن این دسته پاک شد (بکاپ می‌ماند)", failed = false)
     }
 
-    /** Puts [hit] at the top of [c]: the gateway connect tries first. */
-    fun pick(ctx: Context, c: Category, hit: WgScan.Hit) {
-        EndpointStore.of(ctx).promote(c, NetKind.of(ctx), hit.endpoint)
+    /** Makes [endpoint] the server of [c] connect goes to first, exactly that one. */
+    fun pick(ctx: Context, c: Category, endpoint: String) {
+        EndpointStore.of(ctx).select(c, NetKind.of(ctx), endpoint)
         _state.value = refresh(ctx)
     }
 
@@ -208,7 +219,7 @@ object IpTest {
     fun start(ctx: Context, scan: ScanJob, given: List<String>? = null) {
         if (_state.value.running) return
         _state.value = refresh(ctx).copy(running = true, job = scan, stage = 0, openPorts = emptyList(), portsAsked = 0,
-            done = 0, total = 0, answered = 0, healthy = 0, verified = 0, result = null, failed = false)
+            done = 0, total = 0, answered = 0, healthy = 0, verified = 0, blacklisted = 0, top = 0, reserved = 0, result = null, failed = false)
         job = scope.launch {
             val line = try {
                 run(ctx, scan, given)
@@ -236,26 +247,29 @@ object IpTest {
         return ip.takeIf { runCatching { EndpointPools.ipToLong(it) }.isSuccess }
     }
 
-    /** One probe of [scan]'s kind to each endpoint; the round trip of each that answered. */
+    /** One probe of [scan]'s kind to each endpoint, paced; the round trip of each that answered. */
     private suspend fun probeAll(
-        scan: ScanJob, wg: WarpWg?, junk: GameJunk, endpoints: List<String>, timeoutMs: Int, gapMs: Long,
+        scan: ScanJob, wg: WarpWg?, junk: GameJunk, endpoints: List<String>, timeoutMs: Int, stage0: Boolean,
         onEach: (done: Int, answered: Int) -> Unit,
     ): Map<String, Int> = when (scan.proto) {
-        Proto.WG -> {
-            var answered = 0
-            var done = 0
-            WgScan.probe(wg!!, scan.disguise, endpoints, waitMs = timeoutMs.toLong(), gapMs = { gapMs }, junk = junk, onEach = { d, ok ->
-                if (ok) answered++ else done = d
-                onEach(done, answered)
-            })
+        Proto.WG -> Scanner.stage1(endpoints, if (stage0) Scanner.STAGE0_WORKERS else Scanner.WG_WORKERS, onEach) { ep ->
+            Scanner.wgHandshake(wg!!.config(ep, scan.disguise, junk = junk), ep, timeoutMs,
+                if (stage0) Scanner.WG_STAGE0_GAP_MS else Scanner.WG_STAGE1_GAP_MS)
         }
-        Proto.H3 -> Scanner.stage1(endpoints, Scanner.WORKERS, onEach) { Scanner.quicProbe(it, timeoutMs) }
-        Proto.H2 -> Scanner.stage1(endpoints, 48, onEach) { H2Scan.handshake(it.substringBeforeLast(':'), timeoutMs) }
+        Proto.H3 -> Scanner.stage1(endpoints, if (stage0) Scanner.STAGE0_WORKERS else Scanner.H3_WORKERS, onEach) { Scanner.quicProbe(it, timeoutMs) }
+        Proto.H2 -> Scanner.stage1(endpoints, if (stage0) Scanner.STAGE0_WORKERS else Scanner.H2_WORKERS, onEach) {
+            H2Scan.handshake(it.substringBeforeLast(':'), maxOf(timeoutMs, 1200))
+        }
     }
 
     private suspend fun run(ctx: Context, scan: ScanJob, given: List<String>?): String {
         val o = Prefs.options(ctx)
         val n = NetKind.of(ctx)
+        val c = scan.category
+        if (scan.route == Route.ZERO_TRUST && scan.proto != Proto.WG && ZeroTrust.masqueFile(ctx) == null) {
+            Engine.note("scan ${scan.label}: off: our core has no MASQUE certificate for the Zero Trust team (WireGuard only); the personal 198.x range is never used for Z")
+            error(ZeroTrust.Z_H3_OFF)
+        }
         val pools = EndpointPools.pools(scan.route, scan.proto)
         val wg: WarpWg? = when {
             scan.proto != Proto.WG -> null
@@ -266,91 +280,126 @@ object IpTest {
             }
         }
         val seed = seed(ctx, scan, wg)
-        val stage1Timeout = if (scan.proto == Proto.H2) 1500 else Scanner.STAGE1_TIMEOUT_MS
-        val sampleTimeout = if (scan.proto == Proto.H2) 2000 else 1000
 
         // ---- stage 0: which of the pool's ports this network lets through
         val asked = EndpointPools.discoveryTargets(pools, seed)
         progress { it.copy(stage = 0, done = 0, total = asked.size, portsAsked = pools.flatMap { p -> p.ports }.distinct().size) }
-        val zero = probeAll(scan, wg, o.gameJunk, asked, STAGE0_WAIT_MS, 5) { d, a -> progress { it.copy(done = d, answered = a) } }
+        val zero = probeAll(scan, wg, o.gameJunk, asked, Scanner.STAGE0_TIMEOUT_MS, stage0 = true) { d, a -> progress { it.copy(done = d, answered = a) } }
         val narrowed = EndpointPools.narrow(pools, zero.keys)
         val open = if (zero.isEmpty()) emptyList() else narrowed.flatMap { it.ports }.distinct()
         progress { it.copy(openPorts = open) }
         Engine.note("scan ${scan.label}: stage 0 open ports ${if (open.isEmpty()) "none (all ports kept)" else open.joinToString(",")}" +
             " of ${pools.flatMap { it.ports }.distinct().size}; ${zero.size} of ${asked.size} probes answered")
 
-        // ---- stage 1: the wide sample (or the pasted list)
+        // ---- stage 1: the base gateways, then the wide sample (or the pasted list)
         val targets = given?.map { if (':' in it) it else "$it:${if (scan.proto == Proto.WG) 2408 else 443}" }
-            ?.filter { EndpointPools.allows(scan.route, scan.proto, it) }?.distinct()?.shuffled()
-            ?: EndpointPools.stratified(narrowed, EndpointPools.budget(narrowed, scan.fast), seed)
+            ?.filter { c.allows(it) }?.distinct()?.shuffled()
+            ?: (EndpointPools.priorityTargets(narrowed, scan.proto, seed) +
+                EndpointPools.stratified(narrowed, EndpointPools.budget(narrowed, scan.fast), seed)).distinct().filter { it !in zero }
         if (given != null && targets.isEmpty()) error("هیچ‌کدام از آی‌پی‌ها در بازه‌ی این دسته نبود")
-        progress { it.copy(stage = 1, done = 0, total = targets.size, answered = 0) }
+        progress { it.copy(stage = 1, done = 0, total = targets.size) }
         val first = HashMap<String, Int>(zero.filterKeys { given == null })
-        first += probeAll(scan, wg, o.gameJunk, targets, stage1Timeout, WG_GAP_MS) { d, a -> progress { it.copy(done = d, answered = a) } }
+        val base = first.size
+        first += probeAll(scan, wg, o.gameJunk, targets, Scanner.STAGE1_TIMEOUT_MS, stage0 = false) { d, a -> progress { it.copy(done = d, answered = base + a) } }
         progress { it.copy(answered = first.size) }
         if (first.isEmpty()) {
             Engine.note("scan ${scan.label}: tested ${targets.size}; nothing answered")
             error("از ${fa(targets.size)} آدرس هیچ‌کدام جواب نداد")
         }
 
-        // ---- stage 2: five samples of the shortlist
-        val cands = Scanner.shortlist(first)
+        // ---- stage 2: five paced samples of the shortlist, loss > 20 % dropped
+        val cands = Scanner.shortlist(first, if (scan.fast) Scanner.SHORTLIST_FAST else Scanner.SHORTLIST)
         progress { it.copy(stage = 2, done = 0, total = cands.size) }
-        val measured: List<WgScan.Hit> = if (scan.proto == Proto.WG) {
-            val rtts = HashMap<String, MutableList<Int>>()
-            repeat(Scanner.SAMPLES) { round ->
-                WgScan.probe(wg!!, scan.disguise, cands.shuffled(), waitMs = sampleTimeout.toLong(), gapMs = { WG_GAP_MS }, junk = o.gameJunk)
-                    .forEach { (ep, ms) -> rtts.getOrPut(ep) { ArrayList() } += ms }
-                progress { it.copy(done = (round + 1) * cands.size / Scanner.SAMPLES, healthy = rtts.size) }
-                delay(60)
-            }
-            cands.mapNotNull { ep -> rtts[ep]?.let { Scanner.summarize(ep, it, Scanner.SAMPLES) } }
-        } else {
-            Scanner.stage2(cands, Scanner.SAMPLES, workers = 16, onEach = { d -> progress { it.copy(done = d) } }) { ep ->
-                if (scan.proto == Proto.H3) Scanner.quicProbe(ep, sampleTimeout) else H2Scan.handshake(ep.substringBeforeLast(':'), sampleTimeout)
+        val measured = Scanner.stage2(cands, Scanner.SAMPLES, Scanner.STAGE2_WORKERS, Scanner.PACING_MS, onEach = { d -> progress { it.copy(done = d) } }) { ep ->
+            when (scan.proto) {
+                Proto.WG -> Scanner.wgHandshake(wg!!.config(ep, scan.disguise, junk = o.gameJunk), ep, 1000, Scanner.WG_STAGE2_GAP_MS)
+                Proto.H3 -> Scanner.quicProbe(ep, 1000)
+                Proto.H2 -> H2Scan.handshake(ep.substringBeforeLast(':'), 2000)
             }
         }
-        val ranked = Scanner.rank(measured.filter { it.lossPct < 100 }).take(Scanner.KEEP).map { it.copy(tag = scan.tag) }
+        val sick = measured.filter { it.lossPct > EndpointStore.MAX_LOSS }.map { it.endpoint }.toSet()
+        var ranked = Scanner.healthy(measured).map { it.copy(tag = scan.tag) }
         progress { it.copy(healthy = ranked.size) }
-        if (ranked.isEmpty()) error("${fa(first.size)} آدرس یک بار جواب داد ولی در سنجش دوباره همه افت داشتند")
+        Engine.note("scan ${scan.label}: stage 2 measured ${measured.size}; healthy ${ranked.size}; dropped (loss > ${EndpointStore.MAX_LOSS}%) ${sick.size}")
 
-        // ---- stage 3: our core's real tunnel to the best few, and their city
+        // ---- stage 3: our core's real tunnel to the best ones; MASQUE's refused ones blacklisted
         val file = when {
-            scan.route == Route.ZERO_TRUST -> ZeroTrust.team(ctx)?.let { "team-$it.json" }
+            scan.route == Route.ZERO_TRUST -> if (scan.proto == Proto.WG) ZeroTrust.team(ctx)?.let { "team-$it.json" } else ZeroTrust.masqueFile(ctx)?.name
             scan.proto == Proto.WG -> Kanki.WG
             else -> Kanki.MASQUE
         }
         val checked = HashMap<String, String>()
-        val pick = toVerify(ranked, scan.verifyCount)
+        val black = LinkedHashSet<String>()
+        val masque = scan.proto != Proto.WG
         if (!Kanki.available()) Engine.note("scan ${scan.label}: our core is not loaded; no core check")
         else if (file == null || Kanki.account(ctx, file) == null) Engine.note("scan ${scan.label}: no ${file ?: "team"} account; no core check")
         else {
-            progress { it.copy(stage = 3, done = 0, total = pick.size) }
             val awg = if (!scan.disguise) null else o.gameJunk.let { k ->
                 JSONObject().put("jc", k.jc).put("jmin", k.jmin).put("jmax", k.jmax).put("i", JSONArray(Kanki.SIGNATURES))
             }
             val kind = when (scan.proto) { Proto.WG -> "wg"; Proto.H3 -> "h3"; Proto.H2 -> "h2" }
-            for ((i, h) in pick.withIndex()) {
+            // the best of every /24 first, then the rest; MASQUE goes on past refused ones (up to three times as many)
+            val queue = ArrayDeque(toVerify(ranked, ranked.size))
+            val limit = if (masque) scan.verifyCount * 3 else scan.verifyCount
+            var tried = 0
+            progress { it.copy(stage = 3, done = 0, total = minOf(scan.verifyCount, queue.size)) }
+            while (queue.isNotEmpty() && checked.size < scan.verifyCount && tried < limit) {
+                val h = queue.removeFirst()
+                tried++
                 val p = Kanki.probe(ctx, file, kind, h.endpoint, awg, timeoutS = 12)
                 if (p != null && p.colo.isNotBlank()) {
                     checked[h.endpoint] = p.colo.uppercase()
                     Engine.note("scan ${scan.label}: ${h.endpoint} → ${p.colo} (core check)")
-                } else Engine.note("scan ${scan.label}: ${h.endpoint} did not carry a request (core check)")
-                progress { it.copy(done = i + 1, verified = checked.size) }
+                } else {
+                    val why = Kanki.lastProbeError
+                    if (masque && blacklistable(why)) {
+                        black += h.endpoint
+                        Engine.note("scan ${scan.label}: ${h.endpoint} blacklisted ($why); next candidate")
+                    } else Engine.note("scan ${scan.label}: ${h.endpoint} did not carry a request (core check: $why)")
+                }
+                progress { it.copy(done = checked.size, verified = checked.size, blacklisted = black.size) }
+            }
+            // 162.159.199.x joins MASQUE's pool only once our core carried a request through it with this key
+            if (masque && scan.route == Route.PERSONAL && !EndpointPools.masque199Verified && !scan.fast) {
+                val probe199 = "${EndpointPools.MASQUE_199}.1:443"
+                val p = Kanki.probe(ctx, file, kind, probe199, null, timeoutS = 12)
+                if (p != null && p.colo.isNotBlank()) {
+                    Prefs.setMasque199(ctx, true)
+                    Engine.note("scan ${scan.label}: $probe199 → ${p.colo}: 162.159.199.0/24 verified with the MASQUE key; added to the MASQUE pool")
+                } else Engine.note("scan ${scan.label}: $probe199 not verified (${Kanki.lastProbeError}); 199.x stays out of the pool")
             }
         }
+        ranked = ranked.filter { it.endpoint !in black }
         val store = EndpointStore.of(ctx)
         val known = Category.entries.flatMap { store.list(it, n) }.filter { it.colo.isNotBlank() }
             .sortedByDescending { it.verified }.groupBy { range(it.endpoint) }.mapValues { it.value.first().colo }
         val final = withCities(ranked, checked, known)
-        val other = if (scan.category == Category.NORMAL_WG) store.list(scan.category, n).filter { o2 -> final.none { it.endpoint == o2.endpoint } } else emptyList()
-        store.save(scan.category, n, final + other)
+        val cityOf = final.filter { it.colo.isNotBlank() }.groupBy { range(it.endpoint) }.mapValues { it.value.first().colo } + known.filterKeys { true }
+        val alive = reserveFrom(first, final.map { it.endpoint }.toSet() + sick + black) { ep -> cityOf[range(ep)].orEmpty() }
+        val top = store.save(c, n, final, alive)
+        val reserved = store.reserve(c, n).size
+        progress { it.copy(top = top.size, reserved = reserved) }
         Engine.note("scan ${scan.label}: stage 0 open ports ${open.size}; tested ${targets.size}; stage 1 answered ${first.size};" +
-            " stage 2 healthy ${ranked.size}; verified by our core ${checked.size}; cities ${final.count { it.colo.isNotBlank() }}")
+            " stage 2 healthy ${ranked.size}; dropped ${sick.size}; blacklisted ${black.size}; verified by our core ${checked.size};" +
+            " saved top ${top.size} + reserve $reserved; cities ${final.count { it.colo.isNotBlank() }}")
+        if (top.isEmpty() && reserved == 0) error("${fa(first.size)} آدرس یک بار جواب داد ولی در سنجش دوباره همه افت بیشتر از ۲۰٪ داشتند")
         val cc = final.map { it.country }.filter { it.isNotBlank() && it != "??" }.distinct().size
-        return "${fa(ranked.size)} سالم از ${fa(first.size)} جواب" + (if (checked.isNotEmpty()) " · ${fa(checked.size)} تایید هسته" else "") +
+        return summary(first.size, top.size, reserved) + (if (checked.isNotEmpty()) " · ${fa(checked.size)} تایید هسته" else "") +
             (if (cc > 0) " · ${fa(cc)} کشور" else "")
     }
+
+    /** «۲۹۵۹ زنده · ۵۰ برتر + ۲۹۰۹ در مخزن ذخیره». */
+    fun summary(alive: Int, top: Int, reserve: Int): String = "${fa(alive)} زنده · ${fa(top)} برتر + ${fa(reserve)} در مخزن ذخیره"
+
+    /** Whether the core's [error] for a MASQUE gateway means «never this one»: a wrong key, or nothing came through it. */
+    fun blacklistable(error: String): Boolean = REFUSED.containsMatchIn(error)
+
+    /**
+     * The reserve of a scan: every gateway that answered ([first]: endpoint → round trip) but is not
+     * on the top list, not lossy and not blacklisted ([skip]), fastest first, with its range's city.
+     */
+    fun reserveFrom(first: Map<String, Int>, skip: Set<String>, city: (String) -> String): List<ReserveHit> =
+        first.entries.filter { it.key !in skip }.sortedWith(compareBy({ it.value }, { it.key })).map { ReserveHit(it.key, it.value, city(it.key)) }
 
     private const val FA = "۰۱۲۳۴۵۶۷۸۹"
     private fun fa(n: Int): String = n.toString().map { if (it in '0'..'9') FA[it - '0'] else it }.joinToString("")

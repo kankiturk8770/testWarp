@@ -99,20 +99,39 @@ class ShotsTest {
         val st = cafe.kankipro.warp.core.EndpointStore.of(ctx)
         val n = cafe.kankipro.warp.core.NetKind.of(ctx)
         st.clearCategory(c, n)
-        st.save(c, n, hits.toList())
+        // the reserve: live gateways of the same pool beyond the top list (round trip of their first answer)
+        val pool = hits.first().endpoint.substringBeforeLast('.')
+        val port = hits.first().endpoint.substringAfterLast(':')
+        val alive = (100..140).map { cafe.kankipro.warp.core.ReserveHit("$pool.$it:$port", 90 + it % 37, "") }
+        st.save(c, n, hits.toList(), alive)
         cafe.kankipro.warp.core.IpTest.load(ctx)
     }
 
     private fun h(ep: String, ping: Int, j: Int, loss: Int, colo: String, tag: String, ok: Boolean = false) =
         cafe.kankipro.warp.core.WgScan.Hit(ep, ping, j, loss, colo, ok, tag)
 
-    private fun gamerSample() = save(cafe.kankipro.warp.core.Category.GAME_NORMAL,
+    private fun gamerSample() = save(cafe.kankipro.warp.core.Category.GAME_NORMAL_WG,
         h("188.114.97.3:4500", 74, 3, 0, "FRA", "AWG", true), h("162.159.192.7:2408", 61, 6, 0, "IST", "AWG", true),
         h("162.159.195.40:1701", 95, 9, 0, "DUS", "AWG"), h("188.114.96.9:1002", 88, 12, 0, "IST", "AWG"),
         h("188.114.99.4:8854", 78, 4, 0, "MXP", "AWG", true), h("188.114.98.21:2408", 132, 15, 20, "VIE", "AWG"),
         h("162.159.195.9:500", 118, 15, 0, "", "AWG"))
 
-    @Test fun gamer() { gamerSample(); shot("7-gamer", ConnState(), options = Options(gamer = true)) }
+    @Test fun gamer() { gamerSample(); shot("7-gamer", ConnState(), options = Options(gamer = true, gameZ = false)) }
+
+    @Test fun gamerSheet() {
+        gamerSample()
+        shot("7b-gamer-sheet", ConnState(), options = Options(gamer = true, gameZ = false)) {
+            rule.onNodeWithText("سرور انتخابی").performClick()
+        }
+    }
+
+    @Test fun gamerEmpty() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val st = cafe.kankipro.warp.core.EndpointStore.of(ctx)
+        st.clearCategory(cafe.kankipro.warp.core.Category.GAME_NORMAL_WG, cafe.kankipro.warp.core.NetKind.of(ctx))
+        cafe.kankipro.warp.core.IpTest.load(ctx)
+        shot("7c-gamer-empty", ConnState(), options = Options(gamer = true, gameZ = false))
+    }
 
     private fun normalSample() {
         save(cafe.kankipro.warp.core.Category.NORMAL_H3,
@@ -149,11 +168,19 @@ class ShotsTest {
 
     @Test fun gamerSettings() = shot("5b-gamer-settings", ConnState(), Tab.SETTINGS, Options(gamer = true))
 
+    @Test fun settingsAccount() = shot("5d-settings-account", ConnState(), Tab.SETTINGS) {
+        rule.onNodeWithText("DNS").performClick()
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("تنظیمات گیمر").performClick()
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("اکانت و پشتیبان").performClick()
+    }
+
     @Test fun log() {
         Engine.clearLog()
         listOf("try 1/3: MASQUE · HTTP/2", "17:20:01 [+] loaded existing masque identity",
             "17:20:03 [+] using cloudflare edge 162.159.198.2:443", "verified via MASQUE · HTTP/2: 104.28.212.71 FRA warp=on")
             .forEach { Engine.note(it) }
-        shot("6-log", ConnState(), Tab.LOG)
+        shot("6-log", ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H2, gateway = "162.159.198.2:443", startedAt = 0), Tab.LOG)
     }
 }

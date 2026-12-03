@@ -29,14 +29,33 @@ import kotlin.math.abs
  * The probes themselves are real packets of each protocol, below; nothing is assumed or made up.
  */
 object Scanner {
-    const val STAGE1_TIMEOUT_MS = 500
+    // ---- stage 0: which ports this network lets through (a few base addresses, every port)
+    const val STAGE0_WORKERS = 24
+    const val STAGE0_TIMEOUT_MS = 600
+    // ---- stage 1: the wide look, one probe each. Paced, never one burst: a phone's NAT and its UDP
+    // buffer drop what arrives at once, and the server's flood guard drops a key's handshakes that
+    // come closer than about 20 ms apart (so WireGuard's sends pass one pacer, [WG_STAGE1_GAP_MS]).
+    const val STAGE1_TIMEOUT_MS = 550
+    const val WG_WORKERS = 30
+    /** QUIC probes are 1200 bytes each: fewer at a time. */
+    const val H3_WORKERS = 22
+    const val H2_WORKERS = 24
+    const val WG_STAGE0_GAP_MS = 8L
+    const val WG_STAGE1_GAP_MS = 21L
+    // ---- stage 2: five real samples per gateway, a few gateways at a time, the samples of one
+    // gateway [PACING_MS] apart; for WireGuard each sample from a new source port with a new sender
+    // index and a later TAI64N time, so no replay or flood guard can drop samples 2..5.
+    const val STAGE2_WORKERS = 8
+    const val PACING_MS = 300L
+    const val WG_STAGE2_GAP_MS = 25L
     const val MAX_WORKERS = 64
-    /** Workers of stage 1 for the probes that each wait on their own socket (QUIC, TLS). */
-    const val WORKERS = 56
+    /** Kept for the old callers: stage 1's QUIC/TLS workers. */
+    const val WORKERS = H3_WORKERS
     const val SAMPLES = 5
-    /** How many of stage 1's answers stage 2 measures, and how many a list keeps. */
-    const val SHORTLIST = 60
-    const val KEEP = 40
+    /** How many of stage 1's answers stage 2 measures (quick, full), and how many the top list keeps. */
+    const val SHORTLIST_FAST = 56
+    const val SHORTLIST = 72
+    const val KEEP = EndpointStore.TOP
 
     /** The reserved QUIC version of the probe (RFC 9000 §15: 0x?a?a?a?a never names a real one). */
     const val PROBE_VERSION = 0x0a0a0a0a
@@ -55,15 +74,6 @@ object Scanner {
         val sorted = first.entries.sortedWith(compareBy({ it.value }, { it.key })).map { it.key }
         val perRange = sorted.groupBy { it.substringBeforeLast(':').substringBeforeLast('.') }.values.map { it.first() }
         return (perRange + sorted).distinct().take(n)
-    }
-
-    /** How many endpoints the first stage looks at and how many go on to the second. */
-    data class Budget(val wide: Int, val keep: Int)
-
-    /** Quick: an even quota from each subnet and port; full: a wide spread of the same pool. */
-    fun budget(fast: Boolean, route: Route, proto: Proto): Budget {
-        val size = EndpointPools.size(route, proto)
-        return if (fast) Budget(minOf(size, 600), 24) else Budget(minOf(size, 3000), 60)
     }
 
     /**
@@ -103,17 +113,18 @@ object Scanner {
     suspend fun stage2(
         endpoints: List<String>,
         samples: Int = SAMPLES,
-        workers: Int = 8,
+        workers: Int = STAGE2_WORKERS,
+        pacingMs: Long = PACING_MS,
         onEach: (Int) -> Unit = {},
         sample: suspend (String) -> Int?,
     ): List<WgScan.Hit> {
         val rtts = java.util.concurrent.ConcurrentHashMap<String, List<Int>>()
         stage1(endpoints, workers, { d, _ -> onEach(d) }) { ep ->
             val got = ArrayList<Int>()
-            repeat(samples) {
+            repeat(samples) { i ->
                 coroutineContext.ensureActive()
                 runCatching { sample(ep) }.getOrNull()?.let { got += it }
-                delay(40)
+                if (i < samples - 1) delay(pacingMs)
             }
             rtts[ep] = got
             got.minOrNull()
@@ -126,37 +137,46 @@ object Scanner {
         val avg = rtts.average().toInt()
         val jitter = if (rtts.size < 2) 0 else rtts.zipWithNext { a, b -> abs(a - b) }.average().toInt()
         val loss = ((sent - rtts.size).coerceAtLeast(0) * 100) / sent.coerceAtLeast(1)
-        return WgScan.Hit(ep, avg, jitter, loss)
+        return WgScan.Hit(ep, avg, jitter, loss, samples = sent)
     }
+
+    /** Only what may be saved as healthy: loss at most [EndpointStore.MAX_LOSS] %. */
+    fun healthy(hits: List<WgScan.Hit>): List<WgScan.Hit> = rank(hits.filter { it.lossPct <= EndpointStore.MAX_LOSS })
 
     // ------------------------------------------------------------ WireGuard
 
     private val wgSend = Mutex()
     @Volatile private var wgLast = 0L
 
-    /** Time between two handshakes of one account: sent at once, the server keeps one and drops the rest as replays. */
-    private const val WG_GAP_MS = 12L
+    /** What the last handshake used, for the log and the tests: its local port, sender index and time stamp. */
+    data class WgSent(val localPort: Int, val sender: Int, val stamp: ByteArray)
+
+    @Volatile var lastWgSent: WgSent? = null
+        private set
 
     /**
      * One real WireGuard handshake of the account in [cfg] to [endpoint]: the round trip of an answer
      * that proves it came from the server holding the account's peer (WgHello.answers), or null.
-     * Handshakes of every worker pass one lock, [WG_GAP_MS] apart, each with a later time stamp.
+     * Every call is a new socket (a new source port), a new random sender index and a TAI64N time
+     * later than any before (WgHello.stamp); the sends of every worker pass one pacer, [gapMs] apart.
      */
-    suspend fun wgHandshake(cfg: String, endpoint: String, timeoutMs: Int): Int? = withContext(Dispatchers.IO) {
+    suspend fun wgHandshake(cfg: String, endpoint: String, timeoutMs: Int, gapMs: Long = WG_STAGE1_GAP_MS): Int? = withContext(Dispatchers.IO) {
         val hello = WgHello.of(cfg) ?: return@withContext null
         val to = address(endpoint) ?: return@withContext null
         DatagramSocket().use { s ->
-            val (sent, t0) = wgSend.withLock {
-                val wait = wgLast + WG_GAP_MS - System.currentTimeMillis()
+            val out: Pair<WgHello.Sent, Long> = wgSend.withLock {
+                val wait = wgLast + gapMs - System.currentTimeMillis()
                 if (wait > 0) delay(wait)
-                val sent = hello.hello(WgHello.stamp())
+                val stamp = WgHello.stamp()
+                val sent = hello.hello(stamp, WgHello.nextSender())
+                lastWgSent = WgSent(s.localPort, sent.sender, stamp)
                 sent.junk.forEach { s.send(DatagramPacket(it, it.size, to)) }
                 val t0 = System.nanoTime()
                 s.send(DatagramPacket(sent.packet, sent.packet.size, to))
                 wgLast = System.currentTimeMillis()
-                sent to t0
+                Pair(sent, t0)
             }
-            receive(s, t0, timeoutMs) { data -> hello.answers(data, sent) }
+            receive(s, out.second, timeoutMs) { data -> hello.answers(data, out.first) }
         }
     }
 

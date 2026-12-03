@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
         // opened from Cloudflare's Zero Trust enrolment link: join, in gamer mode, on the settings tab
         val fromLink = zeroTrustLink(intent)
         if (fromLink && !options.gamer) { options = options.copy(gamer = true); Prefs.save(this, options) }
+        Prefs.loadMasque199(applicationContext)
         // every protocol's WARP account now, not when connecting
         lifecycleScope.launch { Engine.prepareAll(applicationContext) }
         setContent {
@@ -67,6 +68,7 @@ class MainActivity : ComponentActivity() {
                         onForget = {
                             lifecycleScope.launch { Engine.remakeAccount(applicationContext, options.transport) }
                         },
+                        onReserve = { fromReserve() },
                     )
                 }
             }
@@ -110,6 +112,21 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             withTimeoutOrNull(15_000) { Engine.state.first { it.phase == Phase.IDLE || it.phase == Phase.ERROR } }
             IpTest.start(applicationContext, job, list)
+        }
+    }
+
+    /**
+     * «اتصال از مخزن ذخیره»: connect from the reserve pool of the current mode's list, no scan (a
+     * running connection goes down first).
+     */
+    private fun fromReserve() {
+        val s = Engine.state.value
+        if (s.phase == Phase.RUNNING || s.phase == Phase.CONNECTING || s.phase == Phase.STOPPING) return
+        withVpn {
+            val o = Prefs.options(this)
+            if (o.gamer && Kanki.available()) WarpService.startGame(this, null, reserve = true)
+            else if (!o.gamer) WarpService.start(this, reserve = true)
+            else start()
         }
     }
 

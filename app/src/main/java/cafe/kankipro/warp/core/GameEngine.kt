@@ -80,9 +80,9 @@ object GameEngine {
 
     /** Makes [hit] this network's first gamer choice (the one connect uses); the scan engine is IpTest. */
     fun pick(ctx: Context, hit: WgScan.Hit) {
-        val c = Category.entries.firstOrNull { c -> c.key.startsWith("game") && IpTest.state.value.of(c).any { it.endpoint == hit.endpoint } }
-            ?: Category.GAME_NORMAL
-        IpTest.pick(ctx, c, hit)
+        val c = Category.entries.firstOrNull { c -> c.gamer && IpTest.state.value.of(c).any { it.endpoint == hit.endpoint } }
+            ?: Category.GAME_NORMAL_WG
+        IpTest.pick(ctx, c, hit.endpoint)
     }
 
     /** «wifi» or «cell:<operator>», so each network keeps its own best gateways. */
@@ -116,11 +116,14 @@ object GameEngine {
                 val id = WarpWg.load(ctx) ?: error(err ?: "اکانت WireGuard ساخته نشد")
                 Engine.update { it.copy(proven = 1, message = "انتخاب بهترین دروازه برای بازی…") }
                 val net = networkKey(ctx)
-                var hits = Prefs.gameHits(ctx, net)
+                val store = EndpointStore.of(ctx).also { it.migrateLegacy() }
+                val kind = EndpointStore.netOf(net)
+                var hits = store.list(Category.GAME_NORMAL_WG, kind)
                 if (endpoint == null && hits.isEmpty()) {
                     Engine.update { it.copy(message = "اسکن دروازه‌ها برای بازی…") }
-                    hits = WgScan.scan(id, transport == Transport.AMNEZIA, wide = 300, keep = 6, samples = 5)
-                    if (hits.isNotEmpty()) Prefs.saveGameHits(ctx, net, hits.take(6))
+                    hits = Scanner.healthy(WgScan.scan(id, transport == Transport.AMNEZIA, wide = 300, keep = 6, samples = 5))
+                        .filter { Category.GAME_NORMAL_WG.allows(it.endpoint) }
+                    if (hits.isNotEmpty()) store.save(Category.GAME_NORMAL_WG, kind, hits)
                 }
                 // The chosen one first, then the next best of this network's list: if one fails the
                 // tunnel test, the next is tried at once (up to four), no tap needed.
@@ -168,7 +171,7 @@ object GameEngine {
                         }) }
                     // Zero Trust's gateway answers only plain WireGuard handshakes (checked on a phone), so no Amnezia junk there
                     Prefs.options(ctx).let { o ->
-                        up(ctx, acct.config(ep, transport == Transport.AMNEZIA && (!acct.team || ztDisguise), mtu = o.gameMtu, dns = DnsStore.servers(ctx, o.dnsId), junk = o.gameJunk))
+                        up(ctx, acct.config(ep, transport == Transport.AMNEZIA && (!acct.team || ztDisguise), mtu = o.mtuFor(transport), dns = DnsStore.servers(ctx, o.dnsId), junk = o.gameJunk))
                     }
                     Engine.update { it.copy(proven = 2, message = "دست دادن با کلادفلر…") }
                     // Gateway proven = data came back from it; internet proven = a real request answered.
@@ -186,7 +189,7 @@ object GameEngine {
                 val out0 = egress ?: error("هیچ‌کدام از ${tries.size} دروازه از داخل تونل جواب نداد؛ دوباره «اسکن» بزن")
                 val out = out0.copy(pingMs = Probe.dnsPing() ?: out0.pingMs)
                 // The one that worked goes to the top of this network's list.
-                hits.firstOrNull { it.endpoint == used }?.let { IpTest.pick(ctx, Category.GAME_NORMAL, it) }
+                if (used.isNotBlank()) EndpointStore.of(ctx).promote(Category.GAME_NORMAL_WG, EndpointStore.netOf(net), used, out.pingMs.toInt(), out.colo)
                 val ep = used
                 // Say what really connected: Amnezia only when the engine took the config with its junk packets.
                 val actual = when {

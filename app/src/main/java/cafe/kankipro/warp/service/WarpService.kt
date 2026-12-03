@@ -32,6 +32,10 @@ import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Phase
 import cafe.kankipro.warp.core.Prefs
 import cafe.kankipro.warp.core.Probe
+import cafe.kankipro.warp.core.Failover
+import cafe.kankipro.warp.core.NetWatch
+import cafe.kankipro.warp.core.WarpWg
+import cafe.kankipro.warp.core.GameJunk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +62,7 @@ class WarpService : VpnService() {
     @Volatile private var tun: ParcelFileDescriptor? = null
     private var worker: Job? = null
     private var watch: Job? = null
+    @Volatile private var netWatch: NetWatch? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -66,7 +71,8 @@ class WarpService : VpnService() {
                 foreground("در حال اتصال…")
                 if (worker?.isActive != true) {
                     val options = Prefs.options(this)
-                    worker = scope.launch { bringUp(options) }
+                    val reserve = intent.getBooleanExtra(EXTRA_RESERVE, false)
+                    worker = scope.launch { bringUp(options, reserve) }
                 }
             }
             ACTION_GAME -> {
@@ -74,16 +80,18 @@ class WarpService : VpnService() {
                 if (worker?.isActive != true) {
                     val options = Prefs.options(this)
                     val endpoint = intent.getStringExtra(EXTRA_ENDPOINT)
-                    worker = scope.launch { bringUpGame(options, endpoint) }
+                    val reserve = intent.getBooleanExtra(EXTRA_RESERVE, false)
+                    worker = scope.launch { bringUpGame(options, endpoint, reserve) }
                 }
             }
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun bringUp(options: Options) {
+    private suspend fun bringUp(options: Options, fromReserve: Boolean = false) {
         val mine = session.incrementAndGet()
         fun alive() = session.get() == mine
+        Prefs.loadMasque199(this)
         Engine.resetStats()
         Engine.update { it.copy(phase = Phase.CONNECTING, proven = 0, error = null, egress = null,
             gateway = "", message = "آماده کردن تونل گوشی…", gamer = false) }
@@ -104,7 +112,7 @@ class WarpService : VpnService() {
                     if (hevStarted) {
                         Engine.stopHev(); Engine.stopCore(); hevStarted = false; aetherFd = null
                     }
-                    val err = tryKanki(mine, c, i) ?: return
+                    val err = tryKanki(mine, c, i, fromReserve && i == 0) ?: return
                     if (!alive()) return
                     lastError = err
                     Engine.note("${c.transport.title}: $err")
@@ -209,7 +217,7 @@ class WarpService : VpnService() {
      * addresses (the core hands the phone's packets to Cloudflare as they are), then a real request
      * through the tunnel. Null when connected, else why not.
      */
-    private suspend fun tryKanki(mine: Int, c: Options, i: Int): String? {
+    private suspend fun tryKanki(mine: Int, c: Options, i: Int, fromReserve: Boolean = false): String? {
         fun alive() = session.get() == mine
         val t = c.transport
         if (!Kanki.has(this, t)) {
@@ -223,17 +231,18 @@ class WarpService : VpnService() {
             else -> Kanki.WG
         }) ?: return "اکانت خوانده نشد"
         if (!alive()) return null
-        val pinned = c.pins[t]?.takeIf { c.pinnable }
-        val peers = Kanki.peers(this, c) {
-            Engine.update { it.copy(message = "پیدا کردن دروازه‌ای که از این شبکه جواب بدهد…") }
+        val pinned = c.pins[t]?.takeIf { c.pinnable && !fromReserve }
+        Engine.update { it.copy(message = if (fromReserve) "اتصال از مخزن ذخیره…" else "دروازه‌های ذخیره‌شده‌ی همین شبکه…") }
+        val peers = Kanki.peers(this, c, fromReserve) {
+            Engine.update { it.copy(message = "لیست ذخیره خالی یا بی‌جواب؛ اسکن سریع…") }
         }
         if (!alive()) return null
-        Engine.update { it.copy(gateway = pinned.orEmpty(), message = "روشن کردن هسته…") }
-        val pfd = openKankiTun(c, acc, c.mtuFor(c.transport))
+        Engine.update { it.copy(gateway = pinned ?: peers.firstOrNull().orEmpty(), message = "روشن کردن هسته…") }
+        val pfd = openKankiTun(c, acc, c.tunMtu(c.transport))
         val coreFd = pfd.dup().detachFd()
         // the core owns coreFd from here, and closes it even when it fails to start
         Kanki.start(Kanki.config(this, c, coreFd, peers))?.let { return it }
-        Engine.update { it.copy(proven = 1, message = if (pinned != null) "اتصال فقط به آی‌پی ثابت $pinned…" else "امتحان دروازه‌ها…") }
+        Engine.update { it.copy(proven = 1, message = if (pinned != null) "اتصال فقط به آی‌پی انتخابی $pinned…" else "امتحان دروازه‌ها…") }
         val budget = when {
             pinned != null -> PIN_PROBE_MS
             c.iran -> if (i == 0) IRAN_FIRST_MS else IRAN_NEXT_MS
@@ -252,7 +261,7 @@ class WarpService : VpnService() {
                 Engine.update { it.copy(gateway = st.gateway, proven = maxOf(it.proven, 2),
                     message = if (st.ready) it.message else "امتحان دروازه ${st.gateway}…") }
             }
-            if (!st.ready) { delay(250); continue }
+            if (!st.ready) { delay(150); continue }
             tries++
             Engine.update { it.copy(proven = 3, message = if (tries > 1) "آزمایش تونل، بار $tries…" else "فرستادن یک درخواست واقعی از داخل تونل…") }
             val egress = Probe.traceOnce(c.port, 2500, tries - 1)
@@ -260,7 +269,10 @@ class WarpService : VpnService() {
             if (!alive()) return null
             Prefs.rememberGood(this, t)
             Kanki.remember(this, t, st.gateway)
-            val actual = Kanki.persian(st.detail).ifBlank { t.title } + (st.level.takeIf { it.isNotBlank() && it != "off" }?.let { " · آشغال $it" } ?: "")
+            Kanki.settle(this, st.gateway, egress.pingMs.toInt(), egress.colo)
+            if (t == Transport.AMNEZIA && st.level.isNotBlank()) Prefs.rememberAwgLevel(this, gamer = false, level = st.level)
+            val actual = Kanki.persian(st.detail).ifBlank { t.title } +
+                (st.level.takeIf { it.isNotBlank() && it != "off" && it !in WG_LEVELS }?.let { " · آشغال $it" } ?: "")
             Engine.note("verified via ${t.title} (${st.gateway}): ${egress.ip} ${egress.colo} warp=${egress.warp}")
             Engine.note("✓ وصل با: $actual")
             Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
@@ -272,23 +284,30 @@ class WarpService : VpnService() {
         Kanki.pumpLog()
         Kanki.stop()
         Kanki.pumpLog()
+        Kanki.settle(this, null)
+        // a remembered «junk» that did not pass: the next connect starts with the full disguise again
+        if (t == Transport.AMNEZIA) Prefs.forgetAwgLevel(this, gamer = false)
         return when {
             st.error.isNotBlank() -> st.error
-            pinned != null -> "آی‌پی ثابت $pinned جواب نداد؛ «آی‌پی سفید» را دوباره بزن یا «حذف» کن"
+            pinned != null -> "آی‌پی انتخابی $pinned جواب نداد؛ در «تست آی‌پی» دیگری بزن یا «خودکار» کن"
             st.ready -> "تونل باز شد ولی از داخلش جوابی نیامد"
             else -> "هیچ دروازه‌ای جواب نداد"
         }
     }
 
     /**
-     * The gamer mode on our own core: WireGuard or Amnezia straight to a gateway (the chosen one,
-     * this network's best saved ones, then a quick scan), the team's account first when there is
-     * one. If our core cannot carry it, the old game engine (amneziawg) takes over as before.
+     * The gamer mode on our own core, only ever from its own list (Category.gamer: WireGuard /
+     * Amnezia or Masque H3, personal WARP or «مسیر Z», this kind of network): the server picked by
+     * hand first, exactly that one; then the top 50; then the reserve pool, a batch at a time with
+     * one live probe each (Failover), no new scan. The gateway that carried it goes to the front of
+     * the top list, the ones that did not to the end of the reserve. The core's own «last gateway»
+     * memory is off for the gamer (Kanki.gameConfig), so the normal user's is never used here.
      */
-    private suspend fun bringUpGame(o: Options, endpoint: String?) {
+    private suspend fun bringUpGame(o: Options, endpoint: String?, fromReserve: Boolean = false) {
         val mine = session.incrementAndGet()
         fun alive() = session.get() == mine
         val t = o.gameTransport
+        Prefs.loadMasque199(this)
         watch?.cancel()
         Kanki.stop()
         Engine.resetStats()
@@ -298,50 +317,61 @@ class WarpService : VpnService() {
         try {
             val h3 = t == Transport.MASQUE_H3
             val proto = if (h3) Proto.H3 else Proto.WG
-            Kanki.ensure(this, if (h3) Transport.MASQUE_H3 else Transport.WIREGUARD)
+            val team = ZeroTrust.team(this)?.takeIf { Kanki.account(this, "team-$it.json") != null }
+            val z = o.gameZ && team != null
+            if (z && h3 && ZeroTrust.masqueFile(this) == null) error(ZeroTrust.Z_H3_OFF)
+            val cat = Category.gamer(t, z)
+            if (!z) Kanki.ensure(this, if (h3) Transport.MASQUE_H3 else Transport.WIREGUARD)
                 ?.let { error("اکانت ${if (h3) "MASQUE" else "WireGuard"} ساخته نشد: $it") }
-            val net = GameEngine.networkKey(this)
-            val store = EndpointStore.of(this)
-            val kind = NetKind.of(this)
-            val saved = if (h3) (store.list(Category.GAME_H3, kind) + store.list(Category.NORMAL_H3, kind)).map { it.endpoint }
-                else Prefs.gameHits(this, net).map { it.endpoint }
-            var tries = (listOfNotNull(endpoint) + saved).distinct().take(4)
-            if (tries.isEmpty()) {
-                Engine.update { it.copy(message = "اسکن دروازه‌ها برای بازی…") }
-                tries = Kanki.peers(this, o.copy(transport = t, pins = emptyMap())) {}.take(6)
+            val file = when {
+                z && h3 -> ZeroTrust.masqueFile(this)!!.name
+                z -> "team-$team.json"
+                h3 -> Kanki.MASQUE
+                else -> Kanki.WG
             }
-            // our core has Zero Trust only over WireGuard: MASQUE in the gamer mode is personal WARP
-            // «مسیر Z» on and a team joined: the team's account first, personal WARP if it does not pass
-            val team = if (h3 || !o.gameZ) null else ZeroTrust.team(this)?.takeIf { Kanki.account(this, "team-$it.json") != null }
-            // the Z scan's verified list, for the team's account only (its pool is its own)
-            val zSaved = if (team == null) emptyList() else store.list(Category.GAME_Z, kind).map { it.endpoint }
-            val accounts = listOfNotNull(team?.let { "team-$it.json" to " · Zero Trust ($it)" }) +
-                ((if (h3) Kanki.MASQUE else Kanki.WG) to "")
+            val acc = Kanki.account(this, file) ?: error("اکانت این مسیر خوانده نشد")
+            val label = if (z) " · مسیر Z" else ""
+            val kind = NetKind.of(this)
+            val store = EndpointStore.of(this)
+            val selected = if (fromReserve) null else (endpoint ?: store.selected(cat, kind))?.takeIf { cat.allows(it) }
+            val top = if (fromReserve) emptyList() else store.list(cat, kind)
+            val order = Failover.order(selected, top, store.reserve(cat, kind), cat::allows)
+            Engine.note("game: ${cat.key}@${kind.key}: selected ${selected ?: "-"}, top ${top.size}, reserve ${store.reserve(cat, kind).size}" +
+                (if (fromReserve) " (from the reserve)" else ""))
+            val wg = if (proto == Proto.WG) WarpWg.load(java.io.File(Kanki.dir(this), file)) else null
+            val cfg: ((String) -> String)? = wg?.let { w -> { ep: String -> w.config(ep, t == Transport.AMNEZIA, junk = o.gameJunk) } }
             var last: String? = null
-            for ((file, label) in accounts) {
+            if (order.isEmpty()) {
+                // nothing saved for this list: the account's own gateway, and for personal WARP a quick scan by our core
+                Engine.update { it.copy(message = "لیست این مسیر خالی است؛ اسکن سریع…") }
+                val peers = (listOfNotNull(acc.endpoint.takeIf { it.isNotBlank() }) +
+                    (if (z) emptyList() else Kanki.peers(this, o.copy(transport = t, pins = emptyMap())) {}))
+                    .filter { cat.allows(it) }.distinct().take(Failover.TO_CORE)
+                if (peers.isEmpty()) error("لیست سرورهای این مسیر خالی است؛ در «تست آی‌پی» اسکن کن")
+                last = gameAttempt(mine, o, t, cat, file, acc, peers, label) ?: return
+            } else for ((b, batch) in Failover.batches(order).withIndex()) {
                 if (!alive()) return
-                val acc = Kanki.account(this, file) ?: continue
-                // the team's own gateway first (Cloudflare gives each team one)
-                // each account only on its own ranges (a team on 162.159.193.x, personal never there),
-                // the account's own gateway always first
-                val route = if (label.isNotEmpty()) Route.ZERO_TRUST else Route.PERSONAL
-                val peers = (listOfNotNull(acc.endpoint.takeIf { it.isNotBlank() }) + (if (label.isNotEmpty()) zSaved.take(4) else emptyList()) + tries)
-                    .filter { EndpointPools.allows(route, proto, it) }.distinct()
-                if (peers.isEmpty()) { last = "هیچ دروازه‌ای در بازه‌ی این اکانت نیست"; continue }
-                if (label.isNotEmpty()) Engine.note("game (kanki): trying$label first")
-                Engine.update { it.copy(message = if (label.isNotEmpty()) "روشن کردن موتور بازی با Zero Trust…" else "روشن کردن موتور بازی…",
-                    gateway = peers.firstOrNull().orEmpty(), proven = 1) }
-                val pfd = openKankiTun(o, acc, if (o.mtu in Options.MTU_MIN..Options.MTU_MAX) o.mtu else o.gameMtu)
-                val coreFd = pfd.dup().detachFd()
-                val refused = Kanki.start(Kanki.gameConfig(this, o, coreFd, peers, file))
-                if (refused != null) { last = refused; continue }
-                val err = awaitKanki(mine, o, t, 40_000L, label) ?: return
+                if (b >= MAX_GAME_BATCHES) break
+                val peers = if (batch.first().source == Failover.Source.SELECTED) {
+                    Engine.update { it.copy(message = "اتصال به سرور انتخابی ${batch.first().endpoint}…") }
+                    batch.map { it.endpoint }
+                } else {
+                    Engine.update { it.copy(message = if (batch.any { it.source == Failover.Source.RESERVE }) "اتصال هوشمند از مخزن ذخیره…" else "امتحان ۵۰ برتر…") }
+                    val rtt = Failover.probeLive(proto, batch.map { it.endpoint }, cfg)
+                    val dead = batch.map { it.endpoint }.filter { it !in rtt }
+                    store.demote(cat, kind, dead)
+                    Engine.note("game: batch ${b + 1}: ${rtt.size} of ${batch.size} live")
+                    Failover.live(batch, rtt)
+                }
+                if (peers.isEmpty()) continue
+                val err = gameAttempt(mine, o, t, cat, file, acc, peers, label) ?: return
                 last = err
                 Engine.note("game (kanki)$label: $err")
+                if (batch.first().source != Failover.Source.SELECTED) store.demote(cat, kind, peers)
+                else Engine.note("game: the selected server ${peers.first()} did not connect; on to the list")
             }
             if (!alive()) return
-            // No fallback to the old amneziawg engine here: it is a second Go runtime and next to
-            // our core it closes the whole app (0.15.0 on the phone).
+            if (t == Transport.AMNEZIA) Prefs.forgetAwgLevel(this, gamer = true)
             Engine.note("game: our core did not connect (${last ?: "?"})")
             shutdown("حالت بازی وصل نشد: ${last ?: "هیچ دروازه‌ای جواب نداد"}")
         } catch (e: CancellationException) {
@@ -351,11 +381,22 @@ class WarpService : VpnService() {
         }
     }
 
+    /** One start of our core for the gamer with exactly [peers]; null when connected, else why not. */
+    private suspend fun gameAttempt(mine: Int, o: Options, t: Transport, cat: Category, file: String, acc: Kanki.Account, peers: List<String>, label: String): String? {
+        Kanki.stop()
+        Engine.update { it.copy(gateway = peers.first(), proven = 1) }
+        val pfd = openKankiTun(o, acc, o.tunMtu(t))
+        val coreFd = pfd.dup().detachFd()
+        Kanki.start(Kanki.gameConfig(this, o, coreFd, peers, file))?.let { return it }
+        val budget = (peers.size * 7_000L + 6_000L).coerceAtMost(40_000L)
+        return awaitKanki(mine, o, t, budget, label, cat)
+    }
+
     /**
      * Waits for our core to be ready and for a real request through the tunnel (the gamer's
-     * check: Cloudflare's trace and a DNS ping). Null when connected, else why not.
+     * check: Cloudflare's trace through the core's SOCKS port). Null when connected, else why not.
      */
-    private suspend fun awaitKanki(mine: Int, o: Options, t: Transport, budget: Long, label: String): String? {
+    private suspend fun awaitKanki(mine: Int, o: Options, t: Transport, budget: Long, label: String, cat: Category): String? {
         fun alive() = session.get() == mine
         val deadline = SystemClock.elapsedRealtime() + budget
         var st = Kanki.status()
@@ -368,7 +409,7 @@ class WarpService : VpnService() {
                 Engine.update { it.copy(gateway = st.gateway, proven = maxOf(it.proven, 2),
                     message = if (st.ready) it.message else "دست دادن با ${st.gateway}…") }
             }
-            if (!st.ready) { delay(250); continue }
+            if (!st.ready) { delay(150); continue }
             Engine.update { it.copy(proven = 3, message = "فرستادن یک درخواست واقعی از داخل تونل…") }
             val egress = Probe.traceOnce(o.port, 2500, 0)
             if (egress == null) { delay(300); continue }
@@ -378,9 +419,9 @@ class WarpService : VpnService() {
             val actual = Kanki.persian(st.detail).ifBlank { t.title } + label
             Engine.note("game (kanki): verified ${st.gateway}: ${egress.ip} ${egress.colo}")
             Engine.note("✓ وصل با: $actual")
-            // the gateway that carried it goes to the top of its list
-            EndpointStore.of(this).list(Category.GAME_NORMAL, NetKind.of(this)).firstOrNull { it.endpoint == st.gateway }
-                ?.let { IpTest.pick(this, Category.GAME_NORMAL, it) }
+            // the gateway that carried it goes to the front of its own list (from the reserve too)
+            EndpointStore.of(this).promote(cat, NetKind.of(this), st.gateway, ping.toInt(), egress.colo)
+            if (t == Transport.AMNEZIA && st.level.isNotBlank()) Prefs.rememberAwgLevel(this, gamer = true, level = st.level)
             Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
                 egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime(), gamer = true) }
             foreground("حالت بازی · ${egress.colo}")
@@ -398,7 +439,8 @@ class WarpService : VpnService() {
         val old = tun
         val b = Builder()
             .setSession("Kanki Warp")
-            .setMtu(mtu)
+            // never under 1280 (Options.tunMtu): the kernel refuses the IPv6 address on a smaller TUN
+            .setMtu(maxOf(Options.TUN_MIN, mtu))
             .addAddress(acc.v4.substringBefore('/'), 32)
             .addRoute("0.0.0.0", 0)
         if (acc.v6.isNotBlank()) {
@@ -417,6 +459,8 @@ class WarpService : VpnService() {
 
     private fun startKankiWatch(mine: Int, o: Options, game: Boolean = false) {
         watch?.cancel()
+        netWatch?.close()
+        val nw = NetWatch(this).also { netWatch = it }
         watch = scope.launch {
             var tick = 0
             var lastUp = 0L
@@ -424,6 +468,17 @@ class WarpService : VpnService() {
             var lastState = "ready"
             while (isActive && session.get() == mine) {
                 Kanki.pumpLog()
+                // Wi-Fi ↔ mobile data: the old network's sockets are dead; up again at once from the new network's lists
+                if (nw.changed()) {
+                    Engine.note("network changed to ${nw.kind()?.key ?: "?"}: rebinding from its saved lists")
+                    Engine.update { it.copy(phase = Phase.CONNECTING, proven = 1, message = "شبکه عوض شد؛ وصل کردن دوباره با دروازه‌های همین شبکه…") }
+                    val fresh = Prefs.options(this@WarpService)
+                    worker = scope.launch {
+                        Kanki.stop()
+                        if (game) bringUpGame(fresh, null) else bringUp(fresh)
+                    }
+                    return@launch
+                }
                 val st = Kanki.status()
                 if (st.ended) {
                     shutdown(st.error.ifBlank { "هسته متوقف شد" })
@@ -456,7 +511,7 @@ class WarpService : VpnService() {
         runCatching { tun?.close() }
         val b = Builder()
             .setSession("Kanki Warp")
-            .setMtu(o.mtuFor(o.transport))
+            .setMtu(o.tunMtu(o.transport))
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
             .addAddress("fdfe:dcba:9876::1", 126)
@@ -505,6 +560,8 @@ class WarpService : VpnService() {
             error = error, message = "") }
         error?.let { Engine.note("error: $it") }
         watch?.cancel()
+        netWatch?.close()
+        netWatch = null
         val w = worker
         worker = null
         scope.launch {
@@ -570,15 +627,21 @@ class WarpService : VpnService() {
         const val ACTION_STOP = "cafe.kankipro.warp.STOP"
         const val ACTION_GAME = "cafe.kankipro.warp.GAME"
         const val EXTRA_ENDPOINT = "endpoint"
+        const val EXTRA_RESERVE = "reserve"
+        /** The Amnezia/WireGuard profile names our core reports as its «level» (not junk levels of MASQUE). */
+        private val WG_LEVELS = setOf("full", "junk", "plain", "noize")
+        /** How many batches of a gamer list are walked before giving up (16 each: 128 gateways). */
+        private const val MAX_GAME_BATCHES = 8
 
-        /** The gamer mode on our core (when it loaded); [endpoint] is the gateway picked by hand, if any. */
-        fun startGame(ctx: Context, endpoint: String?) {
+        /** The gamer mode on our core (when it loaded); [endpoint] is the gateway picked by hand, if any; [reserve]: from the reserve pool. */
+        fun startGame(ctx: Context, endpoint: String?, reserve: Boolean = false) {
             ctx.startForegroundService(Intent(ctx, WarpService::class.java).setAction(ACTION_GAME)
-                .apply { endpoint?.let { putExtra(EXTRA_ENDPOINT, it) } })
+                .apply { endpoint?.let { putExtra(EXTRA_ENDPOINT, it) }; putExtra(EXTRA_RESERVE, reserve) })
         }
 
-        fun start(ctx: Context) {
-            ctx.startForegroundService(Intent(ctx, WarpService::class.java).setAction(ACTION_START))
+        /** The normal mode; [reserve]: «اتصال از مخزن ذخیره», straight from the reserve pool of the chosen protocol. */
+        fun start(ctx: Context, reserve: Boolean = false) {
+            ctx.startForegroundService(Intent(ctx, WarpService::class.java).setAction(ACTION_START).putExtra(EXTRA_RESERVE, reserve))
         }
 
         fun stop(ctx: Context) {

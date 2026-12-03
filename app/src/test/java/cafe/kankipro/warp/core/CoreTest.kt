@@ -251,12 +251,12 @@ class CoreTest {
         val am = Options(transport = Transport.AMNEZIA, noize = Noize.LIGHT).toArgs("/x")
         assertEquals(1, am.count { it == "--noize" })
         assertEquals("light", am[am.indexOf("--noize") + 1])
-        // defaults add nothing new; Iran mode cuts in 40-byte pieces
+        // defaults add nothing new but QUIC v2 off; Iran mode cuts in 40-byte pieces
         val d = Options(transport = Transport.MASQUE_H2).toArgs("/x")
-        assertTrue("--fragment-size" !in d && "--masque-sni" !in d && "--ech" !in d && "--no-quic-v2" !in d)
+        assertTrue("--fragment-size" !in d && "--masque-sni" !in d && "--ech" !in d && "--no-quic-v2" in d)
         val ir = Options(iran = true).toArgs("/x")
         assertEquals("40", ir[ir.indexOf("--fragment-size") + 1])
-        val o = Options(frag = Frag.LARGE, noize = Noize.OFF, gameJunk = GameJunk.HEAVY, gameMtu = 1420, ech = true)
+        val o = Options(frag = Frag.LARGE, noize = Noize.OFF, gameJunk = GameJunk.HEAVY, mtu = 1420, ech = true)
         assertEquals(o, Options.fromJson(o.toJson()))
     }
 

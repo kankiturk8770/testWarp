@@ -113,15 +113,17 @@ fun App(
     onForget: () -> Unit,
     initialTab: Tab = Tab.HOME,
     onScan: (ScanJob, List<String>?) -> Unit = { _, _ -> },
+    /** «اتصال از مخزن ذخیره»: connect from the current list's reserve pool, no scan. */
+    onReserve: () -> Unit = {},
 ) {
     var tab by remember { mutableStateOf(initialTab) }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Column(Modifier.fillMaxSize().background(K.night)) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
-                    Tab.HOME -> Home(options, onOptions, onToggle, onScan) { tab = Tab.IPTEST }
-                    Tab.IPTEST -> IpTestScreen(options, onOptions, onScan)
-                    Tab.SETTINGS -> Settings(options, onOptions, onForget)
+                    Tab.HOME -> Home(options, onOptions, onToggle, onScan, onReserve) { tab = Tab.IPTEST }
+                    Tab.IPTEST -> IpTestScreen(options, onOptions, onScan, onReserve)
+                    Tab.SETTINGS -> SettingsScreen(options, onOptions, onForget)
                     Tab.LOG -> LogScreen(options)
                 }
             }
@@ -158,77 +160,102 @@ private fun NavBar(tab: Tab, gamer: Boolean, onTab: (Tab) -> Unit) {
 // ---------------------------------------------------------------- home
 
 @Composable
-private fun Home(options: Options, onOptions: (Options) -> Unit, onToggle: () -> Unit, onScan: (ScanJob, List<String>?) -> Unit, onIpTest: () -> Unit) {
+private fun Home(
+    options: Options, onOptions: (Options) -> Unit, onToggle: () -> Unit, onScan: (ScanJob, List<String>?) -> Unit,
+    onReserve: () -> Unit, onIpTest: () -> Unit,
+) {
     val s by Engine.state.collectAsState()
+    val ctx = LocalContext.current
+    val lists by IpTest.state.collectAsState()
+    LaunchedEffect(Unit) { IpTest.load(ctx) }
     val running = s.phase == Phase.RUNNING
     val free = s.phase == Phase.IDLE || s.phase == Phase.ERROR
     val gamer = if (running || s.phase == Phase.CONNECTING) s.gamer else options.gamer
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // top bar: wordmark, and Iran mode for the normal user
-        Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Text(
-                    "KANKI WARP",
-                    style = T.title.copy(fontSize = 15.sp, letterSpacing = 3.sp, textDirection = TextDirection.Ltr),
-                    color = K.champagne,
-                )
+    var sheet by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text("KANKI WARP", style = T.title.copy(fontSize = 15.sp, letterSpacing = 3.sp, textDirection = TextDirection.Ltr), color = K.champagne)
+                }
+                Spacer(Modifier.weight(1f))
+                if (!gamer && options.iran) Badge("حالت ایران", K.ok)
             }
-            Spacer(Modifier.weight(1f))
-            if (!gamer && options.iran) Badge("حالت ایران", K.ok)
-        }
-        ModeSwitch(options.gamer, free) { onOptions(options.copy(gamer = it)) }
-        Spacer(Modifier.height(10.dp))
-        StatusStrip(s, options.copy(gamer = gamer))
-        Spacer(Modifier.height(16.dp))
-        Portal(s.copy(gamer = gamer), 208.dp, onToggle)
-        Spacer(Modifier.height(12.dp))
-        Status(s, options)
-        if (s.phase == Phase.CONNECTING || s.phase == Phase.ERROR) {
+            ModeSwitch(options.gamer, free) { onOptions(options.copy(gamer = it)) }
+            Spacer(Modifier.height(10.dp))
+            StatusStrip(s, options.copy(gamer = gamer))
+            Spacer(Modifier.height(18.dp))
+            Portal(s.copy(gamer = gamer), 208.dp, onToggle)
             Spacer(Modifier.height(12.dp))
-            Pipeline(s.copy(gamer = gamer))
+            Status(s, options, lists)
+            if (s.phase == Phase.CONNECTING || s.phase == Phase.ERROR) {
+                Spacer(Modifier.height(12.dp))
+                Pipeline(s.copy(gamer = gamer))
+            }
+            Spacer(Modifier.height(16.dp))
+            if (running) {
+                InfoGrid(s)
+                Spacer(Modifier.height(14.dp))
+            }
+            if (gamer) GamerControls(options, free, onOptions, lists, onScan) { sheet = true }
+            else ProtocolGrid(options, free, onOptions, lists, onReserve)
+            Spacer(Modifier.height(20.dp))
         }
-        Spacer(Modifier.height(16.dp))
-        if (running) {
-            InfoGrid(s)
-            Spacer(Modifier.height(14.dp))
+        if (sheet && gamer) {
+            val z = gameZ(options, ctx)
+            val cat = cafe.kankipro.warp.core.Category.gamer(options.gameTransport, z)
+            ServerSheet(
+                cat = cat, lists = lists, z = z, enabled = free,
+                onClose = { sheet = false },
+                onPick = { IpTest.pick(ctx, cat, it.endpoint); sheet = false },
+                onReserve = { sheet = false; onReserve() },
+                onIpTest = { sheet = false; onIpTest() },
+            )
         }
-        if (gamer) GamerPanel(options, free, onOptions, onScan, onIpTest) else ProtocolGrid(options, free, onOptions)
-        Spacer(Modifier.height(20.dp))
     }
 }
 
-/** One compact line under the mode switch: the network, the DNS, and the protocol or server picked. */
+/** «مسیر Z» is on: the switch is on and a Zero Trust team is joined. */
+internal fun gameZ(o: Options, ctx: Context): Boolean = o.gameZ && ZeroTrust.team(ctx) != null
+
+/** One line, never two: the network, the DNS in use, and the route (gamer) or protocol (normal). */
 @Composable
 private fun StatusStrip(s: ConnState, options: Options) {
     val ctx = LocalContext.current
     val st by IpTest.state.collectAsState()
     val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId).name }
+    val z = options.gamer && gameZ(options, ctx)
     val what = when {
-        s.phase == Phase.RUNNING && s.gateway.isNotBlank() -> s.gateway
-        options.gamer -> options.gameTransport.let { if (it == Transport.MASQUE_H3) "Masque H3" else it.title } +
-            (if (options.gameZ && ZeroTrust.team(ctx) != null && options.gameTransport != Transport.MASQUE_H3) " · Z" else "")
-        else -> shortName(options.transport) + (options.pins[options.transport]?.let { " · $it" } ?: "")
+        options.gamer -> if (z) "مسیر Z" else "مسیر عادی"
+        s.phase == Phase.RUNNING && s.transport != null -> shortName(s.transport)
+        options.iran -> "حالت ایران"
+        else -> shortName(options.transport)
     }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(K.wine).border(1.dp, K.wineLine, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+        Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(12.dp)).background(K.wine).border(1.dp, K.wineLine, RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StripItem(Modifier.weight(1f), Ic.wifi, st.network.title)
-        StripItem(Modifier.weight(1f), Ic.shield, "DNS $dns")
-        StripItem(Modifier.weight(1.3f), Ic.bolt, what, ltr = true)
+        StripItem(Modifier.weight(1f), Ic.wifi, st.network.title, K.rose)
+        StripDivider()
+        StripItem(Modifier.weight(1f), Ic.shield, "DNS $dns", K.ok)
+        StripDivider()
+        StripItem(Modifier.weight(1f), if (options.gamer) Ic.gamepad else Ic.bolt, what, if (z) K.z else if (options.gamer) K.amber else K.gold)
     }
 }
 
 @Composable
-private fun StripItem(modifier: Modifier, icon: ImageVector, text: String, ltr: Boolean = false) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = K.rose, modifier = Modifier.size(13.dp))
+private fun StripDivider() = Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(14.dp).background(K.wineLine))
+
+@Composable
+private fun StripItem(modifier: Modifier, icon: ImageVector, text: String, tint: Color) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(4.dp))
-        Text(text, style = T.small.copy(fontSize = 11.sp, textDirection = if (ltr) TextDirection.Ltr else TextDirection.Rtl), color = K.champagne)
+        Text(text, style = T.small.copy(fontSize = 11.sp), color = K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -259,9 +286,9 @@ private fun ModeSwitch(gamer: Boolean, enabled: Boolean, onPick: (Boolean) -> Un
     }
 }
 
-/** Under the button: the state in one word, then where the connection goes (or is going). */
+/** Under the button: the state in one word, then where the connection goes (or is going): city, ping, jitter. */
 @Composable
-private fun Status(s: ConnState, options: Options) {
+private fun Status(s: ConnState, options: Options, lists: IpTest.State) {
     val ctx = LocalContext.current
     val title = when (s.phase) {
         Phase.RUNNING -> "وصل"
@@ -282,24 +309,25 @@ private fun Status(s: ConnState, options: Options) {
             Text(clock(((now - s.startedAt) / 1000).coerceAtLeast(0)), style = T.mono.copy(fontSize = 18.sp), color = K.ok)
             Spacer(Modifier.height(2.dp))
             Text(destination(s.egress?.colo, s.egress?.pingMs?.toInt()) + "  ·  " + s.actual.ifBlank { s.transport?.title.orEmpty() },
-                style = T.small, color = K.rose, textAlign = TextAlign.Center)
+                style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Phase.CONNECTING -> Text(s.message, style = T.small, color = K.rose, textAlign = TextAlign.Center)
-        Phase.ERROR -> Text(s.error.orEmpty(), style = T.small, color = K.rose, textAlign = TextAlign.Center)
+        Phase.CONNECTING -> Text(s.message, style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Phase.ERROR -> Text(s.error.orEmpty(), style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
         else -> {
-            // what the button will connect to
             val line = if (options.gamer) {
-                val lists by IpTest.state.collectAsState()
-                LaunchedEffect(Unit) { IpTest.load(ctx) }
-                val z = options.gameZ && ZeroTrust.team(ctx) != null
-                val top = lists.of(ScanJob.gamer(options.gameTransport, z, fast = true).category).firstOrNull()
-                if (top == null) "اول مسیر بازی را اسکن کن" else destination(top.colo, top.pingMs) + "  ·  ${options.gameTransport.title}"
+                val cat = cafe.kankipro.warp.core.Category.gamer(options.gameTransport, gameZ(options, ctx))
+                val ep = lists.chosen(cat)
+                val top = lists.of(cat).firstOrNull { it.endpoint == ep }
+                when {
+                    top != null -> destination(top.colo, top.pingMs) + "  ·  لرزش ${fa(top.jitterMs)}"
+                    lists.reserveOf(cat).isNotEmpty() -> "${fa(lists.reserveOf(cat).size)} آی‌پی در مخزن ذخیره"
+                    else -> "اول سرورهای گیم را اسکن کن"
+                }
             } else {
-                val pin = options.pins[options.transport]
-                if (options.iran) "حالت ایران · MASQUE · HTTP/2 ← Amnezia ← Gool ← Psiphon"
-                else options.transport.title + (pin?.let { "  ·  آی‌پی ثابت" + (options.pinPing[options.transport]?.let { " $it ms" } ?: "") } ?: "")
+                if (options.iran) "حالت ایران · Masque H2 ← Amnezia ← Gool ← Psiphon"
+                else shortName(options.transport) + (options.pins[options.transport]?.let { "  ·  آی‌پی انتخابی" } ?: "  ·  خودکار")
             }
-            Text(line, style = T.small, color = K.rose, textAlign = TextAlign.Center)
+            Text(line, style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -443,42 +471,50 @@ private val GRID = listOf(
 )
 
 /**
- * The normal user's protocols. The pencil sets a fixed IP by hand (or a tap on a row of «تست آی‌پی»);
- * without one the core finds a gateway itself.
+ * The normal user's protocols: no pencils. A gateway picked in «تست آی‌پی» shows as a small
+ * «آی‌پی انتخابی» tag on its card, with one tap back to automatic; when the chosen protocol's
+ * reserve pool has gateways, one tap connects from it.
  */
 @Composable
-private fun ProtocolGrid(options: Options, enabled: Boolean, onOptions: (Options) -> Unit) {
-    var editing by remember { mutableStateOf<Transport?>(null) }
+private fun ProtocolGrid(options: Options, enabled: Boolean, onOptions: (Options) -> Unit, lists: IpTest.State, onReserve: () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         GRID.forEach { row ->
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { t -> ProtoTile(Modifier.weight(1f).fillMaxHeight(), t, options, enabled, onOptions) { editing = t } }
+                row.forEach { t -> ProtoTile(Modifier.weight(1f).fillMaxHeight(), t, options, enabled, onOptions) }
             }
         }
-        ProtoTile(Modifier.fillMaxWidth(), Transport.PSIPHON, options, enabled, onOptions, wide = true) {}
-    }
-    editing?.let { t ->
-        PinDialog(t, options.pins[t], onClose = { editing = null }) { ep ->
-            onOptions(if (ep == null) options.copy(pins = options.pins - t, pinPing = options.pinPing - t)
-                else options.copy(pins = options.pins + (t to ep), pinPing = options.pinPing - t))
-            editing = null
+        ProtoTile(Modifier.fillMaxWidth(), Transport.PSIPHON, options, enabled, onOptions, wide = true)
+        val cat = cafe.kankipro.warp.core.Category.normal(options.transport)
+        val reserve = cat?.let { lists.reserveOf(it).size } ?: 0
+        if (reserve > 0 && !options.iran) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(K.ok.copy(alpha = 0.08f))
+                    .border(1.dp, K.ok.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                    .clickable(enabled = enabled, onClick = onReserve).heightIn(min = 44.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Ic.inbox, null, tint = K.ok, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("اتصال از مخزن ذخیره", style = T.strong.copy(fontSize = 13.sp), color = K.ok, modifier = Modifier.weight(1f), maxLines = 1)
+                Badge("${fa(reserve)} آی‌پی", K.ok)
+            }
         }
     }
 }
 
 @Composable
-private fun ProtoTile(modifier: Modifier, t: Transport, options: Options, enabled: Boolean, onOptions: (Options) -> Unit, wide: Boolean = false, onEdit: () -> Unit) {
+private fun ProtoTile(modifier: Modifier, t: Transport, options: Options, enabled: Boolean, onOptions: (Options) -> Unit, wide: Boolean = false) {
     val iranLocked = options.iran
     val on = t == options.transport && !iranLocked
     val inIran = iranLocked && t in Options.IRAN
     val pin = options.pins[t]
     val color = if (wide) K.warn else K.gold
     Column(
-        modifier.heightIn(min = if (wide) 52.dp else 70.dp).clip(RoundedCornerShape(16.dp))
+        modifier.heightIn(min = if (wide) 50.dp else 68.dp).clip(RoundedCornerShape(16.dp))
             .background(if (on) color.copy(alpha = 0.12f) else K.wine)
             .border(if (on) 1.5.dp else 1.dp, when { on -> color; inIran -> K.ok.copy(alpha = 0.6f); else -> K.wineLine }, RoundedCornerShape(16.dp))
             .clickable(enabled = enabled && !iranLocked) { onOptions(options.copy(transport = t)) }
-            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -486,71 +522,31 @@ private fun ProtoTile(modifier: Modifier, t: Transport, options: Options, enable
                 Icon(Ic.globe, null, tint = if (on) color else K.rose, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
             }
-            Column(Modifier.weight(1f)) {
-                Text(if (wide) "Psiphon · حالت اضطراری" else shortName(t), style = T.strong.copy(fontSize = 14.sp), color = if (on) color else K.champagne)
-                Text(if (wide) "شبکه‌ی خود Psiphon، روی Aether" else short(t), style = T.small.copy(fontSize = 11.sp), color = K.rose)
-            }
-            if (t in Options.PINNABLE) {
-                Box(
-                    Modifier.size(36.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onEdit),
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Ic.edit, "آی‌پی ثابت", tint = if (pin != null) K.gold else K.rose, modifier = Modifier.size(16.dp)) }
+            Text(if (wide) "Psiphon · حالت اضطراری" else shortName(t), style = T.strong.copy(fontSize = 14.sp),
+                color = if (on) color else K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (wide) {
+                Spacer(Modifier.width(8.dp))
+                Text("بی کلادفلر", style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1)
             }
         }
-        if (pin != null) {
+        if (!wide) Text(short(t), style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (pin != null && !wide) {
             Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                options.pinPing[t]?.let { Badge("$it ms", pingColor(it)); Spacer(Modifier.width(4.dp)) }
-                Text(pin, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.champagne)
+            Row(
+                Modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.14f))
+                    .clickable(enabled = enabled) { onOptions(options.copy(pins = options.pins - t, pinPing = options.pinPing - t)) }
+                    .padding(start = 6.dp, end = 4.dp, top = 1.dp, bottom = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("آی‌پی انتخابی", style = T.small.copy(fontSize = 10.sp), color = color, maxLines = 1)
+                Spacer(Modifier.width(3.dp))
+                Icon(Ic.close, "خودکار", tint = color, modifier = Modifier.size(11.dp))
             }
         }
     }
 }
 
 internal fun percent(done: Int, total: Int) = if (total <= 0) "۰٪" else fa((done * 100 / total).coerceIn(0, 100)) + "٪"
-
-/** «ip:port», IPv4 or [IPv6]. */
-private val ENDPOINT = Regex("""^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+])\:\d{1,5}$""")
-
-/** Type or paste a fixed IP for [t]; «خودکار» removes it and the core finds one itself. */
-@Composable
-internal fun PinDialog(t: Transport, current: String?, onClose: () -> Unit, onSave: (String?) -> Unit) {
-    var text by remember { mutableStateOf(current.orEmpty()) }
-    val clean = text.trim()
-    val valid = ENDPOINT.matches(clean) && clean.substringAfterLast(':').toInt() in 1..65535
-    AlertDialog(
-        onDismissRequest = onClose,
-        containerColor = K.wine,
-        title = { Text("آی‌پی ثابت · ${t.title}", style = T.strong, color = K.champagne) },
-        text = {
-            Column {
-                Text("آی‌پی:پورت را بنویس یا از «تست آی‌پی» کپی کن. خالی = خودکار (برنامه خودش پیدا می‌کند).",
-                    style = T.small, color = K.rose)
-                Spacer(Modifier.height(10.dp))
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    OutlinedTextField(
-                        text, { text = it }, singleLine = true,
-                        placeholder = { Text("162.159.198.2:443", color = K.rose.copy(alpha = 0.6f)) },
-                        textStyle = T.strong.copy(textDirection = TextDirection.Ltr, color = K.champagne),
-                        isError = clean.isNotEmpty() && !valid,
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (clean.isNotEmpty() && !valid) Text("شکلش درست نیست؛ مثل 162.159.198.2:443", style = T.small, color = K.ember)
-            }
-        },
-        confirmButton = {
-            TextButton({ onSave(clean) }, enabled = valid) { Text("ذخیره", style = T.strong, color = if (valid) K.gold else K.rose) }
-        },
-        dismissButton = {
-            Row {
-                if (current != null) TextButton({ onSave(null) }) { Text("خودکار", style = T.strong, color = K.ember) }
-                TextButton(onClose) { Text("بستن", style = T.strong, color = K.champagne) }
-            }
-        },
-    )
-}
 
 @Composable
 internal fun Badge(text: String, color: Color) {
@@ -569,295 +565,114 @@ internal fun SmallButton(text: String, color: Color, enabled: Boolean, onClick: 
 }
 
 /**
- * The gamer: the engine as capsules (and «مسیر Z» beside them once a team is joined), the quick scan
- * bar, then one list of servers, country tabs on top, best first (loss 0 → ping → jitter).
+ * The gamer's controls under the button, nothing of the scanner: the engine as capsules, «مسیر Z»
+ * beside them once a team is joined, and one card with the chosen server (a tap opens the list).
  */
 @Composable
-private fun GamerPanel(options: Options, enabled: Boolean, onOptions: (Options) -> Unit, onScan: (ScanJob, List<String>?) -> Unit, onIpTest: () -> Unit) {
+private fun GamerControls(options: Options, enabled: Boolean, onOptions: (Options) -> Unit, lists: IpTest.State, onScan: (ScanJob, List<String>?) -> Unit, onOpen: () -> Unit) {
     val ctx = LocalContext.current
-    val st by IpTest.state.collectAsState()
-    LaunchedEffect(Unit) { IpTest.load(ctx) }
-    val team = remember(st.lists) { ZeroTrust.team(ctx) }
+    val team = remember(lists.lists) { ZeroTrust.team(ctx) }
     val t = options.gameTransport
-    val zPossible = team != null && t != Transport.MASQUE_H3
-    val z = zPossible && options.gameZ
+    val z = team != null && options.gameZ
     val launch = scanLauncher(onScan)
-    val accent = if (z) K.z else K.amber
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                PillRow(listOf(Transport.WIREGUARD to "WireGuard", Transport.AMNEZIA to "Amnezia", Transport.MASQUE_H3 to "Masque H3"), t, K.amber, enabled) {
-                    onOptions(options.copy(gameTransport = it))
-                }
-            }
-            if (zPossible) {
+        PillRow(listOf(Transport.WIREGUARD to "WireGuard", Transport.AMNEZIA to "Amnezia", Transport.MASQUE_H3 to "Masque H3"), t, if (z) K.z else K.amber, enabled) {
+            onOptions(options.copy(gameTransport = it))
+        }
+        if (team != null) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(19.dp)).background(if (z) K.z.copy(alpha = 0.14f) else K.wine)
+                    .border(1.dp, if (z) K.z else K.wineLine, RoundedCornerShape(19.dp))
+                    .clickable(enabled = enabled) { onOptions(options.copy(gameZ = !options.gameZ)) }
+                    .heightIn(min = 44.dp).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Ic.lock, null, tint = if (z) K.z else K.rose, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
-                Row(
-                    Modifier.clip(RoundedCornerShape(19.dp)).background(if (z) K.z.copy(alpha = 0.16f) else K.wine)
-                        .border(1.dp, if (z) K.z else K.wineLine, RoundedCornerShape(19.dp))
-                        .clickable(enabled = enabled) { onOptions(options.copy(gameZ = !options.gameZ)) }
-                        .heightIn(min = 38.dp).padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("مسیر Z", style = T.strong.copy(fontSize = 13.sp), color = if (z) K.z else K.champagne)
-                    Spacer(Modifier.width(6.dp))
-                    Switch(z, null, enabled = enabled, modifier = Modifier.size(width = 36.dp, height = 20.dp),
-                        colors = SwitchDefaults.colors(checkedTrackColor = K.z, checkedThumbColor = K.champagne, uncheckedTrackColor = K.wineLine))
-                }
+                Text("مسیر Z", style = T.strong.copy(fontSize = 14.sp), color = if (z) K.z else K.champagne)
+                Spacer(Modifier.width(6.dp))
+                Text(if (z) "سرورهای Zero Trust" else "خاموش", style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1,
+                    modifier = Modifier.weight(1f), overflow = TextOverflow.Ellipsis)
+                Switch(z, null, enabled = enabled, modifier = Modifier.size(width = 40.dp, height = 22.dp),
+                    colors = SwitchDefaults.colors(checkedTrackColor = K.z, checkedThumbColor = K.champagne, uncheckedTrackColor = K.wineLine, uncheckedThumbColor = K.rose, uncheckedBorderColor = K.wineLine))
             }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionButton("اسکن عادی", Ic.radar, K.amber, filled = !z, enabled = !st.running, modifier = Modifier.weight(1f)) {
-                if (z) onOptions(options.copy(gameZ = false))
-                launch(ScanJob.gamer(t, false, fast = true), null)
-            }
-            if (zPossible) ActionButton("اسکن Z", Ic.lock, K.z, filled = z, enabled = !st.running, modifier = Modifier.weight(1f)) {
-                if (!z) onOptions(options.copy(gameZ = true))
-                launch(ScanJob.gamer(t, true, fast = true), null)
-            }
-            ActionButton("تست آی‌پی", Ic.globe, K.rose, filled = false, enabled = true, modifier = Modifier.weight(1f), onClick = onIpTest)
-        }
-        Spacer(Modifier.height(10.dp))
-        ScanProgress(st, accent)
-        Spacer(Modifier.height(10.dp))
-        val category = ScanJob.gamer(t, z, fast = true).category
-        ServerList(
-            hits = st.of(category), category = category, accent = accent, enabled = enabled && !st.running,
-            hasBackup = category in st.backups, empty = "هنوز سروری نیست؛ «اسکن عادی» را بزن",
-            onRestore = { IpTest.restoreBackup(ctx, category) }, onClear = { IpTest.clear(ctx, category) },
-        ) { IpTest.pick(ctx, category, it) }
-    }
-}
-
-/** One line of text in the settings, kept left-to-right (codes and addresses), saved when it loses focus or Done. */
-@Composable
-private fun TextOption(label: String, value: String, hint: String, enabled: Boolean, onSave: (String) -> Unit) {
-    var text by remember(value) { mutableStateOf(value) }
-    Section(label) {
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            OutlinedTextField(
-                text, { text = it; onSave(it) }, singleLine = true, enabled = enabled,
-                placeholder = { Text(hint, color = K.rose.copy(alpha = 0.6f)) },
-                textStyle = T.strong.copy(textDirection = TextDirection.Ltr, color = K.champagne),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
-private fun Radio(on: Boolean, color: Color = K.gold) {
-    Box(
-        Modifier.size(16.dp).clip(CircleShape)
-            .border(2.dp, if (on) color else K.wineLine, CircleShape)
-            .padding(4.dp).clip(CircleShape).background(if (on) color else Color.Transparent)
-    )
-}
-
-// ------------------------------------------------------------ settings
-
-@Composable
-private fun Settings(options: Options, onOptions: (Options) -> Unit, onForget: () -> Unit) {
-    val s by Engine.state.collectAsState()
-    val ctx = LocalContext.current
-    val locked = s.phase == Phase.CONNECTING || s.phase == Phase.RUNNING
-    var confirm by remember { mutableStateOf(false) }
-    val account by Engine.account.collectAsState()
-    val busy = account?.startsWith("در حال") == true
-    val info = remember(account, busy) { Engine.accountInfo(ctx) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Text("تنظیمات", style = T.title, color = K.champagne)
-        if (locked) Text("برای تغییر، اول قطع کن", style = T.small, color = K.warn)
-        Spacer(Modifier.height(14.dp))
-        val on = !locked
-
-        Group("همه‌ی حالت‌ها", Ic.globe, K.champagne, null) {
-            Section("DNS") { DnsCard(options.dnsId, on) { onOptions(options.copy(dnsId = it)) } }
-            Section("MTU تونل") { Choice(Options.MTU_CHOICES, options.mtu.takeIf { it in Options.MTU_CHOICES } ?: 0, { if (it == 0) "خودکار" else fa(it) }, on) { onOptions(options.copy(mtu = it)) } }
-            Hint("خودکار: ۱۲۸۰ برای یک لایه، ۱۱۸۰ برای Gool و MIM (تونل داخل تونل). عدد دستی برای همه‌ی حالت‌ها، گیمر هم.")
-            Section("نوع آی‌پی") { Choice(IpFamily.entries, options.ip, { it.title }, on) { onOptions(options.copy(ip = it)) } }
-            Toggle("DNS رمزشده (DoH) داخل تونل", options.doh, on) { onOptions(options.copy(doh = it)) }
-            Hint("پرسش‌های DNS گوشی با HTTPS به کلادفلر می‌رود؛ هیچ DNS بی‌رمزی بیرون نمی‌رود. فقط با هسته‌ی کانکی.")
-        }
-
-        Group("کاربر عادی", Ic.shield, K.gold, "عادی") {
-            Toggle("حالت ایران", options.iran, on) { onOptions(options.copy(iran = it)) }
-            Hint("اول MASQUE · HTTP/2 روی ۴۴۳ (شبیه یک سایت معمولی) با تکه‌تکه و اسکن کامل؛ نشد Amnezia، Gool و آخر Psiphon. پروتکل را خودش می‌چیند.")
-            Spacer(Modifier.height(10.dp))
-            Toggle("پروتکل جایگزین خودکار", options.autoFallback, on && !options.iran) { onOptions(options.copy(autoFallback = it)) }
-            Hint("اگر پروتکل انتخابی وصل نشد، تا دو پروتکل دیگر خودش امتحان می‌شود.")
-            Spacer(Modifier.height(10.dp))
-            Section("پیدا کردن گره") { Choice(Scan.entries, options.scan, { it.title }, on && !options.iran) { onOptions(options.copy(scan = it)) } }
-            Section("کشور خروج Psiphon") {
-                Choice(PSIPHON_REGIONS, PSIPHON_REGIONS.firstOrNull { it.first == options.psiphonRegion } ?: PSIPHON_REGIONS[0],
-                    { it.second }, on) { onOptions(options.copy(psiphonRegion = it.first)) }
-            }
-        }
-
-        Group("ضد فیلترینگ شدید", Ic.lock, K.ember, "عادی") {
-            Hint("این‌ها روی هسته‌ی کاربر عادی کار می‌کنند. بازی از این راه نمی‌رود: گیمر پوشش Amnezia خودش را دارد (پایین‌تر).")
-            Spacer(Modifier.height(8.dp))
-            Toggle("تکه‌تکه کردن دست‌دادن (Fragment)", options.fragment || options.iran, on && !options.iran) { onOptions(options.copy(fragment = it)) }
-            if (options.fragment || options.iran) {
-                Section("اندازه‌ی تکه‌ها") { Choice(Frag.entries, options.frag, { it.title }, on) { onOptions(options.copy(frag = it)) } }
-                val f = if (options.iran && options.frag == Frag.STANDARD) Frag.IRAN else options.frag
-                Hint("هر تکه ${ltr(f.size)} بایت، با فاصله‌ی ${ltr(f.delay)} میلی‌ثانیه. «ریز» برای فیلترهای سخت‌گیر (کندتر)، «ایران» همان ۴۰/۱۰، «درشت» برای وقتی تکه‌ی ریز رد نمی‌شود.")
-                Spacer(Modifier.height(12.dp))
-            }
-            Section("بسته‌های آشغال قبل از دست‌دادن (Noize)") {
-                Choice(Noize.entries, options.noize, { it.title }, on) { onOptions(options.copy(noize = it)) }
-            }
-            Hint("خودکار: Amnezia قوی، MASQUE فایروال، WireGuard متعادل. اگر وصل نمی‌شد «قوی» را بزن.")
-            Spacer(Modifier.height(12.dp))
-            Section("نام سرور در دست‌دادن MASQUE (SNI)") { Choice(Sni.entries, options.sni, { it.title }, on) { onOptions(options.copy(sni = it)) } }
-            Toggle("پنهان کردن نام سرور (ECH)", options.ech, on) { onOptions(options.copy(ech = it)) }
-            Hint("نام سرور رمز می‌شود. بعضی شبکه‌ها خود ECH را می‌بندند؛ اگر وصل نشد خاموشش کن.")
-            Spacer(Modifier.height(10.dp))
-            Toggle("QUIC v2 برای HTTP/3", options.quicV2, on) { onOptions(options.copy(quicV2 = it)) }
-            Hint("جایی که QUIC معمولی بسته است، نسخه‌ی ۲ گاهی رد می‌شود.")
-            Spacer(Modifier.height(12.dp))
-            Section("شکل دست‌دادن TLS (اثر انگشت)") { Choice(TlsPrint.entries, options.tlsPrint, { it.title }, on) { onOptions(options.copy(tlsPrint = it)) } }
-            Hint("فیلتر از شکل دست‌دادن برنامه را می‌شناسد؛ Chrome یعنی دقیقاً مثل مرورگر کروم.")
-            if (options.fragment || options.iran) {
-                Spacer(Modifier.height(10.dp))
-                Section("روش تکه کردن") { Choice(FragMode.entries, options.fragMode, { it.title }, on) { onOptions(options.copy(fragMode = it)) } }
-                Hint("TCP: تکه‌های شبکه. رکورد TLS: خود پیام چند پیام کوچک می‌شود (بعضی فیلترها فقط این را نمی‌فهمند). هر دو: قوی‌ترین.")
-            }
-            Spacer(Modifier.height(10.dp))
-            Toggle("همین پوشش برای ساخت اکانت", options.apiShield, on) { onOptions(options.copy(apiShield = it)) }
-            Hint("وقتی ساخت اکانت از این شبکه نمی‌شود: تکه کردن و ECH روی درخواست‌های کلادفلر هم.")
-            Spacer(Modifier.height(12.dp))
-            TextOption("کشور یا شهر خروج", options.exitAllow, "DE, TR, FRA", on) { onOptions(options.copy(exitAllow = it)) }
-            Hint("خالی = هر جا. اگر بنویسی، فقط دروازه‌ای که ترافیک را از همین‌جا بیرون می‌دهد قبول می‌شود (کد کشور یا شهر، با ویرگول).")
-            Spacer(Modifier.height(10.dp))
-            TextOption("پروکسی بیرونی", options.proxy, "socks5://127.0.0.1:1080", on) { onOptions(options.copy(proxy = it)) }
-            Hint("فقط برای شبکه‌ای که بی پروکسی بیرون نمی‌رود. خالی = مستقیم. فقط MASQUE · HTTP/2 و ساخت اکانت از آن می‌روند.")
-        }
-
-        Group("گیمر", Ic.gamepad, K.amber, "گیمر") {
-            Section("پوشش Amnezia (بسته‌ی آشغال)") { Choice(GameJunk.entries, options.gameJunk, { it.title }, on) { onOptions(options.copy(gameJunk = it)) } }
-            Hint("فقط موقع دست‌دادن (هر دو دقیقه) می‌رود، روی پینگ بازی اثری ندارد. سنگین برای فیلتر سخت‌تر.")
-            Spacer(Modifier.height(12.dp))
-            Section("MTU") { Choice(GAME_MTUS, options.gameMtu.takeIf { it in GAME_MTUS } ?: 1280, { fa(it) }, on) { onOptions(options.copy(gameMtu = it)) } }
-            Hint("۱۲۸۰ امن‌ترین. اگر بازی یا سایتی گیر می‌کرد پایین بماند؛ بالاتر کمی سریع‌تر.")
-            Spacer(Modifier.height(12.dp))
-            ZeroTrustCard(locked)
-        }
-        Spacer(Modifier.height(8.dp))
-        Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(K.wine)
-                .border(1.dp, K.wineLine, RoundedCornerShape(16.dp)).padding(14.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("اکانت WARP", style = T.strong, color = K.champagne, modifier = Modifier.weight(1f))
-                Badge(if (info.device.isNotBlank()) "فعال" else "ساخته نشده", if (info.device.isNotBlank()) K.ok else K.rose)
-            }
-            Spacer(Modifier.height(8.dp))
-            KeyLine("شناسه‌ی دستگاه", info.device.take(8).ifBlank { "—" } + if (info.device.length > 8) "…" else "")
-            KeyLine("آی‌پی داخلی", info.ipv4.ifBlank { "—" })
-            KeyLine("کلید WireGuard / Amnezia", if (info.wireguard) "✓" else "—")
-            KeyLine("گواهی MASQUE", if (info.masque) "✓" else "—")
-            Spacer(Modifier.height(10.dp))
-            SmallButton(if (busy) "در حال ساخت…" else "اکانت تازه", if (busy) K.rose else K.ember, !locked && !busy) { confirm = true }
-            account?.let {
-                Spacer(Modifier.height(6.dp))
-                Text(it, style = T.small, color = if (it.startsWith("ساخته نشد")) K.ember else K.ok)
-            }
-        }
-    }
-    if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            containerColor = K.wine,
-            title = { Text("اکانت تازه بسازم؟", style = T.strong, color = K.champagne) },
-            text = { Text("اکانت فعلی از این گوشی پاک و همین الان یک اکانت تازه ساخته می‌شود.", style = T.body, color = K.rose) },
-            confirmButton = { TextButton({ confirm = false; onForget() }) { Text("بساز", style = T.strong, color = K.ember) } },
-            dismissButton = { TextButton({ confirm = false }) { Text("نه", style = T.strong, color = K.champagne) } },
-        )
-    }
-}
-
-private val GAME_MTUS = listOf(1280, 1360, 1420)
-
-/** A settings group: a card with an icon, a title, and which mode it is for. */
-@Composable
-private fun Group(title: String, icon: ImageVector, color: Color, tag: String?, content: @Composable () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(18.dp)).background(K.wine.copy(alpha = 0.55f))
-            .border(1.dp, K.wineLine, RoundedCornerShape(18.dp)).padding(14.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(32.dp).clip(CircleShape).background(color.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
-            }
-            Spacer(Modifier.width(10.dp))
-            Text(title, style = T.strong, color = K.champagne, modifier = Modifier.weight(1f))
-            if (tag != null) Badge(tag, color)
         }
         Spacer(Modifier.height(12.dp))
-        content()
+        val cat = cafe.kankipro.warp.core.Category.gamer(t, z)
+        ServerCard(cat, lists, z, enabled, onOpen) { launch(ScanJob.gamer(t, z, fast = true), null) }
     }
 }
 
+/**
+ * The chosen server, one glass card: flag, city, ip:port, a coloured ping chip, loss, and a small Z or
+ * «عادی» tag. Nothing saved yet: one clean «اسکن سرورهای گیم» button instead.
+ */
 @Composable
-private fun Hint(text: String) = Text(text, style = T.small.copy(fontSize = 11.sp), color = K.rose.copy(alpha = 0.85f))
-
-private val PSIPHON_REGIONS = listOf("" to "خودکار", "DE" to "آلمان", "TR" to "ترکیه", "NL" to "هلند", "FR" to "فرانسه")
-
-@Composable
-private fun KeyLine(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Text(label, style = T.small, color = K.rose, modifier = Modifier.weight(1f))
-        Text(value, style = T.small.copy(textDirection = TextDirection.Ltr), color = K.champagne)
-    }
-}
-
-@Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
-    Text(title, style = T.small, color = K.rose)
-    Spacer(Modifier.height(6.dp))
-    content()
-    Spacer(Modifier.height(6.dp))
-}
-
-/** A capsule of equal segments; the chosen one is filled. */
-@Composable
-private fun <E> Choice(items: List<E>, selected: E, name: (E) -> String, enabled: Boolean, onPick: (E) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(K.wine)
-            .border(1.dp, K.wineLine, RoundedCornerShape(20.dp)).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+private fun ServerCard(cat: cafe.kankipro.warp.core.Category, lists: IpTest.State, z: Boolean, enabled: Boolean, onOpen: () -> Unit, onScan: () -> Unit) {
+    val accent = if (z) K.z else K.amber
+    val top = lists.of(cat)
+    val reserve = lists.reserveOf(cat)
+    val chosen = lists.chosen(cat)
+    val hit = top.firstOrNull { it.endpoint == chosen }
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        Modifier.fillMaxWidth().clip(shape).background(K.wine).border(1.dp, accent.copy(alpha = 0.55f), shape)
+            .clickable(enabled = top.isNotEmpty() || reserve.isNotEmpty() || chosen != null, onClick = onOpen).padding(14.dp),
     ) {
-        items.forEach { e ->
-            val on = e == selected
-            Box(
-                Modifier.weight(1f).heightIn(min = 36.dp).clip(RoundedCornerShape(17.dp))
-                    .background(if (on) K.gold else Color.Transparent)
-                    .clickable(enabled = enabled) { onPick(e) },
-                contentAlignment = Alignment.Center,
-            ) { Text(name(e), style = T.small, color = if (on) K.night else K.champagne, maxLines = 1) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("سرور انتخابی", style = T.small.copy(fontSize = 11.sp), color = K.rose, modifier = Modifier.weight(1f))
+            Badge(if (z) "Z" else "عادی", accent)
+            Spacer(Modifier.width(6.dp))
+            Icon(Ic.chevronDown, null, tint = K.rose, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        when {
+            hit != null -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(placeOf(hit), style = T.strong.copy(fontSize = 16.sp), color = K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(hit.endpoint, style = T.small.copy(fontSize = 12.sp, textDirection = TextDirection.Ltr), color = K.rose, maxLines = 1)
+                        }
+                    }
+                    PingChip(hit.pingMs)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(lossLine(hit), style = T.small.copy(fontSize = 11.sp), color = if (hit.lossPct == 0) K.ok else K.warn, maxLines = 1)
+            }
+            chosen != null -> {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(chosen, style = T.strong.copy(fontSize = 15.sp, textDirection = TextDirection.Ltr), color = K.champagne)
+                }
+            }
+            reserve.isNotEmpty() -> Text("${fa(reserve.size)} آی‌پی در مخزن ذخیره؛ لمس کن", style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
+            else -> {
+                Text("هنوز سروری برای این مسیر ذخیره نشده", style = T.small, color = K.rose)
+                Spacer(Modifier.height(10.dp))
+                ActionButton("اسکن سرورهای گیم", Ic.radar, accent, filled = true, enabled = enabled, modifier = Modifier.fillMaxWidth(), onClick = onScan)
+            }
         }
     }
 }
 
+/** «افت ۰٪ · لرزش ۳» for a measured row; a gateway known only from a real connection says so instead. */
+internal fun lossLine(h: WgScan.Hit): String =
+    if (h.lossMeasured) "افت ${fa(h.lossPct)}٪ · لرزش ${fa(h.jitterMs)}" else "وصل شده با اتصال واقعی"
+
 @Composable
-private fun Toggle(title: String, value: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = T.body, color = K.champagne, modifier = Modifier.weight(1f))
-        Switch(
-            value, onChange, enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = K.night, checkedTrackColor = K.gold,
-                uncheckedThumbColor = K.rose, uncheckedTrackColor = K.wine, uncheckedBorderColor = K.wineLine,
-            ),
-        )
+internal fun PingChip(ms: Int) {
+    Box(Modifier.clip(RoundedCornerShape(10.dp)).background(pingColor(ms).copy(alpha = 0.16f)).padding(horizontal = 10.dp, vertical = 4.dp)) {
+        Text("$ms ms", style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = pingColor(ms), maxLines = 1)
     }
 }
 
 // ----------------------------------------------------------------- log
 
+/**
+ * The log, under one compact engineering strip: whether our core loaded (green), the version, the
+ * mode and protocol, the gateway now, the reserve pool's size and the DNS in use; copy and clear.
+ */
 @Composable
 private fun LogScreen(options: Options) {
     val lines by Engine.log.collectAsState()
@@ -868,6 +683,10 @@ private fun LogScreen(options: Options) {
         while (true) { Engine.pumpLog(); delay(700) }
     }
     LaunchedEffect(lines.size) { if (lines.isNotEmpty()) list.scrollToItem(lines.size - 1) }
+    val loaded = remember(lines.size) { lines.any { "kanki core loaded" in it } }
+    val reserve = remember(lines.size, s.phase) { cafe.kankipro.warp.core.EndpointStore.of(ctx).reserveCount() }
+    val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId) }
+    val gamer = s.gamer || options.gamer
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("گزارش", style = T.title, color = K.champagne)
@@ -877,10 +696,22 @@ private fun LogScreen(options: Options) {
             SmallButton("پاک کردن", K.rose, lines.isNotEmpty()) { Engine.clearLog() }
         }
         Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Badge(Engine.coreName + " " + (Engine.coreVersion?.let { "v$it" } ?: "—"), K.gold)
-            Badge((if (s.gamer || options.gamer) "گیمر · " else "") + (s.transport ?: if (options.gamer) options.gameTransport else options.transport).title, K.champagne)
-            if (Engine.chainText.isNotBlank() && !options.gamer) Badge(Engine.chainText, K.rose)
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(K.wine).border(1.dp, K.wineLine, RoundedCornerShape(14.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Badge(if (loaded) "kanki core loaded" else "${Engine.coreName} core", if (loaded) K.ok else K.warn)
+                Badge("v" + cafe.kankipro.warp.BuildConfig.VERSION_NAME, K.gold)
+                Badge(if (gamer) "گیمر" else "عادی", if (gamer) K.amber else K.gold)
+                Spacer(Modifier.weight(1f))
+            }
+            EngLine("پروتکل", (s.transport ?: if (options.gamer) options.gameTransport else options.transport).let { shortName(it) } +
+                if (gamer && gameZ(options, ctx)) " · Z" else "")
+            EngLine("دروازه", s.gateway.ifBlank { "—" }, ltr = true)
+            EngLine("مخزن ذخیره", "${fa(reserve)} آی‌پی")
+            EngLine("DNS", "${dns.name} · ${dns.servers.joinToString(" ")}", ltr = false)
         }
         Spacer(Modifier.height(10.dp))
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -897,6 +728,15 @@ private fun LogScreen(options: Options) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun EngLine(label: String, value: String, ltr: Boolean = false) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = T.small.copy(fontSize = 11.sp), color = K.rose, modifier = Modifier.width(78.dp), maxLines = 1)
+        Text(value, style = T.small.copy(fontSize = 11.sp, textDirection = if (ltr) TextDirection.Ltr else TextDirection.Rtl), color = K.champagne,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     }
 }
 

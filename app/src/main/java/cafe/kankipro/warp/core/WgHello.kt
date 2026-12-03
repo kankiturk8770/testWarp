@@ -41,7 +41,7 @@ class WgHello private constructor(
     fun hello(nowMs: Long = System.currentTimeMillis()): Sent = hello(tai64n(nowMs))
 
     /** With a given TAI64N time: the scanner hands out strictly rising ones ([stamp]). */
-    fun hello(tai: ByteArray): Sent {
+    fun hello(tai: ByteArray, sender: Int = nextSender()): Sent {
         var ck = KCrypto.hash(CONSTRUCTION)
         var h = KCrypto.hash(ck, IDENTIFIER)
         h = KCrypto.hash(h, serverPub)
@@ -57,7 +57,6 @@ class WgHello private constructor(
         val encTime = KCrypto.seal(k, KCrypto.wgNonce(0), tai, h)
         h = KCrypto.hash(h, encTime)
 
-        val sender = rnd.nextInt()
         val msg = ByteArray(INIT_LEN)
         putLe32(msg, 0, pick(awg.h1))
         putLe32(msg, 4, sender.toLong())
@@ -124,6 +123,21 @@ class WgHello private constructor(
         }
 
         private var lastStampNs = 0L
+        private val senders = SecureRandom()
+        private val recent = LinkedHashSet<Int>()
+
+        /**
+         * A random sender index not handed out in the last 4096 handshakes: every sample of a scan
+         * is its own handshake, matched to its answer by this index alone.
+         */
+        @Synchronized
+        fun nextSender(): Int {
+            var v: Int
+            do { v = senders.nextInt() } while (v in recent)
+            recent += v
+            if (recent.size > 4096) recent.remove(recent.first())
+            return v
+        }
 
         /**
          * A TAI64N time later than every one handed out before, at nanosecond steps. A WireGuard

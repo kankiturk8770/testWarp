@@ -81,7 +81,10 @@ data class Options(
     val ip: IpFamily = IpFamily.V4,
     val fragment: Boolean = true,
     val autoFallback: Boolean = true,
-    /** The tunnel's MTU; 0 = automatic ([mtuFor]): 1280 for one layer, 1180 for two (Gool, MASQUE in MASQUE). */
+    /**
+     * The one MTU setting, for every mode (the gamer's too): 0 = «خودکار هوشمند» ([mtuFor]), or by
+     * hand one of [MTU_CHOICES]. Never under 1280: Android refuses an IPv6 address on a smaller TUN.
+     */
     val mtu: Int = 0,
     val port: Int = 1819,
     /** Normal mode: a gateway the white-list scan found for a transport, used instead of the core's own scan. */
@@ -109,11 +112,10 @@ data class Options(
     val sni: Sni = Sni.CLOUDFLARE,
     /** Encrypted Client Hello: the server name goes hidden (--ech auto). */
     val ech: Boolean = false,
-    /** The QUIC v2 opener for HTTP/3 (on in the core by default). */
-    val quicV2: Boolean = true,
+    /** The QUIC v2 opener for HTTP/3: off by default (it cost 3–4 s per HTTP/3 hop, 8 s on Masque 2X, and passed nowhere). */
+    val quicV2: Boolean = false,
     // ---- gamer engine
     val gameJunk: GameJunk = GameJunk.NORMAL,
-    val gameMtu: Int = 1280,
     // ---- our core
     val fragMode: FragMode = FragMode.TCP,
     val tlsPrint: TlsPrint = TlsPrint.CHROME,
@@ -126,8 +128,22 @@ data class Options(
     /** the API's handshake cut and hidden (ECH) like the tunnel's */
     val apiShield: Boolean = false,
 ) {
-    /** The MTU for [t]: the user's own when set, else 1280 for one tunnel layer and 1180 for two. */
-    fun mtuFor(t: Transport): Int = if (mtu in MTU_MIN..MTU_MAX) mtu else if (t in DOUBLE_LAYER) 1180 else 1280
+    /**
+     * The MTU our core's tunnel uses for [t]: the user's own when set, else 1280. Inside two layers
+     * (Gool, Masque 2X) the inner tunnel is always 1180, so its packets fit whole in the outer
+     * MASQUE hop (1280) and nothing is cut or dropped on the way.
+     */
+    fun mtuFor(t: Transport): Int = when {
+        t in DOUBLE_LAYER -> INNER_MTU
+        mtu in MTU_CHOICES && mtu != 0 -> mtu
+        else -> TUN_MIN
+    }
+
+    /**
+     * The phone's TUN (VpnService.Builder.setMtu) for [t]: never under [TUN_MIN]. The kernel refuses
+     * an IPv6 address on a smaller interface («Cannot set address», Gool and Masque 2X at 1180 did this).
+     */
+    fun tunMtu(t: Transport): Int = maxOf(TUN_MIN, if (t in DOUBLE_LAYER) TUN_MIN else mtuFor(t))
 
     /** The core's arguments: one SOCKS5 listener on the loopback, identity kept in [configPath]. */
     fun toArgs(configPath: String, dns: List<String> = emptyList()): List<String> = buildList {
@@ -188,7 +204,7 @@ data class Options(
         .put("gameTransport", gameTransport.name)
         .put("gameZ", gameZ)
         .put("frag", frag.name).put("noize", noize.name).put("sni", sni.name).put("ech", ech).put("quicV2", quicV2)
-        .put("gameJunk", gameJunk.name).put("gameMtu", gameMtu)
+        .put("gameJunk", gameJunk.name).put("v", VERSION)
         .put("fragMode", fragMode.name).put("tlsPrint", tlsPrint.name).put("doh", doh).put("exitAllow", exitAllow)
         .put("proxy", proxy).put("apiShield", apiShield)
         .toString()
@@ -215,7 +231,7 @@ data class Options(
                     iran = j.optBoolean("iran", false),
                     // before profiles, «dns» was CLOUDFLARE or ADGUARD
                     dnsId = j.optString("dnsId").ifBlank { j.optString("dns").lowercase() }.ifBlank { DnsStore.DEFAULT_ID },
-                    mtu = j.optInt("mtu", 0).takeIf { it in MTU_MIN..MTU_MAX } ?: 0,
+                    mtu = j.optInt("mtu", 0).takeIf { it in MTU_CHOICES } ?: 0,
                     psiphonRegion = j.optString("psiphonRegion", ""),
                     gameTransport = Transport.of(j.optString("gameTransport"))
                         ?.takeIf { it in GAME_TRANSPORTS } ?: Transport.AMNEZIA,
@@ -224,9 +240,9 @@ data class Options(
                     noize = Noize.entries.firstOrNull { it.name == j.optString("noize") } ?: Noize.AUTO,
                     sni = Sni.entries.firstOrNull { it.name == j.optString("sni") } ?: Sni.CLOUDFLARE,
                     ech = j.optBoolean("ech", false),
-                    quicV2 = j.optBoolean("quicV2", true),
+                    // before 0.17.0 the default was on and saved with every setting: off again once
+                    quicV2 = if (j.optInt("v", 0) < VERSION) false else j.optBoolean("quicV2", false),
                     gameJunk = GameJunk.entries.firstOrNull { it.name == j.optString("gameJunk") } ?: GameJunk.NORMAL,
-                    gameMtu = j.optInt("gameMtu", 1280).takeIf { it in 1200..1500 } ?: 1280,
                     fragMode = FragMode.entries.firstOrNull { it.name == j.optString("fragMode") } ?: FragMode.TCP,
                     tlsPrint = TlsPrint.entries.firstOrNull { it.name == j.optString("tlsPrint") } ?: TlsPrint.CHROME,
                     doh = j.optBoolean("doh", false),
@@ -242,8 +258,12 @@ data class Options(
         const val MTU_MIN = 1000
         const val MTU_MAX = 1500
 
-        /** Choices offered for the MTU; 0 = automatic. */
-        val MTU_CHOICES = listOf(0, 1180, 1280, 1380, 1420)
+        /** Choices offered for the one MTU; 0 = «خودکار هوشمند». */
+        val MTU_CHOICES = listOf(0, 1280, 1360, 1420)
+        const val TUN_MIN = 1280
+        const val INNER_MTU = 1180
+        /** The settings' format: 17 = 0.17.0 (QUIC v2 off by default, one MTU). */
+        const val VERSION = 17
 
         /** Tunnels inside a tunnel: each layer costs header room. */
         val DOUBLE_LAYER = setOf(Transport.GOOL, Transport.MIM)
@@ -251,8 +271,8 @@ data class Options(
         /** What the gamer mode connects with: WireGuard straight (Amnezia, WireGuard) or MASQUE over QUIC. */
         val GAME_TRANSPORTS = listOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H3)
 
-        /** One MTU for a whole chain: the TUN is opened once, so the smallest any of its tunnels needs. */
-        fun chainMtu(chain: List<Options>): Int = chain.minOfOrNull { it.mtuFor(it.transport) } ?: 1280
+        /** One TUN MTU for a whole chain (the TUN is opened once): never under 1280. */
+        fun chainMtu(chain: List<Options>): Int = maxOf(TUN_MIN, chain.minOfOrNull { it.tunMtu(it.transport) } ?: TUN_MIN)
 
         val PINNABLE = setOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H2, Transport.MASQUE_H3, Transport.GOOL, Transport.MIM)
 

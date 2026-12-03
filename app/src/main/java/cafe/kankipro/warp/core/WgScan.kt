@@ -40,7 +40,12 @@ object WgScan {
         val verified: Boolean = false,
         /** What found it: WG, AWG, H3, H2, with «Z·» in front for the Zero Trust route. */
         val tag: String = "",
+        /** How many probes the loss figure comes from: 5 for a scan's measurement, 1 for a gateway known only from a real connection. */
+        val samples: Int = Scanner.SAMPLES,
     ) {
+        /** Whether [lossPct] is a measurement (several samples), not just «it connected once». */
+        val lossMeasured: Boolean get() = samples > 1
+
         val country: String get() = Colos.country(colo)
 
         /** Kanki's gaming score: lower is better. */

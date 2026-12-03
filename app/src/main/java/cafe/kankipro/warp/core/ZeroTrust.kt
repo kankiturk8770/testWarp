@@ -76,6 +76,16 @@ object ZeroTrust {
         ?.takeIf { it.isNotBlank() && identityFile(ctx, it).isFile }
 
     /** The team's WireGuard identity, or null when Zero Trust is off. */
+    /**
+     * The team's MASQUE account, if our core had one. It has none: a Zero Trust registration gives
+     * the team's WireGuard key only (team-<team>.json), so «مسیر Z» over Masque H3 stays off and is
+     * never pointed at the personal account's 162.159.198.x.
+     */
+    fun masqueFile(ctx: Context): File? = team(ctx)?.let { File(File(ctx.filesDir, "kanki"), "team-masque-$it.json") }
+        ?.takeIf { Kanki.account(it) != null }
+
+    const val Z_H3_OFF = "مسیر Z برای Masque H3 خاموش است: هسته برای تیم Zero Trust فقط اکانت WireGuard دارد (گواهی MASQUE تیم نیست). WireGuard یا Amnezia را با مسیر Z بزن."
+
     fun identity(ctx: Context): WarpWg? = team(ctx)?.let { WarpWg.load(identityFile(ctx, it)) }
 
     fun refresh(ctx: Context) {

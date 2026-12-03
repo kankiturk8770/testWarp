@@ -1,0 +1,51 @@
+package cafe.kankipro.warp.ui
+
+import android.graphics.Bitmap
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import cafe.kankipro.warp.core.ConnState
+import cafe.kankipro.warp.core.Engine
+import cafe.kankipro.warp.core.Options
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+/** The main screens on a small phone (320dp wide): nothing cut or pushed off the edge. */
+@RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w320dp-h640dp-xhdpi")
+class NarrowShotsTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+    private val out = File(System.getProperty("user.dir") ?: ".", "build/shots").apply { mkdirs() }
+
+    private fun shot(name: String, tab: Tab, options: Options) {
+        Engine.update { ConnState() }
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            KankiTheme { Box(Modifier.fillMaxSize().background(K.night)) { App(options, {}, {}, {}, initialTab = tab) } }
+        }
+        rule.mainClock.advanceTimeBy(900)
+        rule.waitForIdle()
+        val bmp = runCatching { rule.onRoot().captureToImage().asAndroidBitmap() }.getOrElse {
+            val v = rule.activity.window.decorView.rootView
+            Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { b -> v.draw(android.graphics.Canvas(b)) }
+        }
+        File(out, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun home() = shot("9a-narrow-home", Tab.HOME, Options())
+    @Test fun gamer() = shot("9b-narrow-gamer", Tab.HOME, Options(gamer = true, gameZ = false))
+    @Test fun ipTest() = shot("9c-narrow-iptest", Tab.IPTEST, Options(gamer = true, gameZ = false))
+    @Test fun settings() = shot("9d-narrow-settings", Tab.SETTINGS, Options())
+}

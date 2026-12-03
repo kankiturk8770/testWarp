@@ -110,13 +110,13 @@ class PhaseTwoTest {
         for (ep in listOf("162.159.192.9:2408", "162.159.195.4:500", "188.114.99.2:854", "188.114.96.7:878")) assertTrue(ep, ep in short)
         // no country filter anywhere: whatever the scan found stays in the list
         val hits = listOf(
-            WgScan.Hit("a.b.c.1:1", 90, 1, 0, "FRA"), WgScan.Hit("a.b.d.1:1", 70, 2, 0, "IST"), WgScan.Hit("a.b.e.1:1", 95, 1, 0, "WAW"),
-            WgScan.Hit("a.b.f.1:1", 60, 2, 0, "DXB"), WgScan.Hit("a.b.g.1:1", 110, 3, 0, "LHR"), WgScan.Hit("a.b.h.1:1", 50, 1, 0, ""),
+            WgScan.Hit("162.159.192.1:2408", 90, 1, 0, "FRA"), WgScan.Hit("162.159.195.1:2408", 70, 2, 0, "IST"), WgScan.Hit("188.114.96.1:2408", 95, 1, 0, "WAW"),
+            WgScan.Hit("188.114.97.1:2408", 60, 2, 0, "DXB"), WgScan.Hit("188.114.98.1:2408", 110, 3, 0, "LHR"), WgScan.Hit("188.114.99.1:2408", 50, 1, 0, ""),
         )
-        val stored = EndpointStore(MapKv()).save(Category.GAME_NORMAL, NetKind.WIFI, hits)
+        val stored = EndpointStore(MapKv()).save(Category.GAME_NORMAL_WG, NetKind.WIFI, hits)
         assertEquals(6, stored.size)
         assertEquals(listOf("AE", "TR", "DE", "PL", "GB", "??"), IpTest.countries(stored).map { it.first })
-        assertEquals(listOf("a.b.d.1:1"), IpTest.inCountry(stored, "TR").map { it.endpoint })
+        assertEquals(listOf("162.159.195.1:2408"), IpTest.inCountry(stored, "TR").map { it.endpoint })
         assertEquals(6, IpTest.inCountry(stored, "").size)
     }
 
@@ -140,7 +140,7 @@ class PhaseTwoTest {
     @Test fun normalAndZeroTrustPoolsNeverMix() {
         val z = ScanJob.gamer(Transport.AMNEZIA, z = true, fast = false)
         assertEquals(Route.ZERO_TRUST, z.route)
-        assertEquals(Category.GAME_Z, z.category)
+        assertEquals(Category.GAME_Z_WG, z.category)
         assertEquals("Z·AWG", z.tag)
         val zt = EndpointPools.discoveryTargets(EndpointPools.pools(z.route, z.proto), "162.159.193.10") +
             EndpointPools.stratified(z.route, z.proto, 2000, "162.159.193.10", Random(5))
@@ -150,12 +150,13 @@ class PhaseTwoTest {
         val pt = EndpointPools.stratified(p.route, p.proto, 2000, rnd = Random(6))
         assertTrue(pt.none { it.startsWith("162.159.193.") })
         assertEquals("WG", p.tag)
-        assertEquals(Category.GAME_NORMAL, p.category)
-        // MASQUE in gamer mode: its own list, never Zero Trust (there is no team MASQUE account)
+        assertEquals(Category.GAME_NORMAL_WG, p.category)
+        // MASQUE in gamer mode: Z has its own list (162.159.197.x), the normal source its own
         val h3 = ScanJob.gamer(Transport.MASQUE_H3, z = true, fast = true)
-        assertEquals(Route.PERSONAL, h3.route)
-        assertEquals(Category.GAME_H3, h3.category)
-        assertFalse(runCatching { ScanJob(Route.ZERO_TRUST, Proto.H3, false, true, true) }.isSuccess)
+        assertEquals(Route.ZERO_TRUST, h3.route)
+        assertEquals(Category.GAME_Z_H3, h3.category)
+        assertEquals(Category.GAME_NORMAL_H3, ScanJob.gamer(Transport.MASQUE_H3, z = false, fast = true).category)
+        assertFalse(runCatching { ScanJob(Route.ZERO_TRUST, Proto.H2, false, true, true) }.isSuccess)
         // the normal user's WG list is scanned with the junk unless plain WireGuard is picked
         assertTrue(ScanJob.normal(Proto.WG, Transport.AMNEZIA, true).disguise)
         assertFalse(ScanJob.normal(Proto.WG, Transport.WIREGUARD, true).disguise)
@@ -165,12 +166,16 @@ class PhaseTwoTest {
         assertTrue(Options.fromJson("{}").gameZ)
     }
 
-    @Test fun theScanKeepsAtMostFortyRanked() {
+    @Test fun theScanKeepsTheTopFiftyRankedAndTheRestInReserve() {
         val hits = (1..60).map { WgScan.Hit("162.159.192.$it:2408", 100 - it, it % 5, if (it % 7 == 0) 20 else 0) }
-        val kept = EndpointStore(MapKv()).save(Category.GAME_NORMAL, NetKind.WIFI, hits)
+        val st = EndpointStore(MapKv())
+        val kept = st.save(Category.GAME_NORMAL_WG, NetKind.WIFI, hits)
         assertEquals(Scanner.KEEP, kept.size)
+        assertEquals(50, Scanner.KEEP)
+        assertEquals(10, st.reserve(Category.GAME_NORMAL_WG, NetKind.WIFI).size)
         assertTrue(kept.takeWhile { it.lossPct == 0 }.zipWithNext().all { (a, b) -> a.pingMs <= b.pingMs })
-        assertEquals(60, Scanner.SHORTLIST)
-        assertTrue(Scanner.WORKERS in 48..64 && Scanner.STAGE1_TIMEOUT_MS == 500)
+        assertTrue(Scanner.WG_WORKERS in 28..32 && Scanner.H3_WORKERS in 20..24 && Scanner.STAGE1_TIMEOUT_MS == 550)
+        assertTrue(Scanner.STAGE0_WORKERS <= 24 && Scanner.STAGE0_TIMEOUT_MS == 600)
+        assertTrue(Scanner.STAGE2_WORKERS in 8..10 && Scanner.PACING_MS in 250..350)
     }
 }
