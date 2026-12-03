@@ -64,7 +64,7 @@ class PhaseThreeTest {
             val senders = ArrayList<Int>()
             val times = ArrayList<Long>()
             repeat(5) {
-                assertNull(Scanner.wgHandshake(cfg, ep, 60, Scanner.WG_STAGE2_GAP_MS)) // nothing answers here
+                assertNull(Scanner.wgHandshake(cfg, ep, 60, Scanner.WG_STAGE1_GAP_MS)) // nothing answers here
                 stamps += Scanner.lastWgSent!!.stamp
                 val p = DatagramPacket(ByteArray(2048), 2048)
                 server.receive(p)
@@ -79,27 +79,28 @@ class PhaseThreeTest {
             assertEquals(5, ports.toSet().size)
             assertEquals(5, senders.toSet().size)
             assertTrue(stamps.zipWithNext().all { (a, b) -> cmp(a, b) < 0 })
-            assertTrue(times.zipWithNext().all { (a, b) -> b - a >= Scanner.WG_STAGE2_GAP_MS - 5 })
+            assertTrue(times.zipWithNext().all { (a, b) -> b - a >= Scanner.WG_STAGE1_GAP_MS - 5 })
             // no stray packets
             server.soTimeout = 100
             assertTrue(runCatching { server.receive(DatagramPacket(ByteArray(64), 64)) }.exceptionOrNull() is SocketTimeoutException)
         }
     }
 
-    // ------------------------------------------------------------ ≤ 20% loss
+    // ------------------------------------------------------------ ≤ 34% loss (2 of 3 rounds)
 
-    @Test fun lossAboveTwentyPercentIsNeverHealthy() {
-        assertEquals(0, Scanner.summarize("a:1", listOf(10, 11, 12, 13, 14), 5).lossPct)
-        assertEquals(20, Scanner.summarize("a:1", listOf(10, 11, 12, 13), 5).lossPct)
-        assertEquals(40, Scanner.summarize("a:1", listOf(10, 11, 12), 5).lossPct)
+    @Test fun lossAboveAThirdIsNeverHealthy() {
+        assertEquals(0, Scanner.summarize("a:1", listOf(10, 11, 12), 3).lossPct)
+        assertEquals(33, Scanner.summarize("a:1", listOf(10, 11), 3).lossPct)
+        assertEquals(66, Scanner.summarize("a:1", listOf(10), 3).lossPct)
+        assertEquals(34, EndpointStore.MAX_LOSS)
         val hits = listOf(WgScan.Hit("162.159.192.1:2408", 50, 1, 40), WgScan.Hit("162.159.192.2:2408", 90, 1, 20),
             WgScan.Hit("162.159.192.3:2408", 70, 1, 0), WgScan.Hit("162.159.192.4:2408", 30, 1, 80))
         assertEquals(listOf("162.159.192.3:2408", "162.159.192.2:2408"), Scanner.healthy(hits).map { it.endpoint })
-        // the sick ones go to neither layer, even when they also answered stage 1
+        // the sick ones go to neither layer, even when they also answered stage 1; a live one fills the top up
         val alive = listOf(ReserveHit("162.159.192.1:2408", 20, ""), ReserveHit("162.159.192.9:2408", 25, ""))
         val (top, reserve) = EndpointStore.split(hits, alive)
-        assertEquals(listOf("162.159.192.3:2408", "162.159.192.2:2408"), top.map { it.endpoint })
-        assertEquals(listOf("162.159.192.9:2408"), reserve.map { it.endpoint })
+        assertEquals(listOf("162.159.192.3:2408", "162.159.192.2:2408", "162.159.192.9:2408"), top.map { it.endpoint })
+        assertTrue(reserve.isEmpty())
     }
 
     // ------------------------------------------------------------ H3 blacklist
@@ -116,11 +117,12 @@ class PhaseThreeTest {
         st.drop(Category.NORMAL_H3, NetKind.WIFI, listOf("162.159.198.1:443", "162.159.198.3:8443"))
         assertEquals(listOf("162.159.198.2:443"), st.list(Category.NORMAL_H3, NetKind.WIFI).map { it.endpoint })
         assertTrue(st.reserve(Category.NORMAL_H3, NetKind.WIFI).isEmpty())
-        // the base addresses (.1–.20) of the pool come first, on every port
-        val first = EndpointPools.priorityTargets(EndpointPools.pools(Route.PERSONAL, Proto.H3), Proto.H3, "162.159.198.2")
+        // the base addresses (.1–.32) of the pool come first, on every port
+        EndpointPools.masque199Verified = false
+        val first = EndpointPools.scanTargets(Route.PERSONAL, Proto.H3, fast = false, seedIp = "162.159.198.2", rnd = kotlin.random.Random(1)).take(32 * 7)
         assertTrue(first.containsAll(EndpointPools.H3_PORTS.map { "162.159.198.1:$it" }))
-        assertTrue(first.containsAll(EndpointPools.H3_PORTS.map { "162.159.198.20:$it" }))
-        assertTrue(first.none { it.startsWith("162.159.198.21:") })
+        assertTrue(first.containsAll(EndpointPools.H3_PORTS.map { "162.159.198.32:$it" }))
+        assertTrue(first.none { it.startsWith("162.159.198.33:") })
     }
 
     // ------------------------------------------------ two layers, backup, reserve walk
@@ -154,6 +156,9 @@ class PhaseThreeTest {
         val c = Category.NORMAL_WG
         st.save(c, NetKind.MOBILE, listOf(WgScan.Hit("162.159.192.1:2408", 60, 1, 0), WgScan.Hit("162.159.192.2:2408", 70, 1, 0)),
             (10..40).map { ReserveHit("162.159.195.$it:500", 80 + it, "") })
+        // the live reserve fills the top 50 up; send those 31 back to the reserve for this walk
+        assertEquals(33, st.list(c, NetKind.MOBILE).size)
+        st.demote(c, NetKind.MOBILE, (10..40).map { "162.159.195.$it:500" })
         val order = Failover.order(st.selected(c, NetKind.MOBILE), st.list(c, NetKind.MOBILE), st.reserve(c, NetKind.MOBILE), c::allows)
         assertEquals(33, order.size)
         assertEquals(Failover.Source.TOP, order[0].source)

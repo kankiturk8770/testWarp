@@ -77,7 +77,11 @@ import cafe.kankipro.warp.core.ZeroTrust
  * Tapping a row makes it the gateway connect uses; a long press copies it.
  */
 @Composable
-internal fun IpTestScreen(options: Options, onOptions: (Options) -> Unit, onScan: (ScanJob, List<String>?) -> Unit, onReserve: () -> Unit = {}) {
+internal fun IpTestScreen(
+    options: Options, onOptions: (Options) -> Unit, onScan: (ScanJob, List<String>?) -> Unit, onReserve: () -> Unit = {},
+    /** Connects with the current settings (a connection already up is left as it is). */
+    onConnect: () -> Unit = {},
+) {
     val ctx = LocalContext.current
     val st by IpTest.state.collectAsState()
     LaunchedEffect(Unit) { IpTest.load(ctx) }
@@ -85,6 +89,7 @@ internal fun IpTestScreen(options: Options, onOptions: (Options) -> Unit, onScan
     var normalProto by rememberSaveable { mutableStateOf(Category.normal(options.transport)?.proto ?: Proto.WG) }
     var importing by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
     val launch = scanLauncher(onScan)
     val teamJoined = remember(st.lists) { ZeroTrust.team(ctx) != null }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -147,6 +152,7 @@ internal fun IpTestScreen(options: Options, onOptions: (Options) -> Unit, onScan
             onClear = { IpTest.clear(ctx, category) },
             onImport = { importing = true },
             onExport = if (cafe.kankipro.warp.core.ConfExport.exportable(category)) ({ exporting = true }) else null,
+            onTxt = { sharing = true },
             onReserve = {
                 // connect from this list's reserve: the mode and protocol of this list first
                 onOptions(reserveOptions(options, category))
@@ -159,7 +165,21 @@ internal fun IpTestScreen(options: Options, onOptions: (Options) -> Unit, onScan
         val j = job0(page, normalProto, options, teamJoined)
         ImportSheet(j.category, enabled = !st.running, onClose = { importing = false },
             onTest = { list -> importing = false; launch(j, list) },
-            onAdd = { list -> importing = false; IpTest.addDirect(ctx, j.category, list) })
+            onAdd = { list ->
+                importing = false
+                IpTest.addDirect(ctx, j.category, list, front = true)
+                // the first one added becomes the server connect goes to, then connect
+                list.firstOrNull()?.let { ep ->
+                    val o = reserveOptions(options, j.category)
+                    if (j.category.gamer) onOptions(o)
+                    choose(ctx, o, onOptions, j.category, WgScan.Hit(ep, cafe.kankipro.warp.core.EndpointStore.UNMEASURED_RTT, 0, 0, samples = 0))
+                    onConnect()
+                }
+            })
+    }
+    if (sharing) {
+        val c = job0(page, normalProto, options, teamJoined).category
+        TxtExportSheet(c, st.network, st.of(c), st.reserveOf(c), onClose = { sharing = false })
     }
     if (exporting) {
         val c = job0(page, normalProto, options, teamJoined).category
@@ -207,7 +227,8 @@ private fun choose(ctx: android.content.Context, options: Options, onOptions: (O
         else -> null
     }
     if (t != null) {
-        onOptions(options.copy(transport = t, pins = options.pins + (t to hit.endpoint), pinPing = options.pinPing + (t to hit.pingMs)))
+        val ping = if (hit.unmeasured) options.pinPing - t else options.pinPing + (t to hit.pingMs)
+        onOptions(options.copy(transport = t, pins = options.pins + (t to hit.endpoint), pinPing = ping))
         Toast.makeText(ctx, "آی‌پی انتخابی ${shortName(t)}: ${hit.endpoint}", Toast.LENGTH_SHORT).show()
     } else {
         IpTest.pick(ctx, c, hit.endpoint)
@@ -299,9 +320,23 @@ internal fun ActionButton(text: String, icon: androidx.compose.ui.graphics.vecto
     }
 }
 
-private val STAGES = listOf("کشف پورت", "اسکن گسترده", "سنجش دقیق", "تایید هسته")
+/** The three stages of every scan, as the bar names them. */
+internal val STAGES = mapOf(1 to "کشف آی‌پی‌ها", 2 to "تست پایداری چرخشی", 3 to "تایید واقعی هسته")
 
-/** The scan under way: its four stages as segments, the current one filling; then the numbers; tap «توقف». */
+/** «مرحله ۲: تست پایداری چرخشی». */
+internal fun stageTitle(stage: Int): String = "مرحله ${fa(stage.coerceIn(1, 3))}: ${STAGES[stage.coerceIn(1, 3)]}"
+
+/** «۰۱:۴۰ مانده», or «…» before the scan knows. */
+internal fun etaText(seconds: Int): String =
+    if (seconds < 0) "…" else ltr(faDigits(cafe.kankipro.warp.core.ScanEta.clock(seconds))) + " مانده"
+
+/** Every ASCII digit of [s] as a Persian one. */
+internal fun faDigits(s: String): String = s.map { if (it in '0'..'9') "۰۱۲۳۴۵۶۷۸۹"[it - '0'] else it }.joinToString("")
+
+/**
+ * The scan under way: the stage by name, one bar over all three stages with its percent, the time
+ * left, the healthy gateways found so far, and «توقف», which keeps and saves what was found.
+ */
 @Composable
 internal fun ScanProgress(st: IpTest.State, accent: Color, category: Category) {
     // only this list's scan and result: another category's numbers never show here
@@ -321,43 +356,36 @@ internal fun ScanProgress(st: IpTest.State, accent: Color, category: Category) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("مرحله‌ی ${fa(st.stage)}: ${STAGES[st.stage.coerceIn(0, 3)]} · ${percent(st.done, st.total)}", style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
+                Text(if (st.stage in 1..3) stageTitle(st.stage) else "آماده‌سازی", style = T.strong.copy(fontSize = 14.sp), color = K.champagne,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                 job?.let { Text("${it.tag} · ${if (it.fast) "سریع" else "کامل"}", style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose) }
             }
-            SmallButton("توقف", K.ember, true) { IpTest.cancel() }
+            SmallButton(if (st.stopping) "در حال ذخیره" else "توقف", K.ember, !st.stopping) { IpTest.stop() }
         }
         Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (i in 0..3) {
-                val frac = when {
-                    i < st.stage -> 1f
-                    i == st.stage && st.total > 0 -> st.done.toFloat() / st.total
-                    else -> 0f
-                }
-                val anim by animateFloatAsState(frac.coerceIn(0f, 1f), tween(300), label = "seg")
-                Box(Modifier.weight(1f).height(4.dp).clip(CircleShape).background(K.wineLine)) {
-                    Box(Modifier.fillMaxWidth(anim).fillMaxHeight().background(if (i < st.stage) K.ok else accent))
-                }
-            }
+        val anim by animateFloatAsState(st.progress.coerceIn(0f, 1f), tween(300), label = "scan")
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(K.wineLine)) {
+            Box(Modifier.fillMaxWidth(anim).fillMaxHeight().background(accent))
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(fa((st.progress * 100).toInt().coerceIn(0, 100)) + "٪", style = T.strong.copy(fontSize = 13.sp), color = accent)
+            Spacer(Modifier.width(8.dp))
+            Text("${fa(st.foundSoFar)} ${if (st.stage >= 2) "سالم" else "زنده"} پیدا شد", style = T.small.copy(fontSize = 12.sp), color = K.ok,
+                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(etaText(st.etaS), style = T.small.copy(fontSize = 12.sp), color = K.champagne, maxLines = 1)
         }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth()) {
-            Stat(Modifier.weight(1f), "پورت باز", if (st.stage == 0) "…" else if (st.openPorts.isEmpty()) "همه" else fa(st.openPorts.size))
             Stat(Modifier.weight(1f), "تست‌شده", fa(st.tested))
             Stat(Modifier.weight(1f), "زنده", fa(minOf(st.answered, st.tested)))
             Stat(Modifier.weight(1f), "سالم", fa(st.healthy))
             Stat(Modifier.weight(1f), "تایید", fa(st.verified))
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "${fa(st.answered)} زنده · ${fa(minOf(st.healthy, cafe.kankipro.warp.core.EndpointStore.TOP))} برتر + " +
-                "${fa((st.answered - minOf(st.healthy, cafe.kankipro.warp.core.EndpointStore.TOP)).coerceAtLeast(0))} در مخزن ذخیره" +
-                (if (st.blacklisted > 0) " · ${fa(st.blacklisted)} بلک‌لیست" else ""),
-            style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
         if (st.openPorts.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
-            Text(st.openPorts.joinToString("  "), style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = accent)
+            Text("پورت‌های پاسخ‌داده: " + ltr(st.openPorts.joinToString("  ")), style = T.small.copy(fontSize = 11.sp), color = accent,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -380,21 +408,26 @@ internal fun ServerList(
     hits: List<WgScan.Hit>, reserve: List<ReserveHit>, chosen: String?, category: Category, accent: Color, enabled: Boolean,
     hasBackup: Boolean, empty: String,
     onRestore: () -> Unit, onClear: () -> Unit, onImport: () -> Unit, onReserve: () -> Unit,
-    onExport: (() -> Unit)? = null, onPick: (WgScan.Hit) -> Unit,
+    onExport: (() -> Unit)? = null, onTxt: (() -> Unit)? = null, onPick: (WgScan.Hit) -> Unit,
 ) {
     var cc by rememberSaveable(category) { mutableStateOf("") }
     var asking by remember { mutableStateOf(false) }
+    // the top 50 empty but the reserve not: the reserve itself is the list
+    val fromReserve = hits.isEmpty() && reserve.isNotEmpty()
     var showReserve by rememberSaveable(category) { mutableStateOf(false) }
     val countries = IpTest.countries(hits)
     if (cc.isNotEmpty() && countries.none { it.first == cc }) cc = ""
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("${fa(hits.size)} برتر · ${fa(reserve.size)} مخزن", style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1, modifier = Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(4.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         ToolIcon(Ic.inbox, "اتصال از مخزن", K.ok, enabled && reserve.isNotEmpty(), onReserve)
-        ToolIcon(Ic.plane, "چسباندن آی‌پی از کانال", accent, enabled, onImport)
-        onExport?.let { ToolIcon(Ic.download, "خروجی ZIP کانفیگ WireGuard", K.champagne, enabled && hits.isNotEmpty(), it) }
+        ToolIcon(Ic.plane, "ورود آی‌پی (فایل .txt یا متن)", accent, enabled, onImport)
+        onTxt?.let { ToolIcon(Ic.file, "خروجی لیست (.txt)", K.champagne, enabled && (hits.isNotEmpty() || reserve.isNotEmpty()), it) }
+        onExport?.let { ToolIcon(Ic.download, "خروجی ZIP وایرگارد", K.champagne, enabled && hits.isNotEmpty(), it) }
         ToolIcon(Ic.restore, "بازیابی بکاپ قبلی", K.champagne, enabled && hasBackup, onRestore)
         ToolIcon(Ic.trash, "حذف لیست و مخزن این دسته", K.ember, enabled && (hits.isNotEmpty() || reserve.isNotEmpty())) { asking = true }
-        Spacer(Modifier.weight(1f))
-        Text("${fa(hits.size)} برتر · ${fa(reserve.size)} مخزن", style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1)
     }
     Spacer(Modifier.height(8.dp))
     LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 2.dp)) {
@@ -404,14 +437,17 @@ internal fun ServerList(
         }
     }
     Spacer(Modifier.height(8.dp))
-    val shown = IpTest.inCountry(hits, cc)
-    if (shown.isEmpty()) {
-        Text(if (reserve.isNotEmpty() && hits.isEmpty()) "لیست برتر خالی است؛ مخزن ذخیره پایین است" else empty,
-            style = T.small.copy(fontSize = 12.sp), color = K.rose, textAlign = TextAlign.Center,
+    val shown = if (fromReserve) IpTest.shown(hits, reserve).take(RESERVE_SHOWN) else IpTest.inCountry(hits, cc)
+    if (fromReserve) {
+        Text("لیست ۵۰ برتر خالی است؛ این‌ها آی‌پی‌های زنده‌ی مخزن ذخیره‌اند (سریع‌ترین اول)", style = T.small.copy(fontSize = 11.sp), color = K.ok,
+            modifier = Modifier.padding(bottom = 4.dp))
+    } else if (shown.isEmpty()) {
+        Text(empty, style = T.small.copy(fontSize = 12.sp), color = K.rose, textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).border(1.dp, K.wineLine, RoundedCornerShape(14.dp)).padding(16.dp))
     }
-    shown.forEach { h -> ServerRow(h, h.endpoint == chosen, category.route == cafe.kankipro.warp.core.Route.ZERO_TRUST, accent, enabled) { onPick(h) } }
-    if (reserve.isNotEmpty()) {
+    // the server connect goes to first sits on top of the list
+    shown.sortedBy { it.endpoint != chosen }.forEach { h -> ServerRow(h, h.endpoint == chosen, category.route == cafe.kankipro.warp.core.Route.ZERO_TRUST, accent, enabled) { onPick(h) } }
+    if (reserve.isNotEmpty() && !fromReserve) {
         Spacer(Modifier.height(10.dp))
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(K.wine).border(1.dp, K.wineLine, RoundedCornerShape(12.dp))
@@ -528,7 +564,7 @@ internal fun ServerRow(h: WgScan.Hit, chosen: Boolean, z: Boolean, accent: Color
                     verticalAlignment = Alignment.CenterVertically) {
                     Icon(Ic.check, null, tint = K.ok, modifier = Modifier.size(12.dp))
                     Spacer(Modifier.width(3.dp))
-                    Text("تایید هسته", style = T.small.copy(fontSize = 10.sp), color = K.ok)
+                    Text("تایید واقعی هسته", style = T.small.copy(fontSize = 10.sp), color = K.ok)
                 }
             }
         }

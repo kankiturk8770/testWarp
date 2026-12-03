@@ -42,6 +42,10 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-03 — نسخه‌ی 0.18.2 (برنچ `ccr-754bcae0-kz0kvo`، fast-forward از 0.18.1 `ccr-0bbecefb-ficg6l`). `core/` و `bridge.c` دست نخورد. اسکنر: مرحله‌ی ۰/`narrow`/`budget` حذف ← `EndpointPools.scanTargets` (کامل = کل استخر روی همه‌ی پورت‌ها، انیکست هر آدرس یک بار با پورت‌های به نوبت)؛
+  `Scanner.Pacer` (۲۸/s)، `stage1` با ۲۴ کارگر و `PROBE_TIMEOUT_MS` ۲۵۰۰، `Scanner.roundRobin` (۳ دور، ≥۲s برای هر IP:Port) به‌جای `stage2`؛ `MAX_LOSS` ۳۴؛ `RANK`: تایید هسته اول؛ `EndpointStore.split` برتر را از مخزن تا ۵۰ پر می‌کند (`samples` 1)؛
+  `IpTest.stop` (ذخیره‌ی نیمه‌کاره)، `ScanEta` (درصد و زمان مانده)، `ListShare` (فایل `.txt`)، `IpTest.stripComments`/`foreign`، `addUnmeasured(front)`. UI: `ScanProgress`، `ImportSheet` (OpenDocument)، `TxtExportSheet`.
+  تست: ۱۴۷ سبز. **دانستنی:** وقتی بیشتر استخر ساکت است، سرعت با ۲۴ هم‌زمان × ۲.۵s حدود ۱۰ پروب در ثانیه است (زمان مانده همین را نشان می‌دهد). Robolectric `-i7` می‌خواهد (14 و 15) با `mvn dependency:get`. **روی گوشی هنوز نه.**
 - 2026-12-03 — نسخه‌ی 0.18.1 (همان برنچ `ccr-0bbecefb-ficg6l`): **کرش «فعال‌سازی مسیر Z» روی گوشی.** علت: Access توکن را رد کرد ← `RegisterTeam` بی خطای MASQUE برگشت ←
   `deviceReply` روی `*Account` nil ← panic Go در cgo = مرگ پروسه. رفع: `safely`/`quietly` دور هر export، `kanki_crash_file`، `jniText`، `jni_safe` در `bridge.c`، `ZeroTrust.Registrar` (درز تست)
   + `guard`/`try`/`CoroutineExceptionHandler`، `CrashLog` (`files/log/kanki.log`، `crash.txt`، `go-crash.txt`). **قانون:** هر export تازه در `core/lib` حتماً پشت `safely`؛ هر نماد تازه‌ی

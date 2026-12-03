@@ -90,12 +90,13 @@ class PhaseOneTest {
         assertEquals(200, last)
     }
 
-    @Test fun stageTwoMeasuresFiveSamples() = runBlocking {
+    @Test fun stageTwoMeasuresThreeRounds() = runBlocking {
         val n = AtomicInteger()
-        val hits = Scanner.stage2(listOf("x:1", "y:1")) { ep -> if (ep == "y:1" && n.incrementAndGet() % 5 == 0) null else 50 }
+        val hits = Scanner.roundRobin(listOf("x:1", "y:1"), minGapMs = 0) { ep -> if (ep == "y:1" && n.incrementAndGet() % 3 == 0) null else 50 }
         assertEquals(listOf("x:1", "y:1"), hits.map { it.endpoint })
-        assertEquals(20, hits[1].lossPct)
+        assertEquals(33, hits[1].lossPct)
         assertEquals(0, hits[0].lossPct)
+        assertTrue(hits.all { it.samples == Scanner.ROUNDS })
     }
 
     @Test fun quicVersionNegotiationIsReadAsTheRfcSays() {

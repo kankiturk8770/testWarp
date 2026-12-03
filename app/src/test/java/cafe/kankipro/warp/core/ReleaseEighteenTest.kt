@@ -128,8 +128,9 @@ class ReleaseEighteenTest {
         st.select(Category.GAME_Z_WG, NetKind.WIFI, hit.endpoint)
         for (c in Category.entries) for (n in NetKind.entries) {
             val mine = c == Category.GAME_Z_WG && n == NetKind.WIFI
-            assertEquals("${c.key}@${n.key}", if (mine) 1 else 0, st.list(c, n).size)
-            assertEquals("${c.key}@${n.key} reserve", if (mine) 1 else 0, st.reserve(c, n).size)
+            // the live reserve gateway fills the top up (fewer than 50 passed)
+            assertEquals("${c.key}@${n.key}", if (mine) 2 else 0, st.list(c, n).size)
+            assertEquals("${c.key}@${n.key} reserve", 0, st.reserve(c, n).size)
             assertEquals("${c.key}@${n.key} selected", if (mine) hit.endpoint else null, st.selected(c, n))
         }
         // a Z gateway pasted into the normal list is refused there
@@ -197,12 +198,12 @@ class ReleaseEighteenTest {
             val job = ScanJob.gamer(t, z, fast = true)
             assertEquals(Category.gamer(t, z), job.category)
             val pools = EndpointPools.pools(job.route, job.proto)
-            val targets = EndpointPools.discoveryTargets(pools, null) + EndpointPools.stratified(pools, 160, null)
+            val targets = EndpointPools.scanTargets(pools, job.proto, fast = true, seedIp = null, rnd = kotlin.random.Random(4)).take(160)
             assertTrue(targets.isNotEmpty())
             assertTrue("${job.category.key}: ${targets.filterNot { job.category.allows(it) }}", targets.all { job.category.allows(it) })
         }
         val auto = IpTest.Profile.AUTO
-        assertTrue(auto.budget!! <= 200 && !auto.verify && auto.samples >= 3)
+        assertTrue(auto.budget!! <= 200 && auto.verify == 0 && auto.rounds >= 3)
     }
 
     @Test fun theZListWithoutATeamSaysSoInsteadOfScanningAnotherList() = runBlocking {

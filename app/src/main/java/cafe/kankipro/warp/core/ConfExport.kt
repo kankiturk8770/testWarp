@@ -80,11 +80,11 @@ object ConfExport {
     data class Saved(val uri: Uri, val shown: String)
 
     /** Saves into Downloads/KankiWarp: MediaStore on Android 10 and later, the folder itself before. */
-    fun save(ctx: Context, name: String, bytes: ByteArray): Saved {
+    fun save(ctx: Context, name: String, bytes: ByteArray, mime: String = "application/zip"): Saved {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
                 put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER")
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
@@ -107,9 +107,9 @@ object ConfExport {
         return Saved(FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f), "Download/$FOLDER/$name")
     }
 
-    fun share(ctx: Context, saved: Saved) {
+    fun share(ctx: Context, saved: Saved, mime: String = "application/zip") {
         val send = Intent(Intent.ACTION_SEND).apply {
-            type = "application/zip"
+            type = mime
             putExtra(Intent.EXTRA_STREAM, saved.uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

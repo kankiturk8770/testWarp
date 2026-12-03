@@ -72,11 +72,16 @@ enum class NetKind(val key: String, val title: String) {
  */
 data class ReserveHit(val endpoint: String, val rttMs: Int, val colo: String = "") {
     val country: String get() = Colos.country(colo)
+
+    /** As a row of a list: one live answer (samples 1, so no loss is claimed), or never measured (samples 0). */
+    fun asHit(tag: String = ""): WgScan.Hit =
+        WgScan.Hit(endpoint, rttMs, 0, 0, colo, verified = false, tag = tag, samples = if (rttMs >= EndpointStore.UNMEASURED_RTT) 0 else 1)
 }
 
 /**
  * Two layers per list and per kind of network, a few kilobytes each:
- *  - the top [TOP]: measured five times, loss at most [MAX_LOSS] %, ranked loss → ping → jitter;
+ *  - the top [TOP]: measured in three spaced rounds, loss at most [MAX_LOSS] %, ranked (Scanner.RANK);
+ *    when fewer than [TOP] pass, the fastest live gateways of the reserve fill it up ([split]);
  *  - the reserve: every other gateway that answered in the same scan (up to [RESERVE_MAX], no
  *    repeats), fastest first, so connecting can walk it without scanning again.
  * A new scan moves both of the list it replaces to backup_ (one tap brings them back, [restoreBackup]).
@@ -85,8 +90,8 @@ class EndpointStore(private val kv: Kv) {
     companion object {
         const val TOP = 50
         const val RESERVE_MAX = 3000
-        /** A gateway losing more than this share of its samples is never saved as healthy. */
-        const val MAX_LOSS = 20
+        /** A gateway losing more than this share of its samples is never saved as healthy: 2 answers of 3 rounds pass. */
+        const val MAX_LOSS = 34
         /** The round trip a reserve row added by hand carries: none was measured, so it sorts last and shows «—». */
         const val UNMEASURED_RTT = 9999
         private const val LEGACY = "game:"
@@ -118,20 +123,27 @@ class EndpointStore(private val kv: Kv) {
         /**
          * What a scan's results become: the healthy ones (loss ≤ [MAX_LOSS]) ranked, the first [TOP]
          * on top, the rest of them and every other gateway that answered ([alive]) in the reserve,
-         * fastest first, each endpoint once and only if [allowed] (the list's own pool).
+         * fastest first, each endpoint once and only if [allowed] (the list's own pool). When fewer
+         * than [TOP] are healthy, the fastest of the reserve that really answered (not ones added by
+         * hand) move up until the top holds [TOP]: the top list is never empty while live gateways
+         * are known. They come as one live answer each (samples 1: no loss claimed), tagged [tag].
          */
-        fun split(measured: List<WgScan.Hit>, alive: List<ReserveHit>, allowed: (String) -> Boolean = { true }): Pair<List<WgScan.Hit>, List<ReserveHit>> {
+        fun split(measured: List<WgScan.Hit>, alive: List<ReserveHit>, allowed: (String) -> Boolean = { true }, tag: String = ""): Pair<List<WgScan.Hit>, List<ReserveHit>> {
             val healthy = Scanner.rank(measured.filter { it.lossPct <= MAX_LOSS && allowed(it.endpoint) }).distinctBy { it.endpoint }
-            val top = healthy.take(TOP)
+            val measuredTop = healthy.take(TOP)
             val sick = measured.filter { it.lossPct > MAX_LOSS }.map { it.endpoint }.toSet()
-            val inTop = top.map { it.endpoint }.toSet()
+            val inTop = measuredTop.map { it.endpoint }.toSet()
             val overflow = healthy.drop(TOP).map { ReserveHit(it.endpoint, it.pingMs, it.colo) }
-            val reserve = (overflow + alive.sortedBy { it.rttMs })
+            val pool = (overflow + alive.sortedBy { it.rttMs })
                 .filter { it.endpoint !in inTop && it.endpoint !in sick && allowed(it.endpoint) }
-                .distinctBy { it.endpoint }.sortedBy { it.rttMs }.take(RESERVE_MAX)
-            return top to reserve
+                .distinctBy { it.endpoint }.sortedBy { it.rttMs }
+            val fill = pool.filter { it.rttMs < UNMEASURED_RTT }.take((TOP - measuredTop.size).coerceAtLeast(0)).map { it.asHit(tag) }
+            val promoted = fill.map { it.endpoint }.toSet()
+            return (measuredTop + fill) to pool.filter { it.endpoint !in promoted }.take(RESERVE_MAX)
         }
     }
+
+    private fun tagOf(hits: List<WgScan.Hit>): String = hits.firstOrNull { it.tag.isNotBlank() }?.tag.orEmpty()
 
     private fun key(c: Category, n: NetKind) = "${c.key}@${n.key}"
     private fun reserveKey(c: Category, n: NetKind) = "reserve_${c.key}@${n.key}"
@@ -154,7 +166,7 @@ class EndpointStore(private val kv: Kv) {
      * top and the reserve ([split]); the lists they replace become the backup. An empty scan changes nothing.
      */
     fun save(c: Category, n: NetKind, measured: List<WgScan.Hit>, alive: List<ReserveHit> = emptyList()): List<WgScan.Hit> {
-        val (top, reserve) = split(measured, alive, c::allows)
+        val (top, reserve) = split(measured, alive, c::allows, tagOf(measured))
         if (top.isEmpty() && reserve.isEmpty()) return list(c, n)
         val oldTop = kv.get(key(c, n))?.takeIf { it.isNotBlank() }
         val oldReserve = kv.get(reserveKey(c, n))?.takeIf { it.isNotBlank() }
@@ -176,27 +188,40 @@ class EndpointStore(private val kv: Kv) {
         val fresh = measured.filter { c.allows(it.endpoint) }
         val freshEps = fresh.map { it.endpoint }.toSet()
         val old = list(c, n).filter { it.endpoint !in freshEps }
-        val (top, reserve) = split(fresh + old, alive + reserve(c, n), c::allows)
+        val (top, reserve) = split(fresh + old, alive + reserve(c, n), c::allows, tagOf(fresh + old))
         kv.put(key(c, n), encode(top).ifBlank { null })
         kv.put(reserveKey(c, n), encodeReserve(reserve).ifBlank { null })
         return top
     }
 
     /**
-     * «افزودن مستقیم به لیست»: [endpoints] go to the end of [c]'s top list as they are, never probed
-     * (samples 0: no ping and no loss is shown or claimed for them); connect walks them like the others.
-     * Those outside [c]'s pool or already there are skipped. The number added.
+     * «افزودن مستقیم به لیست» / «افزودن فوری و اتصال»: [endpoints] join [c]'s top list as they are, never
+     * probed (samples 0: no ping and no loss is shown or claimed for them); connect walks them like the
+     * others. At the end of the top list, or with [front] at its head (what the top cannot hold then
+     * moves to the reserve's front). Those outside [c]'s pool are skipped; with [front] ones already
+     * there move up, otherwise they are skipped. The number added or moved.
      */
-    fun addUnmeasured(c: Category, n: NetKind, endpoints: List<String>): Int {
+    fun addUnmeasured(c: Category, n: NetKind, endpoints: List<String>, front: Boolean = false): Int {
         val top = list(c, n)
-        val have = top.map { it.endpoint }.toSet() + reserve(c, n).map { it.endpoint }
-        val add = endpoints.filter { c.allows(it) && it !in have }.distinct()
+        val res = reserve(c, n)
+        val have = top.map { it.endpoint }.toSet() + res.map { it.endpoint }
+        val add = endpoints.filter { c.allows(it) && (front || it !in have) }.distinct()
         if (add.isEmpty()) return 0
+        if (front) {
+            val known = top.associateBy { it.endpoint }
+            val fromRes = res.associateBy { it.endpoint }
+            val head = add.map { ep -> known[ep] ?: fromRes[ep]?.asHit() ?: WgScan.Hit(ep, UNMEASURED_RTT, 0, 0, samples = 0) }
+            val all = head + top.filter { it.endpoint !in add }
+            kv.put(key(c, n), encode(all.take(TOP)))
+            val spill = all.drop(TOP).map { ReserveHit(it.endpoint, it.pingMs, it.colo) }
+            kv.put(reserveKey(c, n), encodeReserve((spill + res.filter { it.endpoint !in add }).distinctBy { it.endpoint }.take(RESERVE_MAX)).ifBlank { null })
+            return add.size
+        }
         val room = (TOP - top.size).coerceAtLeast(0)
         val toTop = add.take(room).map { WgScan.Hit(it, UNMEASURED_RTT, 0, 0, samples = 0) }
         val toReserve = add.drop(room).map { ReserveHit(it, UNMEASURED_RTT) }
         kv.put(key(c, n), encode(top + toTop))
-        if (toReserve.isNotEmpty()) kv.put(reserveKey(c, n), encodeReserve((reserve(c, n) + toReserve).take(RESERVE_MAX)))
+        if (toReserve.isNotEmpty()) kv.put(reserveKey(c, n), encodeReserve((res + toReserve).take(RESERVE_MAX)))
         return add.size
     }
 

@@ -50,6 +50,7 @@ object Ic {
     /** A wifi fan, for the network line. */
     val wifi = icon("wifi", "M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8l3 3 3-3a4.237 4.237 0 0 0-6 0zm-4-4l2 2a7.074 7.074 0 0 1 10 0l2-2C15.14 9.14 8.87 9.14 5 13z")
     /** A lightning bolt, for speed. */
+    val file = icon("file", "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z")
     val bolt = icon("bolt", "M7 2v11h3v9l7-12h-4l4-8z")
     /** An arrow into a tray, for «save as ZIP». */
     val download = icon("download", "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z")

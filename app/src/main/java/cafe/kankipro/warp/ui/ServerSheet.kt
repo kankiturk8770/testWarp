@@ -100,9 +100,13 @@ internal fun ServerSheet(
                 modifier = Modifier.fillMaxWidth(), onClick = onReserve,
             )
             Spacer(Modifier.height(8.dp))
-            val shown = IpTest.inCountry(hits, cc)
-            if (shown.isEmpty()) {
-                Text(if (reserve > 0) "لیست ۵۰ برتر خالی است؛ از مخزن ذخیره وصل شو یا اسکن کن" else "هنوز سروری نیست؛ «تست آی‌پی جدید» را بزن",
+            // the top 50 empty but the reserve not: the reserve's live gateways are the list (fastest first)
+            val shown = if (hits.isEmpty()) lists.shownOf(cat) else IpTest.inCountry(hits, cc)
+            if (hits.isEmpty() && shown.isNotEmpty()) {
+                Text("لیست ۵۰ برتر خالی است؛ آی‌پی‌های زنده‌ی مخزن ذخیره", style = T.small.copy(fontSize = 11.sp), color = K.ok,
+                    modifier = Modifier.padding(bottom = 4.dp))
+            } else if (shown.isEmpty()) {
+                Text("هنوز سروری نیست؛ «تست آی‌پی جدید» را بزن",
                     style = T.small, color = K.rose, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp))
             }

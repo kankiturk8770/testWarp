@@ -1,6 +1,8 @@
 package cafe.kankipro.warp.ui
 
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,6 +47,9 @@ import cafe.kankipro.warp.core.Category
 import cafe.kankipro.warp.core.ConfExport
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.IpTest
+import cafe.kankipro.warp.core.ListShare
+import cafe.kankipro.warp.core.NetKind
+import cafe.kankipro.warp.core.ReserveHit
 import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Proto
 import cafe.kankipro.warp.core.Route
@@ -62,52 +67,169 @@ internal fun listName(c: Category): String = listOfNotNull(
 ).joinToString(" · ")
 
 /**
- * «آی‌پی از کانال تلگرام»: paste a whole channel post; every IPv4:port and [IPv6]:port in it is found
- * (other words skipped, doubles once), and only those of list [c]'s pool are used. «تست سریع و ذخیره»
- * measures them like stage 2 and keeps the healthy ones; «افزودن مستقیم به لیست» adds them unmeasured.
+ * «ورود آی‌پی»: a .txt file picked on the phone (OpenDocument: no storage permission), or text pasted
+ * from the clipboard or a channel post. Every IPv4:port and [IPv6]:port in it is found (comments,
+ * emoji and Persian words skipped, doubles once); only those of list [c]'s pool are used, and the
+ * others are counted by the pool they belong to, so pools never mix. «تست واقعی و ذخیره در لیست» runs
+ * stage 2 (three rounds) and stage 3 (our core) on them; «افزودن فوری و اتصال» puts them on top
+ * unmeasured and connects with the first.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ImportSheet(c: Category, enabled: Boolean, onClose: () -> Unit, onTest: (List<String>) -> Unit, onAdd: (List<String>) -> Unit) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
+    var fileName by remember { mutableStateOf<String?>(null) }
     val found = remember(text, c) { IpTest.parseList(text, c.proto) }
     val (inside, outside) = remember(found, c) { IpTest.splitForCategory(c, found) }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-            Text("آی‌پی از کانال تلگرام", style = T.strong, color = K.champagne)
-            Text("فقط برای: ${listName(c)}", style = T.small.copy(fontSize = 11.sp), color = K.rose)
-            Spacer(Modifier.height(10.dp))
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                OutlinedTextField(
-                    text, { text = it }, minLines = 5, maxLines = 10,
-                    placeholder = { Text("162.159.192.7:2408\n[2606:4700:d0::a29f:c001]:2408\n…", color = K.rose.copy(alpha = 0.6f)) },
-                    textStyle = T.small.copy(textDirection = TextDirection.Ltr, color = K.champagne),
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    when {
-                        found.isEmpty() -> if (c.proto == Proto.H2) "آی‌پی یا آی‌پی:پورت بچسبان" else "آی‌پی:پورت بچسبان (پورت لازم است)"
-                        outside.isEmpty() -> "${fa(found.size)} آی‌پی:پورت پیدا شد"
-                        else -> "${fa(found.size)} پیدا شد · ${fa(inside.size)} در بازه‌ی این دسته"
-                    },
-                    style = T.small.copy(fontSize = 12.sp), color = if (inside.isEmpty()) K.rose else K.ok, modifier = Modifier.weight(1f),
-                )
-                SmallButton("چسباندن از کلیپ‌بورد", K.gold, true) {
-                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.let { text = if (text.isBlank()) it else text + "\n" + it }
+    val foreign = remember(outside, c) { IpTest.foreign(c, outside) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val r = runCatching {
+                withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openInputStream(uri)?.use { ListShare.readCapped(it) } ?: error("no stream")
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionButton("تست سریع و ذخیره", Ic.bolt, K.gold, filled = true, enabled = enabled && inside.isNotEmpty(), modifier = Modifier.weight(1f)) { onTest(inside) }
-                ActionButton("افزودن مستقیم به لیست", Ic.inbox, K.gold, filled = false, enabled = enabled && inside.isNotEmpty(), modifier = Modifier.weight(1f)) { onAdd(inside) }
-            }
+            r.onSuccess { bytes ->
+                text = ListShare.decode(bytes)
+                fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "file.txt"
+                Engine.note("import: read ${bytes.size} bytes from ${fileName}")
+            }.onFailure { Toast.makeText(ctx, "فایل خوانده نشد: ${it.message}", Toast.LENGTH_LONG).show() }
         }
+    }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            ImportBody(c, text, { text = it; fileName = null }, fileName, found.size, inside.size, foreign, enabled,
+                onFile = { pick.launch(arrayOf("text/plain", "text/*", "application/octet-stream")) },
+                onPaste = {
+                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.let { text = if (text.isBlank()) it else text + "\n" + it }
+                },
+                onTest = { onTest(inside) }, onAdd = { onAdd(inside) })
+        }
+    }
+}
+
+/** What the sheet shows (also drawn alone in the screenshots, without the sheet's window). */
+@Composable
+internal fun ImportBody(
+    c: Category, text: String, onText: (String) -> Unit, fileName: String?, found: Int, inside: Int, foreign: Map<String, Int>, enabled: Boolean,
+    onFile: () -> Unit, onPaste: () -> Unit, onTest: () -> Unit, onAdd: () -> Unit,
+) {
+    Text("ورود آی‌پی", style = T.strong, color = K.champagne)
+    Text("فقط برای: ${listName(c)}", style = T.small.copy(fontSize = 11.sp), color = K.rose)
+    Spacer(Modifier.height(10.dp))
+    ActionButton("انتخاب فایل (.txt) از گوشی", Ic.file, K.gold, filled = true, enabled = enabled, modifier = Modifier.fillMaxWidth(), onClick = onFile)
+    fileName?.let {
+        Spacer(Modifier.height(4.dp))
+        Text("فایل: " + ltr(it), style = T.small.copy(fontSize = 11.sp), color = K.ok, maxLines = 1)
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("یا متن را بچسبان", style = T.small.copy(fontSize = 12.sp), color = K.rose, modifier = Modifier.weight(1f))
+        SmallButton("چسباندن از کلیپ‌بورد", K.gold, enabled, onPaste)
+    }
+    Spacer(Modifier.height(6.dp))
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        OutlinedTextField(
+            text, onText, minLines = 4, maxLines = 8,
+            placeholder = { Text("162.159.192.7:2408\n[2606:4700:d0::a29f:c001]:2408\n…", color = K.rose.copy(alpha = 0.6f)) },
+            textStyle = T.small.copy(textDirection = TextDirection.Ltr, color = K.champagne),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(
+        when {
+            found == 0 -> if (c.proto == Proto.H2) "آی‌پی یا آی‌پی:پورت بچسبان" else "آی‌پی:پورت بچسبان (پورت لازم است)"
+            foreign.isEmpty() -> "${fa(found)} آی‌پی:پورت معتبر · همه سازگار با این دسته"
+            else -> "${fa(found)} آی‌پی:پورت معتبر · ${fa(inside)} سازگار با این دسته"
+        },
+        style = T.small.copy(fontSize = 12.sp), color = if (inside == 0) K.rose else K.ok,
+    )
+    if (foreign.isNotEmpty()) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "وارد این دسته نمی‌شود (استخرها قاطی نمی‌شوند): " + foreign.entries.sortedByDescending { it.value }
+                .joinToString(" · ") { (home, k) -> "${fa(k)} آی‌پی: ${rtl(home)}" },
+            style = T.small.copy(fontSize = 11.sp), color = K.warn,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(K.warn.copy(alpha = 0.08f)).padding(8.dp),
+        )
+    }
+    Spacer(Modifier.height(14.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ActionButton("تست واقعی و ذخیره در لیست", Ic.bolt, K.gold, filled = true, enabled = enabled && inside > 0, modifier = Modifier.weight(1f), onClick = onTest)
+        ActionButton("افزودن فوری و اتصال", Ic.power, K.gold, filled = false, enabled = enabled && inside > 0, modifier = Modifier.weight(1f), onClick = onAdd)
+    }
+}
+
+/**
+ * «خروجی لیست (.txt)»: how many (the first ten, the top 50, every healthy one), then a .txt file in
+ * Downloads/KankiWarp with the Android share sheet right after, or the endpoints copied in one tap.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TxtExportSheet(c: Category, net: NetKind, top: List<WgScan.Hit>, reserve: List<ReserveHit>, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var amount by remember(c) { mutableStateOf(ListShare.Amount.TOP_50) }
+    var busy by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf<String?>(null) }
+    val rows = remember(top, reserve, amount) { ListShare.rows(top, reserve, amount) }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            TxtExportBody(c, amount, { amount = it }, rows, saved, !busy,
+                onSave = {
+                    busy = true
+                    scope.launch {
+                        val at = LocalDateTime.now()
+                        val name = ListShare.fileName(c, at)
+                        val body = ListShare.text(c, net, rows, at).toByteArray(Charsets.UTF_8)
+                        val r = runCatching { withContext(Dispatchers.IO) { ConfExport.save(ctx, name, body, ListShare.MIME) } }
+                        busy = false
+                        r.onSuccess {
+                            saved = it.shown
+                            Engine.note("export ${c.key}: ${rows.size} endpoints (${amount.name}) → ${it.shown}")
+                            runCatching { ConfExport.share(ctx, it, ListShare.MIME) }
+                        }.onFailure { Toast.makeText(ctx, "ذخیره نشد: ${it.message}", Toast.LENGTH_LONG).show() }
+                    }
+                },
+                onCopy = { copy(ctx, ListShare.plain(rows)) })
+        }
+    }
+}
+
+@Composable
+internal fun TxtExportBody(
+    c: Category, amount: ListShare.Amount, onAmount: (ListShare.Amount) -> Unit, rows: List<ListShare.Row>, saved: String?, enabled: Boolean,
+    onSave: () -> Unit, onCopy: () -> Unit,
+) {
+    Text("خروجی لیست (.txt)", style = T.strong, color = K.champagne)
+    Text(listName(c), style = T.small.copy(fontSize = 11.sp), color = K.rose)
+    Spacer(Modifier.height(10.dp))
+    PillRow(ListShare.Amount.entries.map { it to it.title }, amount, K.gold, enabled, onAmount)
+    Spacer(Modifier.height(8.dp))
+    Text("${fa(rows.size)} آی‌پی:پورت · هر خط یکی، با پینگ و وضعیت", style = T.small.copy(fontSize = 12.sp), color = if (rows.isEmpty()) K.rose else K.ok)
+    if (rows.isNotEmpty()) {
+        Spacer(Modifier.height(6.dp))
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(rows.take(3).joinToString("\n") { ListShare.line(it) } + if (rows.size > 3) "\n…" else "",
+                style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(K.glass).padding(8.dp))
+        }
+    }
+    saved?.let {
+        Spacer(Modifier.height(8.dp))
+        Text("ذخیره شد: " + ltr(it), style = T.small.copy(fontSize = 12.sp), color = K.ok,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(K.ok.copy(alpha = 0.08f)).padding(10.dp))
+    }
+    Spacer(Modifier.height(14.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ActionButton("ذخیره فایل .txt و اشتراک‌گذاری", Ic.share, K.gold, filled = true, enabled = enabled && rows.isNotEmpty(), modifier = Modifier.weight(1f), onClick = onSave)
+        ActionButton("کپی متن در کلیپ‌بورد", Ic.copy, K.gold, filled = false, enabled = rows.isNotEmpty(), modifier = Modifier.weight(1f), onClick = onCopy)
     }
 }
 

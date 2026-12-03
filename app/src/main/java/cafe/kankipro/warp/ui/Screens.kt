@@ -120,7 +120,10 @@ fun App(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (tab) {
                     Tab.HOME -> Home(options, onOptions, onToggle, onScan, onReserve) { tab = Tab.IPTEST }
-                    Tab.IPTEST -> IpTestScreen(options, onOptions, onScan, onReserve)
+                    Tab.IPTEST -> IpTestScreen(options, onOptions, onScan, onReserve) {
+                        val ph = Engine.state.value.phase
+                        if (ph != Phase.RUNNING && ph != Phase.CONNECTING && ph != Phase.STOPPING) onToggle()
+                    }
                     Tab.SETTINGS -> SettingsScreen(options, onOptions, onForget)
                     Tab.LOG -> LogScreen(options)
                 }
@@ -674,7 +677,8 @@ private fun ServerCard(cat: cafe.kankipro.warp.core.Category, lists: IpTest.Stat
 internal fun lossLine(h: WgScan.Hit): String = when {
     h.unmeasured -> "اضافه‌شده بدون سنجش"
     h.lossMeasured -> "افت ${fa(h.lossPct)}٪ · لرزش ${fa(h.jitterMs)}"
-    else -> "وصل شده با اتصال واقعی"
+    h.verified -> "وصل شده با اتصال واقعی"
+    else -> "از مخزن · زنده در اسکن"
 }
 
 /** The round trip, coloured; a row added without measuring ([EndpointStore.UNMEASURED_RTT]) shows «—», never a number. */

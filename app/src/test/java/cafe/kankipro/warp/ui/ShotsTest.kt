@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -58,6 +60,62 @@ class ShotsTest {
             Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { b -> v.draw(android.graphics.Canvas(b)) }
         }
         File(out, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** One part of a screen on its own (a sheet's body, the scan bar), with the given content. */
+    private fun part(name: String, body: @androidx.compose.runtime.Composable () -> Unit) {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            KankiTheme {
+                androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) {
+                    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(K.wine).padding(16.dp)) { body() }
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(900)
+        rule.waitForIdle()
+        val bmp = runCatching { rule.onRoot().captureToImage().asAndroidBitmap() }.getOrElse {
+            val v = rule.activity.window.decorView.rootView
+            Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { b -> v.draw(android.graphics.Canvas(b)) }
+        }
+        File(out, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun scanProgress() {
+        val c = cafe.kankipro.warp.core.Category.GAME_Z_H3
+        val plan = cafe.kankipro.warp.core.ScanEta.Plan(1778, 120, 3, 15)
+        val st = cafe.kankipro.warp.core.IpTest.State(running = true, job = cafe.kankipro.warp.core.ScanJob.gamer(Transport.MASQUE_H3, true, false),
+            stage = 2, done = 150, total = 360, tested = 1778, answered = 412, healthy = 63, openPorts = listOf(443, 500, 1701, 4500, 4443, 8443, 8095),
+            resultFor = c, plan = plan, progress = cafe.kankipro.warp.core.ScanEta.progress(plan, 2, 150, 360), etaS = 100)
+        part("9a-scan-progress") { ScanProgress(st, K.z, c) }
+        rule.onNodeWithText("مرحله ۲: تست پایداری چرخشی").assertExists()
+        rule.onNodeWithText("۰۱:۴۰", substring = true).assertExists()
+        rule.onNodeWithText("۶۳ سالم پیدا شد").assertExists()
+        rule.onNodeWithText("توقف").assertExists()
+    }
+
+    @Test fun importSheet() {
+        val c = cafe.kankipro.warp.core.Category.GAME_Z_H3
+        val text = "# Kanki Warp — IP list\n162.159.197.1:1701  # 88ms | verified\n162.159.197.4:443\n162.159.198.2:443\n162.159.198.3:8443"
+        val found = cafe.kankipro.warp.core.IpTest.parseList(text, c.proto)
+        val (inside, outside) = cafe.kankipro.warp.core.IpTest.splitForCategory(c, found)
+        part("9b-import") {
+            ImportBody(c, text, {}, "KankiWarp-Z-H3-20261203-1830.txt", found.size, inside.size, cafe.kankipro.warp.core.IpTest.foreign(c, outside), true, {}, {}, {}, {})
+        }
+        rule.onNodeWithText("انتخاب فایل (.txt) از گوشی").assertExists()
+        rule.onNodeWithText("تست واقعی و ذخیره در لیست").assertExists()
+        rule.onNodeWithText("افزودن فوری و اتصال").assertExists()
+        rule.onNodeWithText("۲ آی‌پی: ", substring = true).assertExists()
+    }
+
+    @Test fun txtExport() {
+        val c = cafe.kankipro.warp.core.Category.GAME_Z_H3
+        val top = listOf(h("162.159.197.1:1701", 88, 2, 0, "IST", "Z·H3", true), h("162.159.197.4:443", 95, 3, 0, "FRA", "Z·H3"))
+        val rows = cafe.kankipro.warp.core.ListShare.rows(top, emptyList(), cafe.kankipro.warp.core.ListShare.Amount.TOP_50)
+        part("9c-txt-export") { TxtExportBody(c, cafe.kankipro.warp.core.ListShare.Amount.TOP_50, {}, rows, null, true, {}, {}) }
+        rule.onNodeWithText("ذخیره فایل .txt و اشتراک‌گذاری").assertExists()
+        rule.onNodeWithText("کپی متن در کلیپ‌بورد").assertExists()
+        rule.onNodeWithText("۵۰ برتر").assertExists()
     }
 
     @Test fun idle() = shot("1-idle", ConnState())

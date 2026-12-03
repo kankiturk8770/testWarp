@@ -8,63 +8,63 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /**
- * The two-stage scan, the same for every tunnel:
- *  1. a light first look at a balanced sample of the tunnel's own pool (EndpointPools.stratified):
- *     one probe each, [STAGE1_TIMEOUT_MS] to answer, at most [MAX_WORKERS] at a time;
- *  2. the ones that answered, again [SAMPLES] times each with the real handshake of the account, for
- *     round trip, jitter and loss; then ranked by [RANK]. MASQUE's account handshake and city come
- *     after that from our core (Kanki.probe), which holds the certificate.
- * The probes themselves are real packets of each protocol, below; nothing is assumed or made up.
+ * The scan's timing, the same for every one of the seven lists (0.18.2):
+ *  1. «کشف آی‌پی‌ها»: one real probe to each target, never a burst. Every send passes one [Pacer]
+ *     ([RATE_PER_S] a second, no bursts) and at most [SCAN_WORKERS] wait for an answer at once, each
+ *     for [PROBE_TIMEOUT_MS]. A phone's Wi-Fi or SIM buffer that gets 64–128 packets at once drops
+ *     its own packets (bufferbloat) and Cloudflare's flood guard drops a key's handshakes that come
+ *     too close: both made healthy gateways look dead.
+ *  2. «تست پایداری چرخشی»: the [SHORTLIST] fastest answers, [ROUNDS] rounds, one probe to every
+ *     candidate per round, at least [ROUND_GAP_MS] between two probes to the same ip:port (0.18.1
+ *     sent five handshakes to one gateway 300 ms apart and Cloudflare rate-limited samples 2..5, so
+ *     every gateway looked lossy). For WireGuard each probe is a new socket (source port), a new
+ *     random sender index and a later TAI64N time. Healthy: loss ≤ [EndpointStore.MAX_LOSS] % (2 of 3).
+ *  3. our core (libkanki.so) opens a real tunnel to the best ones (IpTest).
+ * The probes are real packets of each protocol, below; nothing is assumed or made up.
  */
 object Scanner {
-    // ---- stage 0: which ports this network lets through (a few base addresses, every port)
-    const val STAGE0_WORKERS = 24
-    const val STAGE0_TIMEOUT_MS = 600
-    // ---- stage 1: the wide look, one probe each. Paced, never one burst: a phone's NAT and its UDP
-    // buffer drop what arrives at once, and the server's flood guard drops a key's handshakes that
-    // come closer than about 20 ms apart (so WireGuard's sends pass one pacer, [WG_STAGE1_GAP_MS]).
-    const val STAGE1_TIMEOUT_MS = 550
-    const val WG_WORKERS = 30
-    /** QUIC probes are 1200 bytes each: fewer at a time. */
-    const val H3_WORKERS = 22
-    const val H2_WORKERS = 24
-    const val WG_STAGE0_GAP_MS = 8L
+    const val PROBE_TIMEOUT_MS = 2500
+    const val SCAN_WORKERS = 24
+    const val RATE_PER_S = 28.0
+    const val ROUNDS = 3
+    const val ROUND_GAP_MS = 2000L
+    /** How many of stage 1's fastest answers stage 2 measures. */
+    const val SHORTLIST = 120
+    /** How many of stage 2's best our core checks with a real tunnel (full scan, quick scan). */
+    const val VERIFY_FULL = 15
+    const val VERIFY_QUICK = 6
+    /** The flood guard of one WireGuard key: two handshakes never closer than this (the pacer is slower anyway). */
     const val WG_STAGE1_GAP_MS = 21L
-    // ---- stage 2: five real samples per gateway, a few gateways at a time, the samples of one
-    // gateway [PACING_MS] apart; for WireGuard each sample from a new source port with a new sender
-    // index and a later TAI64N time, so no replay or flood guard can drop samples 2..5.
-    const val STAGE2_WORKERS = 8
-    const val PACING_MS = 300L
-    const val WG_STAGE2_GAP_MS = 25L
+    /** The live probe of a connect walk (Failover): a small batch, a short gap. */
+    const val WG_STAGE0_GAP_MS = 8L
     const val MAX_WORKERS = 64
-    /** Kept for the old callers: stage 1's QUIC/TLS workers. */
-    const val WORKERS = H3_WORKERS
-    const val SAMPLES = 5
-    /** How many of stage 1's answers stage 2 measures (quick, full), and how many the top list keeps. */
-    const val SHORTLIST_FAST = 56
-    const val SHORTLIST = 72
-    const val KEEP = EndpointStore.TOP
+    /** One probe per round: the loss figure of a scanned row comes from this many. */
+    const val SAMPLES = ROUNDS
 
     /** The reserved QUIC version of the probe (RFC 9000 §15: 0x?a?a?a?a never names a real one). */
     const val PROBE_VERSION = 0x0a0a0a0a
 
     /**
-     * Measured rows before rows added by hand and never measured (samples 0), then packet loss 0 first,
+     * Rows added by hand and never measured (samples 0) last; rows our core carried a request through
+     * first; then the ones measured in rounds before ones only seen alive once; then packet loss 0,
      * the lowest round trip, the lowest jitter; the endpoint breaks a tie.
      */
-    val RANK: Comparator<WgScan.Hit> = compareBy<WgScan.Hit>({ it.samples == 0 }, { it.lossPct != 0 }, { it.pingMs }, { it.jitterMs }, { it.endpoint })
+    val RANK: Comparator<WgScan.Hit> = compareBy<WgScan.Hit>(
+        { it.samples == 0 }, { !it.verified }, { !it.lossMeasured }, { it.lossPct != 0 }, { it.pingMs }, { it.jitterMs }, { it.endpoint },
+    )
 
     fun rank(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.sortedWith(RANK)
 
@@ -80,15 +80,39 @@ object Scanner {
     }
 
     /**
-     * Runs [probe] on every endpoint with at most [workers] at once; the round trip of each one that
-     * answered. [onEach] gets (done, answered) after each probe.
+     * A token bucket of one token: sends leave at most [perSecond] a second, evenly, never in a burst
+     * (the slot is taken under the lock, the wait happens outside it, so the workers stay parallel).
+     */
+    class Pacer(perSecond: Double = RATE_PER_S, private val now: () -> Long = { System.currentTimeMillis() }) {
+        val intervalMs: Long = (1000.0 / perSecond).roundToLong().coerceAtLeast(1)
+        private val lock = Mutex()
+        private var next = Long.MIN_VALUE
+
+        suspend fun acquire() {
+            val wait = lock.withLock {
+                val t = now()
+                val at = if (next == Long.MIN_VALUE) t else maxOf(next, t)
+                next = at + intervalMs
+                at - t
+            }
+            if (wait > 0) delay(wait)
+        }
+    }
+
+    /**
+     * Runs [probe] on every endpoint with at most [workers] waiting at once, each send through
+     * [pacer] when given; the round trip of each one that answered. [onEach] gets (done, answered)
+     * after each probe; once [stop] says so, no new probe starts (the answers so far are returned).
      */
     suspend fun stage1(
         endpoints: List<String>,
-        workers: Int = WORKERS,
+        workers: Int = SCAN_WORKERS,
         onEach: (Int, Int) -> Unit = { _, _ -> },
+        pacer: Pacer? = null,
+        stop: () -> Boolean = { false },
+        context: CoroutineContext = Dispatchers.IO,
         probe: suspend (String) -> Int?,
-    ): Map<String, Int> = withContext(Dispatchers.IO) {
+    ): Map<String, Int> = withContext(context) {
         val queue = Channel<String>(Channel.UNLIMITED)
         endpoints.forEach { queue.trySend(it) }
         queue.close()
@@ -99,6 +123,8 @@ object Scanner {
                 launch {
                     for (ep in queue) {
                         ensureActive()
+                        if (stop()) break
+                        pacer?.acquire()
                         val ms = runCatching { probe(ep) }.getOrNull()
                         if (ms != null) result[ep] = ms
                         onEach(done.incrementAndGet(), result.size)
@@ -109,37 +135,86 @@ object Scanner {
         result
     }
 
+    /** One probe of stage 2: which round, to which endpoint, when it left (ms of the scan's clock). */
+    data class Sent(val endpoint: String, val round: Int, val atMs: Long)
+
     /**
-     * Stage 2: [samples] probes of each endpoint (the endpoints in parallel, the samples of one
-     * after another), summarized and ranked; an endpoint none of whose samples answered is left out.
+     * Stage 2, strictly round-robin: [rounds] rounds, each one probe to every endpoint ([workers] at
+     * once, through [pacer]); a round starts when the last one is over, and a probe never leaves
+     * sooner than [minGapMs] after the previous probe to the same endpoint ([now] is the clock).
+     * Each endpoint is summarized over the probes it really got (a stopped scan: fewer); one that
+     * got probes and never answered comes back with loss 100. [sent] records every send (tests).
+     * [onEach] gets (done, total, healthy so far).
      */
-    suspend fun stage2(
+    suspend fun roundRobin(
         endpoints: List<String>,
-        samples: Int = SAMPLES,
-        workers: Int = STAGE2_WORKERS,
-        pacingMs: Long = PACING_MS,
-        onEach: (Int) -> Unit = {},
+        rounds: Int = ROUNDS,
+        minGapMs: Long = ROUND_GAP_MS,
+        workers: Int = SCAN_WORKERS,
+        pacer: Pacer? = null,
+        now: () -> Long = { System.currentTimeMillis() },
+        stop: () -> Boolean = { false },
+        onEach: (Int, Int, Int) -> Unit = { _, _, _ -> },
+        sent: MutableList<Sent>? = null,
+        context: CoroutineContext = Dispatchers.IO,
         sample: suspend (String) -> Int?,
-    ): List<WgScan.Hit> {
-        val rtts = java.util.concurrent.ConcurrentHashMap<String, List<Int>>()
-        stage1(endpoints, workers, { d, _ -> onEach(d) }) { ep ->
-            val got = ArrayList<Int>()
-            repeat(samples) { i ->
-                coroutineContext.ensureActive()
-                runCatching { sample(ep) }.getOrNull()?.let { got += it }
-                if (i < samples - 1) delay(pacingMs)
+    ): List<WgScan.Hit> = withContext(context) {
+        val eps = endpoints.distinct()
+        val got = HashMap<String, MutableList<Int>>()
+        val asked = HashMap<String, Int>()
+        val last = HashMap<String, Long>()
+        val lock = Mutex()
+        val gate = Semaphore(workers.coerceIn(1, MAX_WORKERS))
+        val done = AtomicInteger()
+        val total = eps.size * rounds
+        fun healthyNow(): Int = got.count { (ep, r) -> r.isNotEmpty() && lossOf(asked[ep] ?: 0, r.size) <= EndpointStore.MAX_LOSS }
+        for (round in 0 until rounds) {
+            if (stop()) break
+            coroutineScope {
+                for (ep in eps) {
+                    if (stop()) break
+                    gate.acquire()
+                    launch {
+                        try {
+                            val prev = lock.withLock { last[ep] }
+                            if (prev != null) {
+                                val wait = prev + minGapMs - now()
+                                if (wait > 0) delay(wait)
+                            }
+                            pacer?.acquire()
+                            lock.withLock {
+                                val t = now()
+                                last[ep] = t
+                                asked[ep] = (asked[ep] ?: 0) + 1
+                                sent?.add(Sent(ep, round, t))
+                            }
+                            val ms = runCatching { sample(ep) }.getOrNull()
+                            val healthy = lock.withLock {
+                                if (ms != null) got.getOrPut(ep) { ArrayList() } += ms
+                                healthyNow()
+                            }
+                            onEach(done.incrementAndGet(), total, healthy)
+                        } finally {
+                            gate.release()
+                        }
+                    }
+                }
             }
-            rtts[ep] = got
-            got.minOrNull()
         }
-        return rank(endpoints.mapNotNull { ep -> rtts[ep]?.takeIf { it.isNotEmpty() }?.let { summarize(ep, it, samples) } })
+        rank(eps.mapNotNull { ep ->
+            val n = asked[ep] ?: return@mapNotNull null
+            val r = got[ep].orEmpty()
+            if (r.isEmpty()) WgScan.Hit(ep, 0, 0, 100, samples = n) else summarize(ep, r, n)
+        })
     }
+
+    private fun lossOf(sent: Int, answered: Int): Int = ((sent - answered).coerceAtLeast(0) * 100) / sent.coerceAtLeast(1)
 
     /** Average round trip, mean difference between consecutive samples, share of samples lost. */
     fun summarize(ep: String, rtts: List<Int>, sent: Int): WgScan.Hit {
         val avg = rtts.average().toInt()
         val jitter = if (rtts.size < 2) 0 else rtts.zipWithNext { a, b -> abs(a - b) }.average().toInt()
-        val loss = ((sent - rtts.size).coerceAtLeast(0) * 100) / sent.coerceAtLeast(1)
+        val loss = lossOf(sent, rtts.size)
         return WgScan.Hit(ep, avg, jitter, loss, samples = sent)
     }
 

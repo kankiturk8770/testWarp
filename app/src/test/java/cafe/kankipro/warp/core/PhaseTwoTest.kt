@@ -8,59 +8,7 @@ import java.security.SecureRandom
 import kotlin.random.Random
 
 class PhaseTwoTest {
-    // ------------------------------------------------------------ stage 0: port discovery
-
-    @Test fun stageZeroAsksEveryPortOnTheBaseAddresses() {
-        val pools = EndpointPools.pools(Route.PERSONAL, Proto.WG)
-        val t = EndpointPools.discoveryTargets(pools, "162.159.192.33")
-        // the account's own gateway, .1 .2 .10 of each official /24, on the four WireGuard ports
-        for (ip in listOf("162.159.192.33", "162.159.192.1", "162.159.192.2", "162.159.192.10", "162.159.195.1", "162.159.195.2", "162.159.195.10"))
-            for (p in EndpointPools.WG_PORTS) assertTrue("$ip:$p", "$ip:$p" in t)
-        // .1 of each anycast /24 on all 53 anycast ports
-        for (s in 96..99) for (p in EndpointPools.ANYCAST_PORTS) assertTrue("188.114.$s.1:$p" in t)
-        assertEquals(7 * 4 + 4 * 53, t.size)
-        // never outside the pool, never a port of another range
-        assertTrue(t.all { EndpointPools.allows(Route.PERSONAL, Proto.WG, it) })
-        // MASQUE: .1 .2 .10 (and the seed) on every H3 port
-        val h3 = EndpointPools.discoveryTargets(EndpointPools.pools(Route.PERSONAL, Proto.H3), null)
-        assertEquals(3 * EndpointPools.H3_PORTS.size, h3.size)
-    }
-
-    @Test fun stageOneScansOnlyThePortsThatAnswered() {
-        val pools = EndpointPools.pools(Route.PERSONAL, Proto.WG)
-        val answered = listOf("162.159.192.1:500", "162.159.195.10:500", "162.159.192.2:4500", "188.114.97.1:1002")
-        val n = EndpointPools.narrow(pools, answered)
-        assertEquals(listOf(500, 4500), n.first { it.cidr == "162.159.192.0/24" }.ports)
-        assertEquals(listOf(500), n.first { it.cidr == "162.159.195.0/24" }.ports)
-        assertEquals(listOf(1002), n.first { it.cidr == "188.114.96.0/22" }.ports)
-        // a pool none of whose ports answered is left out
-        val onlyOfficial = EndpointPools.narrow(pools, listOf("162.159.192.1:2408"))
-        assertEquals(listOf("162.159.192.0/24"), onlyOfficial.map { it.cidr })
-        // nothing answered: everything, as before
-        assertEquals(pools, EndpointPools.narrow(pools, emptyList()))
-        // the sample then only has open ports
-        val s = EndpointPools.stratified(n, 500, rnd = Random(1))
-        assertTrue(s.all { it.substringAfterLast(':').toInt() in setOf(500, 4500, 1002) })
-    }
-
-    @Test fun aFullScanCoversWholeSlash24s() {
-        val h3 = EndpointPools.pools(Route.PERSONAL, Proto.H3)
-        assertEquals(254 * 7, EndpointPools.budget(h3, fast = false))
-        val all = EndpointPools.stratified(h3, EndpointPools.budget(h3, false), "162.159.198.1", Random(2))
-        assertEquals(254 * 7, all.size)
-        for (p in EndpointPools.H3_PORTS) assertEquals(254, all.count { it.endsWith(":$p") })
-        // the account's gateway first on every port
-        assertEquals(EndpointPools.H3_PORTS.map { "162.159.198.1:$it" }, all.take(7))
-        // WireGuard: both official /24s whole on the open ports, the anycast /22 a balanced 1200
-        val wg = EndpointPools.narrow(EndpointPools.pools(Route.PERSONAL, Proto.WG), listOf("162.159.192.1:2408", "162.159.195.1:2408", "188.114.96.1:854"))
-        val b = EndpointPools.budget(wg, fast = false)
-        assertEquals(254 + 254 + 4 * 254, b)
-        val w = EndpointPools.stratified(wg, b, rnd = Random(3))
-        assertEquals(254, w.count { it.startsWith("162.159.192.") })
-        assertEquals(254, w.count { it.startsWith("162.159.195.") })
-        for (s in 96..99) assertEquals(254, w.count { it.startsWith("188.114.$s.") })
-        assertEquals(EndpointPools.QUICK, EndpointPools.budget(EndpointPools.pools(Route.PERSONAL, Proto.WG), fast = true))
-    }
+    // 0.18.2: stage 0 (port discovery and narrowing) is gone; ReleaseEighteenTwoTest covers the targets now.
 
     // ------------------------------------------------------------ probes
 
@@ -142,7 +90,7 @@ class PhaseTwoTest {
         assertEquals(Route.ZERO_TRUST, z.route)
         assertEquals(Category.GAME_Z_WG, z.category)
         assertEquals("Z·AWG", z.tag)
-        val zt = EndpointPools.discoveryTargets(EndpointPools.pools(z.route, z.proto), "162.159.193.10") +
+        val zt = EndpointPools.scanTargets(z.route, z.proto, fast = false, seedIp = "162.159.193.10", rnd = Random(5)) +
             EndpointPools.stratified(z.route, z.proto, 2000, "162.159.193.10", Random(5))
         assertTrue(zt.all { it.startsWith("162.159.193.") && EndpointPools.allows(Route.ZERO_TRUST, Proto.WG, it) })
         assertTrue(zt.none { EndpointPools.allows(Route.PERSONAL, Proto.WG, it) })
@@ -170,12 +118,12 @@ class PhaseTwoTest {
         val hits = (1..60).map { WgScan.Hit("162.159.192.$it:2408", 100 - it, it % 5, if (it % 7 == 0) 20 else 0) }
         val st = EndpointStore(MapKv())
         val kept = st.save(Category.GAME_NORMAL_WG, NetKind.WIFI, hits)
-        assertEquals(Scanner.KEEP, kept.size)
-        assertEquals(50, Scanner.KEEP)
+        assertEquals(EndpointStore.TOP, kept.size)
+        assertEquals(50, EndpointStore.TOP)
         assertEquals(10, st.reserve(Category.GAME_NORMAL_WG, NetKind.WIFI).size)
         assertTrue(kept.takeWhile { it.lossPct == 0 }.zipWithNext().all { (a, b) -> a.pingMs <= b.pingMs })
-        assertTrue(Scanner.WG_WORKERS in 28..32 && Scanner.H3_WORKERS in 20..24 && Scanner.STAGE1_TIMEOUT_MS == 550)
-        assertTrue(Scanner.STAGE0_WORKERS <= 24 && Scanner.STAGE0_TIMEOUT_MS == 600)
-        assertTrue(Scanner.STAGE2_WORKERS in 8..10 && Scanner.PACING_MS in 250..350)
+        // 0.18.2's pace: 24 waiting at once, 25–30 probes a second, 2.5 s to answer, 3 rounds ≥ 2 s apart
+        assertTrue(Scanner.SCAN_WORKERS == 24 && Scanner.RATE_PER_S in 25.0..30.0 && Scanner.PROBE_TIMEOUT_MS == 2500)
+        assertTrue(Scanner.ROUNDS == 3 && Scanner.ROUND_GAP_MS >= 2000 && Scanner.SHORTLIST == 120)
     }
 }

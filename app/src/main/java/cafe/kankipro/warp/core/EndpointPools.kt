@@ -86,23 +86,6 @@ object EndpointPools {
         Route.ZERO_TRUST -> when (proto) { Proto.WG -> ZT_WG; Proto.H3 -> ZT_H3; Proto.H2 -> ZT_H2 }
     }
 
-    /**
-     * MASQUE's real base gateways, tested before any random address: the account's own
-     * (assigned_endpoint, [seedIp]) and .1 to .20 of each /24, on every port of the pool (the
-     * ports stage 0 found open). For WireGuard nothing: its sample already starts with the seed.
-     */
-    fun priorityTargets(pools: List<Pool>, proto: Proto, seedIp: String?): List<String> {
-        if (proto == Proto.WG) return emptyList()
-        val out = LinkedHashSet<String>()
-        for (pool in pools) {
-            val ips = LinkedHashSet<String>()
-            if (!seedIp.isNullOrBlank() && pool.contains(seedIp)) ips += seedIp
-            for (sub in pool.subnets) for (t in 1..20) ips += "$sub.$t"
-            for (ip in ips) for (p in pool.ports) out += "$ip:$p"
-        }
-        return out.toList()
-    }
-
     /** Whether [endpoint] («ip:port») is one this route and tunnel may use. */
     fun allows(route: Route, proto: Proto, endpoint: String): Boolean {
         val ip = endpoint.substringBeforeLast(':')
@@ -151,53 +134,105 @@ object EndpointPools {
         return out.toList()
     }
 
-    // ------------------------------------------------------------ stage 0: which ports are open here
+    // ------------------------------------------------------------ the targets of a scan (0.18.2)
+
+    /** MASQUE's base gateways a full scan asks first (.1 to .32, after the account's own), a quick scan's (.1 to .36). */
+    const val PRIORITY_TAILS = 32
+    const val QUICK_MASQUE_TAILS = 36
+    /** A quick WireGuard scan of a single /24: this many different addresses (the account's own, .1, .2, .10, the rest spread), each on every port. */
+    const val QUICK_WG_IPS = 24
 
     /**
-     * The few addresses stage 0 asks on every port of their pool: the account's own gateway
-     * ([seedIp]) in its pool, then .1, .2 and .10 of each /24 of a single-/24 pool, and .1 of each
-     * /24 of a wider one (the anycast /22: four subnets × 53 ports is already 212 probes).
+     * Every target of one scan, every official port of every pool always in it (0.18.1's stage 0
+     * dropped ports that did not answer a few base addresses at once, and with them healthy gateways):
+     *  - full, a single /24 (162.159.192/193/195/197/198/199): all 254 addresses × every port, the
+     *    account's gateway ([seedIp]) first, for MASQUE then .1 to .[PRIORITY_TAILS];
+     *  - full, the anycast /22 (188.114.96.0/22): every one of its 1016 addresses once, the official
+     *    anycast ports dealt in turn, so every address and every port is covered;
+     *  - quick, MASQUE: .1 to .[QUICK_MASQUE_TAILS] (after the account's own) × every port;
+     *  - quick, WireGuard /24: [QUICK_WG_IPS] spread addresses × every port;
+     *  - quick, the anycast /22: every port on one address of each of its /24s.
+     * The account's targets first, then the pools take turns, so a scan stopped early has touched all of them.
      */
-    fun discoveryBases(pool: Pool, seedIp: String?): List<String> {
-        val out = LinkedHashSet<String>()
-        if (!seedIp.isNullOrBlank() && pool.contains(seedIp)) out += seedIp
-        val tails = if (pool.subnets.size == 1) listOf(1, 2, 10) else listOf(1)
-        for (s in pool.subnets) for (t in tails) out += "$s.$t"
-        return out.toList()
+    fun scanTargets(route: Route, proto: Proto, fast: Boolean, seedIp: String? = null, rnd: Random = Random(System.nanoTime())): List<String> =
+        scanTargets(pools(route, proto), proto, fast, seedIp, rnd)
+
+    fun scanTargets(pools: List<Pool>, proto: Proto, fast: Boolean, seedIp: String?, rnd: Random): List<String> {
+        val seed = seedIp?.trim()?.takeIf { it.isNotBlank() && runCatching { ipToLong(it) }.isSuccess }
+        val first = ArrayList<String>()
+        val rest = ArrayList<List<String>>()
+        for (pool in pools) {
+            val (head, tail) = if (pool.subnets.size == 1) single(pool, proto, fast, seed, rnd) else wide(pool, fast, rnd)
+            first += head
+            rest += tail
+        }
+        return (first + interleave(rest)).distinct()
     }
 
-    /** Every (base, port) pair stage 0 probes, each pool on all of its own ports. */
-    fun discoveryTargets(pools: List<Pool>, seedIp: String?): List<String> =
-        pools.flatMap { pool -> discoveryBases(pool, seedIp).flatMap { ip -> pool.ports.map { "$ip:$it" } } }.distinct()
+    /** A single /24: (the targets that go first, the rest). */
+    private fun single(pool: Pool, proto: Proto, fast: Boolean, seed: String?, rnd: Random): Pair<List<String>, List<String>> {
+        val sub = pool.subnets.first()
+        val own = listOfNotNull(seed?.takeIf { pool.contains(it) })
+        fun on(ips: List<String>) = ips.flatMap { ip -> pool.ports.map { "$ip:$it" } }
+        return if (proto != Proto.WG) {
+            val tails = if (fast) QUICK_MASQUE_TAILS else PRIORITY_TAILS
+            val head = on((own + (1..tails).map { "$sub.$it" }).distinct())
+            if (fast) head to emptyList()
+            else head to stratified(listOf(pool), size(listOf(pool)), null, rnd).filter { it !in head.toSet() }
+        } else if (fast) {
+            val base = (own + listOf(1, 2, 10).map { "$sub.$it" }).distinct()
+            val spread = (1..254).map { "$sub.$it" }.filter { it !in base }.shuffled(rnd)
+            on((base + spread).take(QUICK_WG_IPS)) to emptyList()
+        } else {
+            val head = on(own)
+            head to stratified(listOf(pool), size(listOf(pool)), null, rnd).filter { it !in head.toSet() }
+        }
+    }
 
-    /** The ports of [pool] some of [answered] («ip:port») came back on. */
-    fun openPorts(pool: Pool, answered: Collection<String>): Set<Int> =
-        answered.filter { pool.contains(it.substringBeforeLast(':')) }
-            .mapNotNull { it.substringAfterLast(':').toIntOrNull() }.filter { it in pool.ports }.toSet()
+    /** The anycast /22: nothing goes first; full: every address once with the ports in turn; quick: every port once per /24. */
+    private fun wide(pool: Pool, fast: Boolean, rnd: Random): Pair<List<String>, List<String>> {
+        val ports = pool.ports.shuffled(rnd)
+        if (fast) {
+            val out = pool.subnets.flatMap { sub ->
+                val ips = (1..254).shuffled(rnd)
+                ports.mapIndexed { i, p -> "$sub.${ips[i % ips.size]}:$p" }
+            }
+            return emptyList<String>() to interleave(out.chunked(ports.size))
+        }
+        val ips = pool.subnets.flatMap { sub -> (1..254).map { "$sub.$it" } }.shuffled(rnd)
+        return emptyList<String>() to ips.mapIndexed { i, ip -> "$ip:${ports[i % ports.size]}" }
+    }
 
-    /**
-     * The pools stage 1 scans: each on the ports stage 0 found open, a pool with none left out. When
-     * nothing answered at all (the bases may just be down), every pool on every port, as before.
-     */
-    fun narrow(pools: List<Pool>, answered: Collection<String>): List<Pool> {
-        val kept = pools.mapNotNull { p -> openPorts(p, answered).takeIf { it.isNotEmpty() }?.let { o -> Pool(p.cidr, p.ports.filter { it in o }) } }
-        return kept.ifEmpty { pools }
+    /** One of each list in turn until all are used up. */
+    fun <T> interleave(lists: List<List<T>>): List<T> {
+        val out = ArrayList<T>(lists.sumOf { it.size })
+        var i = 0
+        while (true) {
+            var any = false
+            for (l in lists) if (i < l.size) { out += l[i]; any = true }
+            if (!any) return out
+            i++
+        }
     }
 
     /** Every address:port pair of [pools]. */
     fun size(pools: List<Pool>): Int = pools.sumOf { it.subnets.size * 254 * it.ports.size }
 
     /**
-     * Stage 1's budget. Full: every address of a single-/24 pool on every port left (both official
-     * WireGuard /24s, all of MASQUE's), a wider pool (the anycast /22) a balanced [WIDE_FULL]; quick:
-     * [QUICK] balanced over all of them.
+     * Which pool a pasted endpoint belongs to, by its address alone, for the message that keeps the
+     * pools apart: «WG عادی», «Masque عادی», «WG مسیر Z», «Masque مسیر Z», IPv6, or none.
      */
-    fun budget(pools: List<Pool>, fast: Boolean): Int =
-        if (fast) minOf(size(pools), QUICK)
-        else pools.sumOf { p -> if (p.subnets.size == 1) 254 * p.ports.size else minOf(p.subnets.size * 254 * p.ports.size, WIDE_FULL) }
-
-    const val QUICK = 700
-    const val WIDE_FULL = 1200
+    fun homeOf(endpoint: String): String {
+        val ip = endpoint.substringBeforeLast(':')
+        if (ip.startsWith("[")) return "IPv6"
+        return when {
+            pools(Route.ZERO_TRUST, Proto.WG).any { it.contains(ip) } -> "استخر WG مسیر Z"
+            pools(Route.ZERO_TRUST, Proto.H3).any { it.contains(ip) } -> "استخر Masque مسیر Z"
+            PERSONAL_WG.any { it.contains(ip) } -> "استخر WG عادی"
+            (PERSONAL_H3 + EXTRA_H3).any { it.contains(ip) } -> "استخر Masque عادی"
+            else -> "بیرون از استخرهای WARP"
+        }
+    }
 
     fun ipToLong(ip: String): Long {
         val p = ip.split('.')

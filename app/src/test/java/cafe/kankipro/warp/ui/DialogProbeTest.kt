@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,9 +31,19 @@ class DialogProbeTest {
 
     @Test fun import() {
         rule.setContent { KankiTheme { ImportSheet(Category.NORMAL_WG, true, {}, {}, {}) } }
-        rule.onNodeWithText("تست سریع و ذخیره").assertIsDisplayed()
-        rule.onNodeWithText("افزودن مستقیم به لیست").assertIsDisplayed()
+        rule.onNodeWithText("انتخاب فایل (.txt) از گوشی").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("تست واقعی و ذخیره در لیست").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("افزودن فوری و اتصال").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("چسباندن از کلیپ‌بورد").assertIsDisplayed()
+    }
+
+    @Test fun txtExport() {
+        val top = listOf(cafe.kankipro.warp.core.WgScan.Hit("162.159.192.7:2408", 70, 2, 0, "FRA", true, "AWG"))
+        rule.setContent { KankiTheme { TxtExportSheet(Category.NORMAL_WG, cafe.kankipro.warp.core.NetKind.WIFI, top, emptyList(), {}) } }
+        rule.onNodeWithText("خروجی لیست (.txt)").assertIsDisplayed()
+        rule.onNodeWithText("ذخیره فایل .txt و اشتراک‌گذاری").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("کپی متن در کلیپ‌بورد").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("همه‌ی آی‌پی‌های سالم").assertIsDisplayed()
     }
 
     @Test fun zActivation() {
