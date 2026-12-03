@@ -27,12 +27,12 @@ import (
 // request goes to this authority with protocol "cf-connect-ip", and the client proves its
 // device with a certificate made from the key enrolled at registration.
 const (
-	masqueURI      = "https://cloudflareaccess.com"
-	masqueProto    = "cf-connect-ip"
+	masqueURI   = "https://cloudflareaccess.com"
+	masqueProto = "cf-connect-ip"
 	// the name shown in the handshake: the gateway does not check it, so the most ordinary one
 	defaultSNI = "www.cloudflare.com"
 	// a Zero Trust team's device, as Cloudflare's own client shows it
-	teamSNI = "zt-masque.cloudflareclient.com"
+	teamSNI        = "zt-masque.cloudflareclient.com"
 	h3DatagramDraf = 0x276 // SETTINGS_H3_DATAGRAM of the draft, which their gateway still reads
 )
 

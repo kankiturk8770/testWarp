@@ -88,20 +88,20 @@ type Config struct {
 
 // Status is what the app reads every second.
 type Status struct {
-	State    string `json:"state"` // connecting, ready, reconnecting, failed, stopped
-	Gateway  string `json:"gateway,omitempty"`
-	Inner    string `json:"inner,omitempty"`
-	Detail   string `json:"detail,omitempty"`
-	Level    string `json:"level,omitempty"` // the junk level that passed
-	Error    string `json:"error,omitempty"`
+	State   string `json:"state"` // connecting, ready, reconnecting, failed, stopped
+	Gateway string `json:"gateway,omitempty"`
+	Inner   string `json:"inner,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+	Level   string `json:"level,omitempty"` // the junk level that passed
+	Error   string `json:"error,omitempty"`
 	// the error in Persian, short, for the screen
 	ErrorFa string `json:"error_fa,omitempty"`
 	// where the traffic leaves Cloudflare, from the last real request through the tunnel
-	ExitIP string `json:"exit_ip,omitempty"`
-	Colo   string `json:"colo,omitempty"`
-	Loc    string `json:"loc,omitempty"`
-	RTT    int    `json:"rtt_ms,omitempty"`
-	Checks int    `json:"checks,omitempty"`
+	ExitIP   string `json:"exit_ip,omitempty"`
+	Colo     string `json:"colo,omitempty"`
+	Loc      string `json:"loc,omitempty"`
+	RTT      int    `json:"rtt_ms,omitempty"`
+	Checks   int    `json:"checks,omitempty"`
 	Up       uint64 `json:"up"`
 	Down     uint64 `json:"down"`
 	Connects int    `json:"connects"`

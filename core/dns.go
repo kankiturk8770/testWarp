@@ -111,4 +111,3 @@ func udpPacketFrom(src, dst netip.AddrPort, payload []byte) []byte {
 	u.SetChecksum(^u.CalculateChecksum(x))
 	return b
 }
-
