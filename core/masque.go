@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	connectip "github.com/Diniboy1123/connect-ip-go"
@@ -28,7 +29,10 @@ import (
 const (
 	masqueURI      = "https://cloudflareaccess.com"
 	masqueProto    = "cf-connect-ip"
-	defaultSNI     = "consumer-masque.cloudflareclient.com"
+	// the name shown in the handshake: the gateway does not check it, so the most ordinary one
+	defaultSNI = "www.cloudflare.com"
+	// a Zero Trust team's device, as Cloudflare's own client shows it
+	teamSNI = "zt-masque.cloudflareclient.com"
 	h3DatagramDraf = 0x276 // SETTINGS_H3_DATAGRAM of the draft, which their gateway still reads
 )
 
@@ -37,9 +41,11 @@ type MasqueOpts struct {
 	H2        bool
 	SNI       string
 	ECH       bool
+	ECHFrom   ECHOpts
 	QUICv2    bool
 	Frag      *Frag
 	Noize     string
+	Print     *TLSPrint
 	Keepalive time.Duration
 	// Via, when set, carries this connection inside another tunnel (MASQUE-in-MASQUE).
 	Via *Stack
@@ -53,9 +59,15 @@ type masqueTunnel struct {
 	ip     *connectip.Conn
 	close  []func()
 	maxPkt int
+	stop   chan struct{}
+	once   sync.Once
 }
 
 func (t *masqueTunnel) Close() {
+	t.once.Do(t.closeNow)
+}
+
+func (t *masqueTunnel) closeNow() {
 	if t.ip != nil {
 		_ = t.ip.Close()
 	}
@@ -78,7 +90,7 @@ func masqueTLS(acc *Account, sni string, alpn string) (*tls.Config, error) {
 		return nil, err
 	}
 	if sni == "" {
-		sni = defaultSNI
+		sni = defaultSNIFor(acc)
 	}
 	return &tls.Config{
 		Certificates: []tls.Certificate{{Certificate: [][]byte{cert}, PrivateKey: key}},
@@ -98,11 +110,21 @@ func masqueTLS(acc *Account, sni string, alpn string) (*tls.Config, error) {
 			}
 			pub, ok := c.PublicKey.(*ecdsa.PublicKey)
 			if !ok || !pub.Equal(peer) {
-				return errors.New("gateway key does not match the account's: not a Cloudflare gateway")
+				return errWrongKey
 			}
 			return nil
 		},
 	}, nil
+}
+
+// SNIChoices are the names known to pass Cloudflare's MASQUE gateways.
+var SNIChoices = []string{defaultSNI, "consumer-masque.cloudflareclient.com", "consumer-masque-proxy.cloudflareclient.com", teamSNI}
+
+func defaultSNIFor(acc *Account) string {
+	if acc != nil && acc.Team != "" {
+		return teamSNI
+	}
+	return defaultSNI
 }
 
 // deviceCert is a short-lived self-signed certificate for the device key.
@@ -117,8 +139,25 @@ func deviceCert(key *ecdsa.PrivateKey) ([]byte, error) {
 }
 
 // dialMasque opens a CONNECT-IP session to one gateway, giving it wait to answer. ctx is
-// the session's: an HTTP/2 tunnel lives as long as the request made with it.
+// the session's: an HTTP/2 tunnel lives as long as the request made with it. A SNI the user
+// picked that the path refuses is tried once more with the default one.
 func dialMasque(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts, wait time.Duration) (*masqueTunnel, error) {
+	t, err := dialMasqueOnce(ctx, acc, peer, o, wait)
+	if err == nil || ctx.Err() != nil || errors.Is(err, errWrongKey) || errors.Is(err, errUnknownDevice) {
+		return t, err
+	}
+	def := defaultSNIFor(acc)
+	if o.SNI != "" && o.SNI != def {
+		logf("masque: SNI %s did not pass (%s); again with %s", o.SNI, shortErr(err), def)
+		o.SNI = def
+		if t, err2 := dialMasqueOnce(ctx, acc, peer, o, wait); err2 == nil {
+			return t, nil
+		}
+	}
+	return nil, err
+}
+
+func dialMasqueOnce(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts, wait time.Duration) (*masqueTunnel, error) {
 	if o.H2 {
 		return dialMasqueH2(ctx, acc, peer, o, wait)
 	}
@@ -127,12 +166,21 @@ func dialMasque(ctx context.Context, acc *Account, peer netip.AddrPort, o Masque
 	return dialMasqueH3(dctx, acc, peer, o)
 }
 
+// The QUIC Initial size Chrome sends; quic-go's own is 1280.
+const chromeInitial = 1250
+
 func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts) (*masqueTunnel, error) {
 	tlsConf, err := masqueTLS(acc, o.SNI, http3.NextProtoH3)
 	if err != nil {
 		return nil, err
 	}
-	t := &masqueTunnel{maxPkt: 1280}
+	if o.ECH {
+		if list := echConfigs(ctx, o.ECHFrom); list != nil {
+			tlsConf.EncryptedClientHelloConfigList = list
+		}
+	}
+	t := &masqueTunnel{maxPkt: 1280, stop: make(chan struct{})}
+	t.close = append(t.close, func() { close(t.stop) })
 	var pc net.PacketConn
 	if o.Via != nil {
 		u, err := o.Via.ListenUDP(peer.Addr().Is6())
@@ -149,13 +197,14 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		if err != nil {
 			return nil, err
 		}
-		_ = u.SetReadBuffer(4 << 20)
-		_ = u.SetWriteBuffer(4 << 20)
+		_ = u.SetReadBuffer(udpBuffer())
+		_ = u.SetWriteBuffer(udpBuffer())
 		pc = u
 	}
 	t.close = append(t.close, func() { _ = pc.Close() })
 	raddr := net.UDPAddrFromAddrPort(peer)
-	sendJunk(pc, raddr, o.Noize)
+	junk := NoizeOf(o.Noize)
+	junk.before(pc, raddr, true)
 
 	qc := &quic.Config{
 		EnableDatagrams:      true,
@@ -163,23 +212,38 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		MaxIdleTimeout:       45 * time.Second,
 		HandshakeIdleTimeout: 10 * time.Second,
 		Versions:             []quic.Version{quic.Version1},
+		// room for bursts: Chrome opens with 6 MB / 15 MB windows
+		InitialStreamReceiveWindow:     6 << 20,
+		InitialConnectionReceiveWindow: 15 << 20,
+		MaxStreamReceiveWindow:         16 << 20,
+		MaxConnectionReceiveWindow:     32 << 20,
 	}
 	if o.QUICv2 {
 		// v2 first; a gateway that does not speak it answers with version negotiation and
 		// the handshake goes on in v1.
 		qc.Versions = []quic.Version{quic.Version2, quic.Version1}
 	}
-	if o.Via != nil {
+	switch {
+	case o.Via != nil:
 		// inside another tunnel the path is the outer tunnel's, smaller than the network's
 		qc.InitialPacketSize = 1200
 		qc.DisablePathMTUDiscovery = true
-	} else if o.PacketSize > 0 {
+	case o.PacketSize > 0:
 		qc.InitialPacketSize = o.PacketSize
+	default:
+		if id, parrot := o.Print.helloID(); parrot && id.Client == "Chrome" {
+			qc.InitialPacketSize = chromeInitial
+		}
 	}
 	// The gateway wants 20-byte connection IDs; shorter ones get the session closed.
 	tr := &quic.Transport{Conn: pc, ConnectionIDLength: 20}
 	t.close = append(t.close, func() { _ = tr.Close() })
 	qconn, err := tr.Dial(ctx, raddr, tlsConf, qc)
+	if err != nil && tlsConf.EncryptedClientHelloConfigList != nil && ctx.Err() == nil {
+		logf("masque h3: ECH not taken by %s (%s); plain handshake", peer, shortErr(err))
+		tlsConf.EncryptedClientHelloConfigList = nil
+		qconn, err = tr.Dial(ctx, raddr, tlsConf, qc)
+	}
 	if err != nil {
 		t.Close()
 		return nil, explainTLS(err)
@@ -202,6 +266,7 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		return nil, fmt.Errorf("gateway refused the tunnel: %s", rsp.Status)
 	}
 	t.ip = ip
+	junk.afterAndEvery(pc, raddr, true, t.stop)
 	return t, nil
 }
 
@@ -211,53 +276,47 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		return nil, err
 	}
 	t := &masqueTunnel{maxPkt: 1280}
-	var raw net.Conn
 	dctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	if o.Via != nil {
-		raw, err = o.Via.dialAddr(dctx, "tcp", peer)
-	} else {
-		raw, err = (&net.Dialer{}).DialContext(dctx, "tcp", peer.String())
+	dial := func() (net.Conn, error) {
+		if o.Via != nil {
+			return o.Via.dialAddr(dctx, "tcp", peer)
+		}
+		return dialTCP(dctx, []netip.AddrPort{peer})
 	}
+	wrap := func(raw net.Conn) net.Conn {
+		if o.Frag != nil {
+			return &fragConn{Conn: raw, f: *o.Frag}
+		}
+		return raw
+	}
+	var echList []byte
+	if o.ECH {
+		echList = echConfigs(dctx, o.ECHFrom)
+	}
+	raw, err := dial()
 	if err != nil {
 		return nil, err
 	}
-	if tc, ok := raw.(*net.TCPConn); ok {
-		_ = tc.SetNoDelay(true)
-	}
-	conn := raw
-	if o.Frag != nil {
-		conn = &fragConn{Conn: raw, f: *o.Frag}
-	}
-	var tc *tls.Conn
-	if o.ECH {
-		if list := echConfigs(dctx); list != nil {
-			ec := tlsConf.Clone()
-			ec.EncryptedClientHelloConfigList = list
-			tc = tls.Client(conn, ec)
-			if err = tc.HandshakeContext(dctx); err != nil {
-				_ = raw.Close()
-				logf("masque h2: ECH not taken by %s (%v); plain handshake", peer, shortErr(err))
-				tc = nil
-				if raw, err = (&net.Dialer{}).DialContext(dctx, "tcp", peer.String()); err != nil {
-					return nil, err
-				}
-				conn = raw
-				if o.Frag != nil {
-					conn = &fragConn{Conn: raw, f: *o.Frag}
-				}
-			}
+	tc, alpn, err := tlsClient(dctx, wrap(newCoalesceConn(raw)), tlsConf, o.Print, echList)
+	if err != nil && echList != nil && dctx.Err() == nil && !errors.Is(err, errWrongKey) {
+		_ = raw.Close()
+		logf("masque h2: ECH not taken by %s (%s); plain handshake", peer, shortErr(err))
+		if raw, err = dial(); err != nil {
+			return nil, err
 		}
+		tc, alpn, err = tlsClient(dctx, wrap(newCoalesceConn(raw)), tlsConf, o.Print, nil)
 	}
-	if tc == nil {
-		tc = tls.Client(conn, tlsConf)
-		if err := tc.HandshakeContext(dctx); err != nil {
-			_ = raw.Close()
-			return nil, explainTLS(err)
-		}
+	if err != nil {
+		_ = raw.Close()
+		return nil, explainTLS(err)
+	}
+	if alpn != "h2" {
+		_ = tc.Close()
+		return nil, fmt.Errorf("gateway did not speak HTTP/2 (alpn %q)", alpn)
 	}
 	t.close = append(t.close, func() { _ = tc.Close() })
-	h2t := &http2.Transport{ReadIdleTimeout: 20 * time.Second, PingTimeout: 10 * time.Second}
+	h2t := &http2.Transport{ReadIdleTimeout: 20 * time.Second, PingTimeout: 10 * time.Second, MaxReadFrameSize: 1 << 20}
 	cc, err := h2t.NewClientConn(tc)
 	if err != nil {
 		t.Close()
@@ -288,12 +347,20 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 	return t, nil
 }
 
+var (
+	errWrongKey      = errors.New("gateway key does not match the account's: not a Cloudflare gateway")
+	errUnknownDevice = errors.New("gateway does not know this device key (account needs re-registering)")
+)
+
 func explainTLS(err error) error {
 	if err == nil {
 		return nil
 	}
+	if strings.Contains(err.Error(), errWrongKey.Error()) {
+		return errWrongKey
+	}
 	if strings.Contains(err.Error(), "access denied") {
-		return errors.New("gateway does not know this device key (account needs re-registering)")
+		return errUnknownDevice
 	}
 	return err
 }
@@ -304,29 +371,4 @@ func shortErr(err error) string {
 		s = s[:160] + "…"
 	}
 	return s
-}
-
-// sendJunk sends a few random datagrams to the gateway before the QUIC handshake, so the
-// flow does not start with a recognisable QUIC Initial. The gateway drops them unread.
-func sendJunk(pc net.PacketConn, to net.Addr, level string) {
-	var count, lo, hi int
-	switch level {
-	case "light":
-		count, lo, hi = 2, 20, 60
-	case "firewall":
-		count, lo, hi = 5, 60, 200
-	case "gfw":
-		count, lo, hi = 8, 120, 600
-	default:
-		return
-	}
-	for i := 0; i < count; i++ {
-		b := make([]byte, between(lo, hi))
-		_, _ = rand.Read(b)
-		// a first byte with the top bit clear reads as a QUIC short header for a connection
-		// the gateway does not have: dropped, never answered with a reset worth sending
-		b[0] &= 0x3f
-		_, _ = pc.WriteTo(b, to)
-		time.Sleep(time.Duration(between(2, 12)) * time.Millisecond)
-	}
 }

@@ -57,6 +57,10 @@ func webStack(t *testing.T, ip string) *Stack {
 		t.Fatal(err)
 	}
 	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cdn-cgi/trace" {
+			fmt.Fprintf(w, "fl=1\nip=%s\ncolo=TST\nloc=XX\nwarp=on\n", strings.Split(r.RemoteAddr, ":")[0])
+			return
+		}
 		fmt.Fprintf(w, "hello %s", r.URL.Path)
 	}))
 	t.Cleanup(func() { ln.Close(); st.Close() })
@@ -392,7 +396,7 @@ func TestMasqueH3EndToEnd(t *testing.T) {
 			}
 			defer s.Stop()
 			st := waitReady(t, s)
-			if st.Detail != "MASQUE HTTP/3" {
+			if st.Detail != "MASQUE HTTP/3" || st.Colo != "TST" || st.Loc != "XX" {
 				t.Fatalf("status %+v", st)
 			}
 			if got := getViaSocks(t, socks, "h3"); got != "hello /h3" {
@@ -498,6 +502,8 @@ func TestTwoLayers(t *testing.T) {
 					cfg.InnerPeers = []string{farIP + ":443"}
 				}
 				cfg.Socks = freeTCPAddr(t)
+				cfg.VerifyURLs = []string{"http://10.8.0.1/cdn-cgi/trace"}
+				cfg.Remember = ptr(false)
 				raw, _ := json.Marshal(cfg)
 				s, err := Start(raw)
 				if err != nil {
@@ -522,6 +528,8 @@ func TestTwoLayers(t *testing.T) {
 func jsonMarshal(v any) ([]byte, error) { return json.Marshal(v) }
 
 func TestMain(m *testing.M) {
+	// the check through each tunnel goes to the test's far web server
+	defaultVerifyURLs = []string{"http://" + farIP + "/cdn-cgi/trace"}
 	code := m.Run()
 	if code != 0 {
 		fmt.Fprintln(os.Stderr, DrainLog())

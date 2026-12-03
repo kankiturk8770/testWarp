@@ -10,6 +10,8 @@ import "C"
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"io"
 	"log"
 	"sync"
@@ -37,10 +39,30 @@ func reply(v any) *C.char {
 	if err != nil {
 		b = []byte(`{"ok":false,"error":"encode"}`)
 	}
-	return C.CString(string(b))
+	return C.CString(asciiJSON(b))
 }
 
-func fail(err error) *C.char { return reply(map[string]any{"ok": false, "error": err.Error()}) }
+// asciiJSON writes every non-ASCII character as a \u escape, so the JNI side (which wants
+// modified UTF-8) gets plain ASCII and Persian text arrives whole.
+func asciiJSON(b []byte) string {
+	var sb strings.Builder
+	for _, r := range string(b) {
+		switch {
+		case r < 0x80:
+			sb.WriteRune(r)
+		case r <= 0xffff:
+			fmt.Fprintf(&sb, "\\u%04x", r)
+		default:
+			r -= 0x10000
+			fmt.Fprintf(&sb, "\\u%04x\\u%04x", 0xd800+(r>>10), 0xdc00+(r&0x3ff))
+		}
+	}
+	return sb.String()
+}
+
+func fail(err error) *C.char {
+	return reply(map[string]any{"ok": false, "error": err.Error(), "error_fa": core.Persian(err.Error())})
+}
 
 //export kanki_free
 func kanki_free(p *C.char) { C.free(unsafe.Pointer(p)) }
@@ -97,7 +119,37 @@ type regRequest struct {
 	Path      string `json:"path"`
 	TeamToken string `json:"team_token,omitempty"`
 	Team      string `json:"team,omitempty"`
-	TimeoutS  int    `json:"timeout_s,omitempty"`
+	// a Zero Trust service token instead of the login page's token
+	ServiceID     string `json:"service_id,omitempty"`
+	ServiceSecret string `json:"service_secret,omitempty"`
+	TimeoutS      int    `json:"timeout_s,omitempty"`
+	// reach the API through a MASQUE tunnel of this account file (when the API is blocked)
+	Via   string `json:"via,omitempty"`
+	ViaH2 bool   `json:"via_h2,omitempty"`
+	// how the API is reached
+	Proxy string         `json:"proxy,omitempty"`
+	IP    string         `json:"ip,omitempty"`
+	TLS   *core.TLSPrint `json:"tls,omitempty"`
+	ECH   bool           `json:"ech,omitempty"`
+	From  core.ECHOpts   `json:"ech_from,omitempty"`
+	Frag  bool           `json:"fragment,omitempty"`
+	FragS string         `json:"frag_size,omitempty"`
+	FragD string         `json:"frag_delay,omitempty"`
+	FragM string         `json:"frag_mode,omitempty"`
+}
+
+func (r *regRequest) apply() error {
+	core.SetOutbound(core.Outbound{Proxy: r.Proxy, IP: r.IP})
+	o := core.APIOpts{Print: r.TLS, ECH: r.ECH, From: r.From}
+	if r.Frag {
+		f, err := core.ParseFrag(r.FragS, r.FragD, r.FragM)
+		if err != nil {
+			return err
+		}
+		o.Frag = f
+	}
+	core.SetAPIOpts(o)
+	return nil
 }
 
 // kanki_register makes one WARP account and saves it; it blocks until Cloudflare answers.
@@ -108,16 +160,80 @@ func kanki_register(req *C.char) *C.char {
 	if err := json.Unmarshal([]byte(C.GoString(req)), &r); err != nil {
 		return fail(err)
 	}
+	if err := r.apply(); err != nil {
+		return fail(err)
+	}
 	if r.TimeoutS <= 0 {
 		r.TimeoutS = 120
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.TimeoutS)*time.Second)
 	defer cancel()
-	a, err := core.Register(ctx, r.Kind, r.Path, r.TeamToken, r.Team)
+	if r.ServiceID != "" {
+		tok, err := core.TeamTokenFromService(ctx, r.Team, r.ServiceID, r.ServiceSecret)
+		if err != nil {
+			return fail(err)
+		}
+		r.TeamToken = tok
+	}
+	var a *core.Account
+	var err error
+	if r.Via != "" {
+		a, err = core.RegisterThrough(ctx, r.Via, r.ViaH2, r.Kind, r.Path, r.TeamToken, r.Team)
+	} else {
+		a, err = core.Register(ctx, r.Kind, r.Path, r.TeamToken, r.Team)
+	}
 	if err != nil {
 		return fail(err)
 	}
 	return reply(map[string]any{"ok": true, "v4": a.V4, "v6": a.V6})
+}
+
+// kanki_scan probes gateways and answers with those that answered, fastest first. It blocks
+// for at most the scan's budget (kanki_scan_cancel ends it sooner).
+//
+//export kanki_scan
+func kanki_scan(req *C.char) *C.char {
+	var r struct {
+		core.ScanReq
+		Proxy string `json:"proxy,omitempty"`
+		IP    string `json:"ip,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(C.GoString(req)), &r); err != nil {
+		return fail(err)
+	}
+	core.SetOutbound(core.Outbound{Proxy: r.Proxy, IP: r.IP})
+	hits, err := core.Scan(context.Background(), r.ScanReq)
+	if err != nil {
+		return fail(err)
+	}
+	if hits == nil {
+		hits = []core.ScanHit{}
+	}
+	return reply(map[string]any{"ok": true, "hits": hits})
+}
+
+//export kanki_scan_cancel
+func kanki_scan_cancel() { core.CancelScan() }
+
+// kanki_import turns the old core's account files into ours.
+//
+//export kanki_import
+func kanki_import(req *C.char) *C.char {
+	var r struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := json.Unmarshal([]byte(C.GoString(req)), &r); err != nil {
+		return fail(err)
+	}
+	made, err := core.ImportAether(r.From, r.To)
+	if err != nil {
+		return fail(err)
+	}
+	if made == nil {
+		made = []string{}
+	}
+	return reply(map[string]any{"ok": true, "made": made})
 }
 
 func main() {}

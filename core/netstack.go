@@ -50,11 +50,12 @@ func NewStack(addrs []netip.Addr, mtu int, dns []netip.Addr) (*Stack, error) {
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol4, icmp.NewProtocol6},
 		HandleLocal:        true,
 	})
+	perf := perfProfile()
 	tune := []tcpip.SettableTransportProtocolOption{
 		ptr(tcpip.TCPSACKEnabled(true)),
 		ptr(tcpip.TCPModerateReceiveBufferOption(true)),
-		&tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20},
-		&tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: 1 << 20, Max: 8 << 20},
+		&tcpip.TCPReceiveBufferSizeRangeOption{Min: 4 << 10, Default: perf.TCPDefault, Max: perf.TCPMax},
+		&tcpip.TCPSendBufferSizeRangeOption{Min: 4 << 10, Default: perf.TCPDefault, Max: perf.TCPMax},
 		ptr(tcpip.CongestionControlOption("cubic")),
 		ptr(tcpip.TCPDelayEnabled(false)),
 	}
@@ -68,7 +69,7 @@ func NewStack(addrs []netip.Addr, mtu int, dns []netip.Addr) (*Stack, error) {
 		s.Close()
 		return nil, fmt.Errorf("netstack ports: %v", err)
 	}
-	ep := channel.New(512, uint32(mtu), "")
+	ep := channel.New(perf.Queue, uint32(mtu), "")
 	if err := s.CreateNIC(1, ep); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("netstack nic: %v", err)

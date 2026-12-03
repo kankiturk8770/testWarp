@@ -7,20 +7,20 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
+		"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -44,13 +44,18 @@ type Account struct {
 }
 
 const (
+	// newer clients (Cloudflare One 2026.6 on) call this one; the older name stays a fallback
+	apiHostNew    = "api.devices.cloudflare.com"
 	apiHost       = "api.cloudflareclient.com"
 	apiVersion    = "v0a4471"
 	clientVersion = "a-6.35-4471"
 )
 
-// Addresses the API host answered on when its name does not resolve (a blocked or poisoned
-// resolver); the TLS name stays api.cloudflareclient.com, so these are only used to reach it.
+// Cloudflare's front addresses that answer for both API names, for when the names do not
+// resolve (a blocked or poisoned resolver); the TLS name stays the API's.
+var apiFrontIPs = []string{"104.24.4.6", "104.18.0.6"}
+
+// Addresses the older API name answered on.
 var apiFallbackIPs = []string{"162.159.143.174", "172.66.3.170", "162.159.137.105", "162.159.138.105"}
 
 // LoadAccount reads one account file.
@@ -89,6 +94,10 @@ func (a *Account) Save(path string) error {
 // teamToken, when set, is the Zero Trust enrolment token (the JWT the team's login page hands
 // to the WARP app) and makes it a device of that team.
 func Register(ctx context.Context, kind, path, teamToken, team string) (*Account, error) {
+	return registerWith(ctx, kind, path, teamToken, team)
+}
+
+func registerWith(ctx context.Context, kind, path, teamToken, team string) (*Account, error) {
 	if kind != "wg" && kind != "masque" {
 		return nil, fmt.Errorf("unknown account kind %q", kind)
 	}
@@ -266,20 +275,75 @@ type regReply struct {
 	} `json:"config"`
 }
 
-// apiCall sends one JSON request to the WARP API and decodes the answer into out. The host
-// is reached by its name first and then by its known addresses, each with its own time.
+// APIOpts are the anti-filter knobs of the calls to the WARP API.
+type APIOpts struct {
+	Print *TLSPrint
+	Frag  *Frag
+	ECH   bool
+	From  ECHOpts
+	// Dial, when set, carries the calls (through another tunnel when the API is blocked)
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+var apiOpts struct {
+	sync.Mutex
+	o APIOpts
+}
+
+// SetAPIOpts changes how the API is reached from now on.
+func SetAPIOpts(o APIOpts) {
+	apiOpts.Lock()
+	apiOpts.o = o
+	apiOpts.Unlock()
+}
+
+func currentAPIOpts() APIOpts {
+	apiOpts.Lock()
+	defer apiOpts.Unlock()
+	return apiOpts.o
+}
+
+// apiTarget is one way of reaching the API: a name, and an address when the name is not
+// looked up.
+type apiTarget struct {
+	host string
+	ip   string
+}
+
+func (t apiTarget) String() string {
+	if t.ip == "" {
+		return t.host
+	}
+	return t.host + "@" + t.ip
+}
+
+// apiTargets: the name newer clients use, the older one, then both through Cloudflare's
+// front addresses, then the older one's own known addresses.
+func apiTargets() []apiTarget {
+	out := []apiTarget{{host: apiHostNew}, {host: apiHost}}
+	for _, ip := range apiFrontIPs {
+		out = append(out, apiTarget{apiHostNew, ip}, apiTarget{apiHost, ip})
+	}
+	for _, ip := range apiFallbackIPs {
+		out = append(out, apiTarget{apiHost, ip})
+	}
+	return out
+}
+
+// apiCall sends one JSON request to the WARP API and decodes the answer into out. Each way of
+// reaching it gets its own time; an answer counts only when it is the API's own JSON (a block
+// page or a captive portal is not).
 func apiCall(ctx context.Context, method, path, token string, headers map[string]string, body, out any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	targets := append([]string{""}, apiFallbackIPs...)
 	var last error
-	for _, ip := range targets {
+	for _, t := range apiTargets() {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err := apiOnce(ctx, ip, method, path, token, headers, raw, out)
+		err := apiOnce(ctx, t, method, path, token, headers, raw, out)
 		if err == nil {
 			return nil
 		}
@@ -288,9 +352,7 @@ func apiCall(ctx context.Context, method, path, token string, headers map[string
 			return err // Cloudflare itself said no: another address will say the same
 		}
 		last = err
-		if ip == "" {
-			logf("account: api by name failed (%v); trying its addresses", err)
-		}
+		logf("account: api via %s: %s", t, shortErr(err))
 	}
 	return fmt.Errorf("cloudflare api unreachable: %w", last)
 }
@@ -308,26 +370,39 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("cloudflare api %d: %s", e.Status, b)
 }
 
-func apiOnce(ctx context.Context, ip, method, path, token string, headers map[string]string, raw []byte, out any) error {
+// isAPIJSON says whether a body is the API's own JSON object (it carries "success" or
+// "errors" when it says no, an id when it says yes).
+func isAPIJSON(b []byte) (map[string]json.RawMessage, bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil || m == nil {
+		return nil, false
+	}
+	_, s := m["success"]
+	_, e := m["errors"]
+	_, id := m["id"]
+	_, r := m["result"]
+	return m, s || e || id || r
+}
+
+func apiOnce(ctx context.Context, t apiTarget, method, path, token string, headers map[string]string, raw []byte, out any) error {
 	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	tr := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		TLSClientConfig:     &tls.Config{ServerName: apiHost, MinVersion: tls.VersionTLS12},
-		ForceAttemptHTTP2:   true,
-		TLSHandshakeTimeout: 12 * time.Second,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if ip != "" {
-				if host, port, err := net.SplitHostPort(addr); err == nil && host == apiHost {
-					addr = net.JoinHostPort(ip, port)
-				}
-			}
-			return dialer.DialContext(ctx, network, addr)
-		},
+	o := currentAPIOpts()
+	ht := httpsTarget{Host: t.host, Print: o.Print, Frag: o.Frag, Dial: o.Dial}
+	if d := apiDialFrom(ctx); d != nil {
+		ht.Dial = d
 	}
-	defer tr.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(cctx, method, "https://"+apiHost+"/"+apiVersion+path, bytes.NewReader(raw))
+	if t.ip != "" {
+		ip, err := netip.ParseAddr(t.ip)
+		if err != nil {
+			return err
+		}
+		ht.Addr = netip.AddrPortFrom(ip, 443)
+	}
+	if o.ECH {
+		ht.ECH = echConfigs(cctx, o.From)
+	}
+	req, err := http.NewRequestWithContext(cctx, method, "https://"+t.host+"/"+apiVersion+path, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
@@ -340,17 +415,32 @@ func apiOnce(ctx context.Context, ip, method, path, token string, headers map[st
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := (&http.Client{Transport: tr}).Do(req)
+	rsp, data, err := httpsDo(cctx, ht, req, 1<<20)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
+	_, ours := isAPIJSON(data)
+	if rsp.StatusCode != http.StatusOK {
+		if ours {
+			return &apiError{Status: rsp.StatusCode, Body: string(data)}
+		}
+		return fmt.Errorf("http %d, not the API's answer", rsp.StatusCode)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return &apiError{Status: resp.StatusCode, Body: string(data)}
+	if !ours {
+		return errors.New("answer is not the API's JSON")
 	}
 	return json.Unmarshal(data, out)
+}
+
+// ClientIDBytes is the team device's 3-byte id Cloudflare reads from WireGuard packets (nil
+// when the account has none).
+func (a *Account) ClientIDBytes() []byte {
+	if a.ClientID == "" {
+		return nil
+	}
+	b, err := base64.StdEncoding.DecodeString(a.ClientID)
+	if err != nil || len(b) < 3 {
+		return nil
+	}
+	return b[:3]
 }

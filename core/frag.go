@@ -13,13 +13,19 @@ import (
 // Frag cuts the first thing written on a connection (the TLS ClientHello) into small TCP
 // segments with short pauses between them, so a filter that reads the server name from one
 // packet does not find it whole. Only the first write is cut; the rest flows normally.
+//
+// Mode "tls" cuts the ClientHello into several TLS records instead (one write: a filter that
+// reassembles TCP still finds no whole record); "both" cuts into records and sends each in
+// its own segment.
 type Frag struct {
 	SizeLo, SizeHi   int
 	DelayLo, DelayHi int // milliseconds
+	Mode             string
 }
 
-// ParseFrag reads "8-16" / "40" style ranges for the piece size and the pause.
-func ParseFrag(size, delay string) (*Frag, error) {
+// ParseFrag reads "8-16" / "40" style ranges for the piece size and the pause; mode is
+// tcp (default), tls or both.
+func ParseFrag(size, delay string, mode ...string) (*Frag, error) {
 	slo, shi, err := parseRange(size, 8, 16)
 	if err != nil {
 		return nil, fmt.Errorf("fragment size: %w", err)
@@ -31,7 +37,16 @@ func ParseFrag(size, delay string) (*Frag, error) {
 	if slo < 1 || shi > 1500 || dlo < 0 || dhi > 200 {
 		return nil, fmt.Errorf("fragment out of range")
 	}
-	return &Frag{SizeLo: slo, SizeHi: shi, DelayLo: dlo, DelayHi: dhi}, nil
+	f := &Frag{SizeLo: slo, SizeHi: shi, DelayLo: dlo, DelayHi: dhi, Mode: "tcp"}
+	if len(mode) > 0 && mode[0] != "" {
+		switch mode[0] {
+		case "tcp", "tls", "both":
+			f.Mode = mode[0]
+		default:
+			return nil, fmt.Errorf("fragment mode %q (tcp, tls or both)", mode[0])
+		}
+	}
+	return f, nil
 }
 
 func parseRange(s string, defLo, defHi int) (int, int, error) {
@@ -77,6 +92,32 @@ func (c *fragConn) Write(b []byte) (int, error) {
 		return c.Conn.Write(b)
 	}
 	c.done = true
+	if c.f.Mode == "tls" || c.f.Mode == "both" {
+		recs, ok := splitRecords(b, c.f.SizeLo, c.f.SizeHi)
+		if ok {
+			if c.f.Mode == "tls" {
+				var all []byte
+				for _, r := range recs {
+					all = append(all, r...)
+				}
+				if _, err := c.Conn.Write(all); err != nil {
+					return 0, err
+				}
+				return len(b), nil
+			}
+			for i, r := range recs {
+				if _, err := c.Conn.Write(r); err != nil {
+					return 0, err
+				}
+				if i < len(recs)-1 {
+					if d := between(c.f.DelayLo, c.f.DelayHi); d > 0 {
+						time.Sleep(time.Duration(d) * time.Millisecond)
+					}
+				}
+			}
+			return len(b), nil
+		}
+	}
 	sent := 0
 	for sent < len(b) {
 		n := between(c.f.SizeLo, c.f.SizeHi)
@@ -95,4 +136,34 @@ func (c *fragConn) Write(b []byte) (int, error) {
 		}
 	}
 	return sent, nil
+}
+
+// splitRecords cuts one TLS handshake record (the ClientHello) into records of lo..hi bytes
+// of payload each. ok is false when b is not a single whole handshake record.
+func splitRecords(b []byte, lo, hi int) ([][]byte, bool) {
+	if len(b) < 5 || b[0] != 0x16 || b[1] != 0x03 {
+		return nil, false
+	}
+	n := int(b[3])<<8 | int(b[4])
+	if 5+n != len(b) {
+		return nil, false
+	}
+	if lo < 1 {
+		lo = 1
+	}
+	body := b[5:]
+	var out [][]byte
+	for len(body) > 0 {
+		k := between(lo, hi)
+		if k > len(body) {
+			k = len(body)
+		}
+		r := make([]byte, 5+k)
+		copy(r, b[:3])
+		r[3], r[4] = byte(k>>8), byte(k)
+		copy(r[5:], body[:k])
+		out = append(out, r)
+		body = body[k:]
+	}
+	return out, true
 }

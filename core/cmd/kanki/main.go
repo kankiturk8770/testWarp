@@ -14,7 +14,9 @@ import (
 func main() {
 	reg := flag.String("register", "", "make an account: wg or masque")
 	out := flag.String("out", "account.json", "account file")
+	proxy := flag.String("proxy", "", "upstream proxy (socks5:// or http://)")
 	flag.Parse()
+	core.SetOutbound(core.Outbound{Proxy: *proxy})
 	if *reg != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()

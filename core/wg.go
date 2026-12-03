@@ -33,21 +33,39 @@ type AWG struct {
 
 // wgProfile is one way of trying a gateway: the disguise, lightest last.
 type wgProfile struct {
-	name string
-	awg  *AWG
+	name  string
+	awg   *AWG
+	noize string // our own junk beside the engine's (before, after, with keepalives)
 }
 
-// profiles: with a disguise asked for, the full one, then junk only, then plain WireGuard.
-func wgProfiles(a *AWG) []wgProfile {
+// wgProfiles: with a disguise asked for, the full one, then junk only, then plain WireGuard;
+// noize is the level of our extra junk ("auto": strong on the full disguise, lighter after).
+func wgProfiles(a *AWG, noize string) []wgProfile {
+	strong, mild := noize, noize
+	if noize == "auto" {
+		strong, mild = "aggressive", "light"
+	}
+	if NoizeOf(strong) == nil {
+		strong, mild = "", ""
+	}
 	if a == nil || a.Jc <= 0 {
-		return []wgProfile{{"plain", nil}}
+		if strong != "" {
+			return []wgProfile{{"noize", nil, strong}, {"plain", nil, ""}}
+		}
+		return []wgProfile{{"plain", nil, ""}}
 	}
 	out := []wgProfile{}
 	if len(a.I) > 0 {
-		out = append(out, wgProfile{"full", a})
+		out = append(out, wgProfile{"full", a, strong})
 	}
-	out = append(out, wgProfile{"junk", &AWG{Jc: a.Jc, Jmin: a.Jmin, Jmax: a.Jmax}}, wgProfile{"plain", nil})
+	out = append(out, wgProfile{"junk", &AWG{Jc: a.Jc, Jmin: a.Jmin, Jmax: a.Jmax}, mild}, wgProfile{"plain", nil, ""})
 	return out
+}
+
+// wgProfileDetail is how a profile is shown to the user.
+func wgProfileDetail(name string) string {
+	return map[string]string{"full": "Amnezia · full disguise", "junk": "Amnezia · junk only",
+		"noize": "WireGuard + junk", "plain": "WireGuard plain"}[name]
 }
 
 func (a *AWG) uapi(b *strings.Builder) {
@@ -88,7 +106,7 @@ func (w *wgTunnel) Close() {
 
 // startWG brings WireGuard up to one gateway over dev and waits for its handshake.
 // bind is nil for the phone's network, or a bind inside another tunnel (Gool).
-func startWG(ctx context.Context, acc *Account, peer netip.AddrPort, prof wgProfile, dev Device, bind conn.Bind, mtu int, keepalive int, wait time.Duration) (*wgTunnel, error) {
+func startWG(ctx context.Context, acc *Account, peer netip.AddrPort, prof wgProfile, dev Device, bind conn.Bind, mtu int, keepalive int, wait time.Duration, stamp bool) (*wgTunnel, error) {
 	priv, peerKey, err := acc.WgKeys()
 	if err != nil {
 		return nil, err
@@ -96,6 +114,11 @@ func startWG(ctx context.Context, acc *Account, peer netip.AddrPort, prof wgProf
 	if bind == nil {
 		bind = conn.NewDefaultBind()
 	}
+	var cid []byte
+	if stamp {
+		cid = acc.ClientIDBytes()
+	}
+	bind = newShapeBind(bind, cid, NoizeOf(prof.noize))
 	dt := newDevTun(dev, mtu)
 	d := device.NewDevice(dt, bind, wgLogger())
 	var b strings.Builder
