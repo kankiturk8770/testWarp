@@ -25,6 +25,10 @@ data class Err(val code: String, val detail: String) {
         const val NOT_IN_POOL = "NOT_IN_POOL"
         const val VPN_DENIED = "VPN_DENIED"
         const val CORE_ERROR = "CORE_ERROR"
+        /** Our core caught a panic of its own (the whole Go stack is in the log). */
+        const val CORE_PANIC = "CORE_PANIC"
+        /** The app itself threw (the whole Kotlin stack is in the log); nothing was closed. */
+        const val APP_ERROR = "APP_ERROR"
 
         /** What our core said: its own code when it gave one, else [fallback]. */
         fun fromCore(code: String?, english: String?, fallback: String = CORE_ERROR): Err =

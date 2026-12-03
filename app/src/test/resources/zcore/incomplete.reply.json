@@ -1,0 +1,1 @@
+{"masque":{"code":"CORE_ERROR","error":"cloudflare answered without a peer","ok":false},"ok":true,"team":"acme","wg":{"endpoint":"162.159.193.10","ok":true,"v4":"100.96.0.7","v6":"2606:4700:cf1:1000::7"}}

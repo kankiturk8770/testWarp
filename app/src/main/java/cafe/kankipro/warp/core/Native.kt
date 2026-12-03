@@ -41,6 +41,8 @@ object Native {
     @JvmStatic external fun kankiImport(requestJson: String): String?
     /** A short tunnel to one gateway and one request through it: where it comes out. */
     @JvmStatic external fun kankiProbe(requestJson: String): String?
+    /** Makes the Go runtime also write a crash it cannot recover from to [path]; null when the core cannot. */
+    @JvmStatic external fun kankiCrashFile(path: String): String?
     /** What the process wrote to stderr since the last call (a Go panic lands there). */
     @JvmStatic external fun drainLog(): String?
 }

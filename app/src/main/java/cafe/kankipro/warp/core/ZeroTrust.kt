@@ -1,6 +1,8 @@
 package cafe.kankipro.warp.core
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,7 +43,25 @@ object ZeroTrust {
     /** A decoded activation code. */
     data class Invite(val team: String, val clientId: String, val secret: String)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /**
+     * Who registers the team's devices: our core ([Kanki.registerTeam]). A test puts a stand-in here
+     * that answers as the core would (or throws), to walk the whole activation without a phone.
+     */
+    fun interface Registrar {
+        suspend fun register(
+            ctx: Context, team: String, wg: Boolean, masque: Boolean, token: String, serviceId: String, serviceSecret: String,
+        ): Kanki.TeamReply
+    }
+
+    @Volatile internal var registrar = Registrar { ctx, team, wg, masque, token, id, secret ->
+        Kanki.registerTeam(ctx, team, wg, masque, token = token, serviceId = id, serviceSecret = secret)
+    }
+
+    // the last lock: anything the activation lets slip lands here, in the log and on the popup, not in a crash
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, t ->
+        CrashLog.error("zero trust (uncaught)", t)
+        _state.value = _state.value.copy(step = if (_state.value.step == Step.WORKING) Step.OFF else _state.value.step, error = Err.APP_ERROR)
+    })
     private var job: Job? = null
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
@@ -151,28 +171,28 @@ object ZeroTrust {
      * Activates «مسیر Z» with a code (KZ1-… or team|id|secret): both devices of the team. [onDone]
      * runs on success (the gamer's popup closes and turns the switch on).
      */
-    fun activate(ctx: Context, code: String, onDone: (() -> Unit)? = null) {
+    fun activate(ctx: Context, code: String, onDone: (() -> Unit)? = null) = guard("activate") {
         val inv = decodeInvite(code)
         if (inv == null) {
             Engine.note("zero trust: the activation code is not KZ1-… or team|client_id|client_secret (${code.trim().length} characters)")
             _state.value = State(error = Err.INVALID_Z_CODE)
-            return
+            return@guard
         }
         run(ctx, inv.team, "ثبت دستگاه‌های تیم ${inv.team}…", onDone, keep = inv) { masque ->
-            Kanki.registerTeam(ctx, inv.team, wg = true, masque = masque, serviceId = inv.clientId, serviceSecret = inv.secret)
+            registrar.register(ctx, inv.team, true, masque, "", inv.clientId, inv.secret)
         }
     }
 
     /** Joins with a pasted browser link or token (or the link that opened the app): both devices with that token. */
-    fun join(ctx: Context, raw: String, onDone: (() -> Unit)? = null) {
+    fun join(ctx: Context, raw: String, onDone: (() -> Unit)? = null) = guard("join") {
         val (team, token) = parse(raw)
         if (token.length < 32 || team.isEmpty()) {
             Engine.note("zero trust: no token${if (team.isEmpty()) " and no team" else ""} in what was pasted; the whole com.cloudflare.warp://… link is needed")
             _state.value = State(error = Err.INVALID_Z_CODE)
-            return
+            return@guard
         }
         run(ctx, team, "ثبت دستگاه‌های تیم $team…", onDone, keep = null) { masque ->
-            Kanki.registerTeam(ctx, team, wg = true, masque = masque, token = token)
+            registrar.register(ctx, team, true, masque, token, "", "")
         }
     }
 
@@ -180,18 +200,28 @@ object ZeroTrust {
      * «تکمیل گواهی Masque تیم»: only the team's MASQUE device, with the saved code, or with a fresh
      * browser token ([raw]) when the team was joined that way.
      */
-    fun completeMasque(ctx: Context, raw: String = "", onDone: (() -> Unit)? = null) {
-        val team = team(ctx) ?: run { _state.value = State(error = Err.Z_NOT_ACTIVE); return }
+    fun completeMasque(ctx: Context, raw: String = "", onDone: (() -> Unit)? = null) = guard("complete MASQUE") {
+        val team = team(ctx) ?: run { _state.value = State(error = Err.Z_NOT_ACTIVE); return@guard }
         val inv = savedInvite(ctx)
         val (t2, token) = if (inv == null) parse(raw) else ("" to "")
         if (inv == null && (token.length < 32 || (t2.isNotEmpty() && t2 != team))) {
             Engine.note("zero trust: completing the MASQUE certificate needs a fresh token of team $team (no saved code)")
             _state.value = State(Step.ON, team, masque = false, error = Err.INVALID_Z_CODE)
-            return
+            return@guard
         }
         run(ctx, team, "ساخت گواهی MASQUE تیم $team…", onDone, keep = null, onlyMasque = true) { _ ->
-            if (inv != null) Kanki.registerTeam(ctx, team, wg = false, masque = true, serviceId = inv.clientId, serviceSecret = inv.secret)
-            else Kanki.registerTeam(ctx, team, wg = false, masque = true, token = token)
+            if (inv != null) registrar.register(ctx, team, false, true, "", inv.clientId, inv.secret)
+            else registrar.register(ctx, team, false, true, token, "", "")
+        }
+    }
+
+    /** A tap that throws leaves an error on the popup and the whole stack in the log, never a crash. */
+    private inline fun guard(where: String, body: () -> Unit) {
+        try {
+            body()
+        } catch (t: Throwable) {
+            CrashLog.error("zero trust: $where", t)
+            _state.value = State(error = Err.APP_ERROR)
         }
     }
 
@@ -200,32 +230,52 @@ object ZeroTrust {
         reg: suspend (masque: Boolean) -> Kanki.TeamReply,
     ) {
         job?.cancel()
-        val had = masqueFile(ctx) != null && team(ctx) == team
+        val had = runCatching { masqueFile(ctx) != null && team(ctx) == team }.getOrDefault(false)
         _state.value = State(Step.WORKING, team, masque = had, message = message)
         job = scope.launch {
-            val r = reg(true)
-            val wgOk = if (onlyMasque) team(ctx) == team else r.wg?.ok == true && WarpWg.load(identityFile(ctx, team)) != null
-            val mqOk = r.masque?.ok == true
-            r.wg?.takeIf { !it.ok && !it.skipped }?.let { Engine.note("zero trust: $team WireGuard device: ERR ${it.code}: ${it.detail}") }
-            r.masque?.takeIf { !it.ok && !it.skipped }?.let { Engine.note("zero trust: $team MASQUE device: ERR ${it.code}: ${it.detail}") }
-            if (!wgOk) {
-                val code = r.code.ifBlank { r.wg?.code.orEmpty() }.ifBlank { Err.CORE_ERROR }
-                Engine.note("zero trust: $team failed: ERR $code: ${r.detail.ifBlank { r.wg?.detail.orEmpty() }}")
-                _state.value = if (onlyMasque) State(Step.ON, team, had, error = code) else State(team = team, error = code)
-                return@launch
+            val ok = try {
+                finish(ctx, team, keep, onlyMasque, had, reg(true))
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                // the popup stays open with the code; the whole stack and the core's last lines are in «گزارش» and on disk
+                CrashLog.error("zero trust: $team activation", t)
+                runCatching { Engine.pumpLog() }
+                _state.value = if (onlyMasque) State(Step.ON, team, had, error = Err.APP_ERROR) else State(team = team, error = Err.APP_ERROR)
+                false
             }
-            val p = sp(ctx).edit().putString("zt_team", team)
-            if (keep != null) p.putString("zt_sid", keep.clientId).putString("zt_secret", keep.secret)
-            else if (!onlyMasque) p.remove("zt_sid").remove("zt_secret")
-            p.apply()
-            val masque = mqOk || masqueFile(ctx) != null
-            Engine.note("zero trust: team $team: WireGuard ${if (onlyMasque) "kept" else "registered (${r.wg?.v4}, gateway ${r.wg?.endpoint})"}; " +
-                "MASQUE ${if (mqOk) "registered (${r.masque?.v4}, gateway ${r.masque?.endpoint})" else "not made"}")
-            _state.value = State(Step.ON, team = team, masque = masque,
-                error = if (!masque) (r.masque?.code?.ifBlank { null } ?: Err.Z_MASQUE_NO_CERT) else "")
-            IpTest.load(ctx)
-            onDone?.let { withContext(Dispatchers.Main) { it() } }
+            if (ok && onDone != null) withContext(Dispatchers.Main) {
+                try { onDone() } catch (t: Throwable) { CrashLog.error("zero trust: $team after activation", t) }
+            }
         }
+    }
+
+    /** What the core answered, turned into the state, the log and the saved team. True when the team is on. */
+    private fun finish(ctx: Context, team: String, keep: Invite?, onlyMasque: Boolean, had: Boolean, r: Kanki.TeamReply): Boolean {
+        val wgOk = if (onlyMasque) team(ctx) == team else r.wg?.ok == true && WarpWg.load(identityFile(ctx, team)) != null
+        val mqOk = r.masque?.ok == true
+        r.wg?.takeIf { !it.ok && !it.skipped }?.let { Engine.note("zero trust: $team WireGuard device: ERR ${it.code}: ${it.detail}") }
+        r.masque?.takeIf { !it.ok && !it.skipped }?.let { Engine.note("zero trust: $team MASQUE device: ERR ${it.code}: ${it.detail}") }
+        if (!wgOk) {
+            val code = r.code.ifBlank { r.wg?.code.orEmpty() }.ifBlank { Err.CORE_ERROR }
+            val why = r.detail.ifBlank { r.wg?.detail.orEmpty() }.ifBlank {
+                if (r.wg?.ok == true) "the core said WireGuard was made, but ${wgName(team)} is not a WireGuard account" else "no answer from the core"
+            }
+            Engine.note("zero trust: $team failed: ERR $code: $why")
+            _state.value = if (onlyMasque) State(Step.ON, team, had, error = code) else State(team = team, error = code)
+            return false
+        }
+        val p = sp(ctx).edit().putString("zt_team", team)
+        if (keep != null) p.putString("zt_sid", keep.clientId).putString("zt_secret", keep.secret)
+        else if (!onlyMasque) p.remove("zt_sid").remove("zt_secret")
+        p.apply()
+        val masque = mqOk || masqueFile(ctx) != null
+        Engine.note("zero trust: team $team: WireGuard ${if (onlyMasque) "kept" else "registered (${r.wg?.v4}, gateway ${r.wg?.endpoint})"}; " +
+            "MASQUE ${if (mqOk) "registered (${r.masque?.v4}, gateway ${r.masque?.endpoint})" else "not made"}")
+        _state.value = State(Step.ON, team = team, masque = masque,
+            error = if (!masque) (r.masque?.code?.ifBlank { null } ?: Err.Z_MASQUE_NO_CERT) else "")
+        runCatching { IpTest.load(ctx) }.onFailure { CrashLog.error("zero trust: loading the lists", it) }
+        return true
     }
 
     /** Leaves the team on this phone: its files, the saved name and code go; WARP stays as it was. */

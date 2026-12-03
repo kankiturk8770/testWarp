@@ -1,0 +1,14 @@
+{
+  "kind": "masque",
+  "id": "dev-1",
+  "token": "tok-1",
+  "license": "L",
+  "client_id": "AQID",
+  "team": "acme",
+  "private_key": "MHcCAQEEIEv/nALz75bDTjDi+dERQ0+Awj8OjZf+qLlZCHfCqWgloAoGCCqGSM49AwEHoUQDQgAERWvEKeg3FhkSEVrGQ+M9DrsAc8DAD3qKKKkOHHqTpx1oDO0OceF0y6ga2/IjP4gob+U+RwKKhi6meHv6ThiD3A==",
+  "peer_public": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExt2ndztuNOTlvlq5R6LgrzSklnXo\nMcHdW6YGVt/XEZe9rmnJ7nSvDrD3ZLfPL1oIhHERBiJzKCYVWE1rw0CaYg==\n-----END PUBLIC KEY-----\n",
+  "v4": "100.96.0.8",
+  "v6": "2606:4700:cf1:1000::8",
+  "endpoint_v4": "162.159.197.3",
+  "created": "2026-12-03T14:50:54Z"
+}

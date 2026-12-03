@@ -13,9 +13,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	core "kanki/core"
@@ -34,12 +37,36 @@ func init() {
 	log.SetOutput(io.Discard)
 }
 
-func reply(v any) *C.char {
+// replyText is the JSON answer of every call, plain ASCII.
+func replyText(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
 		b = []byte(`{"ok":false,"error":"encode"}`)
 	}
-	return C.CString(asciiJSON(b))
+	return asciiJSON(b)
+}
+
+// safely runs one exported call's work so that a Go panic in it becomes an error reply and a
+// stack in the log, never the end of the app: a panic that leaves a cgo call kills the whole
+// Android process (0.18.0: «فعال‌سازی مسیر Z» closed the app this way).
+func safely(where string, f func() string) (out string) {
+	defer func() {
+		if p := recover(); p != nil {
+			core.LogPanic(where, p)
+			out = failText(core.PanicError(where, p))
+		}
+	}()
+	return f()
+}
+
+// quietly is safely for the calls that answer nothing.
+func quietly(where string, f func()) {
+	defer func() {
+		if p := recover(); p != nil {
+			core.LogPanic(where, p)
+		}
+	}()
+	f()
 }
 
 // asciiJSON writes every non-ASCII character as a \u escape, so the JNI side (which wants
@@ -60,59 +87,112 @@ func asciiJSON(b []byte) string {
 	return sb.String()
 }
 
-func fail(err error) *C.char {
-	return reply(map[string]any{"ok": false, "error": err.Error(), "error_fa": core.Persian(err.Error()), "code": core.ErrCode(err)})
+func failText(err error) string {
+	return replyText(map[string]any{"ok": false, "error": err.Error(), "error_fa": core.Persian(err.Error()), "code": core.ErrCode(err)})
 }
 
 //export kanki_free
-func kanki_free(p *C.char) { C.free(unsafe.Pointer(p)) }
+func kanki_free(p *C.char) {
+	if p != nil {
+		C.free(unsafe.Pointer(p))
+	}
+}
 
 //export kanki_version
-func kanki_version() *C.char { return reply(map[string]any{"version": Version}) }
+func kanki_version() *C.char {
+	return C.CString(safely("kanki_version", func() string { return replyText(map[string]any{"version": Version}) }))
+}
+
+// kanki_crash_file makes the Go runtime write a crash it cannot recover from (a panic on another
+// goroutine, a fatal error) to the file at path as well, so the app can show it after a restart.
+//
+//export kanki_crash_file
+func kanki_crash_file(path *C.char) *C.char {
+	p := C.GoString(path)
+	return C.CString(safely("kanki_crash_file", func() string { return crashFileText(p) }))
+}
+
+func crashFileText(path string) string {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return failText(err)
+	}
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		_ = f.Close()
+		return failText(err)
+	}
+	_ = f.Close() // SetCrashOutput keeps its own copy of the descriptor
+	return replyText(map[string]any{"ok": true})
+}
 
 // kanki_start stops a running session and starts one from the JSON config.
 //
 //export kanki_start
 func kanki_start(cfg *C.char) *C.char {
 	raw := []byte(C.GoString(cfg))
-	mu.Lock()
-	defer mu.Unlock()
-	if session != nil {
-		session.Stop()
-		session = nil
-	}
-	s, err := core.Start(raw)
-	if err != nil {
-		return fail(err)
-	}
-	session = s
-	return reply(map[string]any{"ok": true})
+	return C.CString(safely("kanki_start", func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		if session != nil {
+			session.Stop()
+			session = nil
+		}
+		s, err := core.Start(raw)
+		if err != nil {
+			return failText(err)
+		}
+		session = s
+		return replyText(map[string]any{"ok": true})
+	}))
 }
 
 //export kanki_status
 func kanki_status() *C.char {
-	mu.Lock()
-	s := session
-	mu.Unlock()
-	if s == nil {
-		return reply(core.Status{State: "stopped"})
-	}
-	return reply(s.Status())
+	return C.CString(safely("kanki_status", func() string {
+		mu.Lock()
+		s := session
+		mu.Unlock()
+		if s == nil {
+			return replyText(core.Status{State: "stopped"})
+		}
+		return replyText(s.Status())
+	}))
 }
 
 //export kanki_stop
 func kanki_stop() {
-	mu.Lock()
-	s := session
-	session = nil
-	mu.Unlock()
-	if s != nil {
-		s.Stop()
-	}
+	quietly("kanki_stop", func() {
+		mu.Lock()
+		s := session
+		session = nil
+		mu.Unlock()
+		if s != nil {
+			s.Stop()
+		}
+	})
 }
 
 //export kanki_log
-func kanki_log() *C.char { return C.CString(core.DrainLog()) }
+func kanki_log() *C.char {
+	return C.CString(safely("kanki_log", func() string { return jniText(core.DrainLog()) }))
+}
+
+// jniText is text JNI's NewStringUTF takes whole: valid UTF-8 of at most three bytes a
+// character (it wants modified UTF-8), anything else a «?». A byte cut in the middle of a
+// character (a response snippet) is never handed on.
+func jniText(s string) string {
+	s = strings.ToValidUTF8(s, "?")
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if r == 0 || utf8.RuneLen(r) > 3 {
+			sb.WriteByte('?')
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
 
 type regRequest struct {
 	// "wg", "masque", or "team": a Zero Trust team's WireGuard device at path and its MASQUE
@@ -159,12 +239,18 @@ func (r *regRequest) apply() error {
 //
 //export kanki_register
 func kanki_register(req *C.char) *C.char {
+	raw := C.GoString(req)
+	return C.CString(safely("kanki_register", func() string { return registerJSON(raw) }))
+}
+
+// registerJSON is kanki_register without C: the request and the reply as JSON text.
+func registerJSON(raw string) string {
 	var r regRequest
-	if err := json.Unmarshal([]byte(C.GoString(req)), &r); err != nil {
-		return fail(err)
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		return failText(err)
 	}
 	if err := r.apply(); err != nil {
-		return fail(err)
+		return failText(err)
 	}
 	if r.TimeoutS <= 0 {
 		r.TimeoutS = 120
@@ -194,26 +280,32 @@ func kanki_register(req *C.char) *C.char {
 		if err != nil {
 			out["error"], out["error_fa"], out["code"] = err.Error(), core.Persian(err.Error()), core.ErrCode(err)
 		}
-		return reply(out)
+		return replyText(out)
 	}
 	tok, err := token(ctx)
 	if err != nil {
-		return fail(err)
+		return failText(err)
 	}
 	a, err := regOne(ctx, r.Kind, r.Path, tok, r.Team)
 	if err != nil {
-		return fail(err)
+		return failText(err)
 	}
-	return reply(map[string]any{"ok": true, "v4": a.V4, "v6": a.V6})
+	if a == nil {
+		return failText(fmt.Errorf("%s registration gave no account", r.Kind))
+	}
+	return replyText(map[string]any{"ok": true, "v4": a.V4, "v6": a.V6})
 }
 
 // deviceReply says how one device of a team registration came out.
+// A device that was not reached says so; it never reads an account that is not there.
 func deviceReply(path string, a *core.Account, err error) map[string]any {
 	switch {
 	case path == "":
 		return map[string]any{"ok": false, "skipped": true}
 	case err != nil:
 		return map[string]any{"ok": false, "error": err.Error(), "code": core.ErrCode(err)}
+	case a == nil:
+		return map[string]any{"ok": false, "error": "not tried", "code": "NOT_TRIED"}
 	}
 	return map[string]any{"ok": true, "v4": a.V4, "v6": a.V6, "endpoint": a.EndpointV4}
 }
@@ -223,73 +315,82 @@ func deviceReply(path string, a *core.Account, err error) map[string]any {
 //
 //export kanki_scan
 func kanki_scan(req *C.char) *C.char {
-	var r struct {
-		core.ScanReq
-		Proxy string `json:"proxy,omitempty"`
-		IP    string `json:"ip,omitempty"`
-	}
-	if err := json.Unmarshal([]byte(C.GoString(req)), &r); err != nil {
-		return fail(err)
-	}
-	core.SetOutbound(core.Outbound{Proxy: r.Proxy, IP: r.IP})
-	hits, err := core.Scan(context.Background(), r.ScanReq)
-	if err != nil {
-		return fail(err)
-	}
-	if hits == nil {
-		hits = []core.ScanHit{}
-	}
-	return reply(map[string]any{"ok": true, "hits": hits})
+	raw := C.GoString(req)
+	return C.CString(safely("kanki_scan", func() string {
+		var r struct {
+			core.ScanReq
+			Proxy string `json:"proxy,omitempty"`
+			IP    string `json:"ip,omitempty"`
+		}
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			return failText(err)
+		}
+		core.SetOutbound(core.Outbound{Proxy: r.Proxy, IP: r.IP})
+		hits, err := core.Scan(context.Background(), r.ScanReq)
+		if err != nil {
+			return failText(err)
+		}
+		if hits == nil {
+			hits = []core.ScanHit{}
+		}
+		return replyText(map[string]any{"ok": true, "hits": hits})
+	}))
 }
 
 //export kanki_scan_cancel
-func kanki_scan_cancel() { core.CancelScan() }
+func kanki_scan_cancel() { quietly("kanki_scan_cancel", core.CancelScan) }
 
 // kanki_probe: a short tunnel to one gateway and one request through it (its city).
 //
 //export kanki_probe
 func kanki_probe(req *C.char) *C.char {
-	var r struct {
-		Account  string    `json:"account"`
-		Kind     string    `json:"kind"`
-		Endpoint string    `json:"endpoint"`
-		AWG      *core.AWG `json:"awg,omitempty"`
-		TimeoutS int       `json:"timeout_s,omitempty"`
-	}
-	if err := json.Unmarshal([]byte(C.GoString(req)), &r); err != nil {
-		return fail(err)
-	}
-	if r.TimeoutS <= 0 {
-		r.TimeoutS = 20
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.TimeoutS)*time.Second)
-	defer cancel()
-	t, err := core.ProbeThrough(ctx, r.Account, r.Kind, r.Endpoint, r.AWG)
-	if err != nil {
-		return fail(err)
-	}
-	return reply(map[string]any{"ok": true, "ip": t.IP, "colo": t.Colo, "loc": t.Loc, "warp": t.Warp, "rtt_ms": t.RTT})
+	raw := C.GoString(req)
+	return C.CString(safely("kanki_probe", func() string {
+		var r struct {
+			Account  string    `json:"account"`
+			Kind     string    `json:"kind"`
+			Endpoint string    `json:"endpoint"`
+			AWG      *core.AWG `json:"awg,omitempty"`
+			TimeoutS int       `json:"timeout_s,omitempty"`
+		}
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			return failText(err)
+		}
+		if r.TimeoutS <= 0 {
+			r.TimeoutS = 20
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.TimeoutS)*time.Second)
+		defer cancel()
+		t, err := core.ProbeThrough(ctx, r.Account, r.Kind, r.Endpoint, r.AWG)
+		if err != nil {
+			return failText(err)
+		}
+		return replyText(map[string]any{"ok": true, "ip": t.IP, "colo": t.Colo, "loc": t.Loc, "warp": t.Warp, "rtt_ms": t.RTT})
+	}))
 }
 
 // kanki_import turns the old core's account files into ours.
 //
 //export kanki_import
 func kanki_import(req *C.char) *C.char {
-	var r struct {
-		From string `json:"from"`
-		To   string `json:"to"`
-	}
-	if err := json.Unmarshal([]byte(C.GoString(req)), &r); err != nil {
-		return fail(err)
-	}
-	made, err := core.ImportAether(r.From, r.To)
-	if err != nil {
-		return fail(err)
-	}
-	if made == nil {
-		made = []string{}
-	}
-	return reply(map[string]any{"ok": true, "made": made})
+	raw := C.GoString(req)
+	return C.CString(safely("kanki_import", func() string {
+		var r struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+		}
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			return failText(err)
+		}
+		made, err := core.ImportAether(r.From, r.To)
+		if err != nil {
+			return failText(err)
+		}
+		if made == nil {
+			made = []string{}
+		}
+		return replyText(map[string]any{"ok": true, "made": made})
+	}))
 }
 
 func main() {}

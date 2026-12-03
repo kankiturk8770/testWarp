@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performSemanticsAction
 import cafe.kankipro.warp.core.Category
 import org.junit.Assert.assertEquals
@@ -40,6 +41,30 @@ class DialogProbeTest {
         rule.onNodeWithText("چسباندن").assertIsDisplayed()
         rule.onNodeWithText("فعال‌سازی").assertIsDisplayed()
         rule.onNodeWithText("ورود دستی با توکن مرورگر").assertIsDisplayed()
+    }
+
+    /** 0.18.1: the gamer's popup, the code pasted and «فعال‌سازی» pressed, the core failing: the popup stays, with the code. */
+    @Test fun zActivationFailingKeepsThePopupWithItsCode() {
+        val before = cafe.kankipro.warp.core.ZeroTrust.registrar
+        cafe.kankipro.warp.core.ZeroTrust.registrar = cafe.kankipro.warp.core.ZeroTrust.Registrar { _, _, _, _, _, _, _ ->
+            throw IllegalStateException("the core went away")
+        }
+        try {
+            var closed = 0
+            var active = 0
+            rule.setContent { KankiTheme { ZDialog(onClose = { closed++ }, onActive = { active++ }) } }
+            val code = cafe.kankipro.warp.core.ZeroTrust.encodeInvite("acme", "4f3c2b1a0d9e8f7a.access", "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e")
+            rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput(code)
+            rule.onNodeWithText("فعال‌سازی").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            rule.waitUntil(10_000) { cafe.kankipro.warp.core.ZeroTrust.state.value.error.isNotEmpty() }
+            rule.waitForIdle()
+            rule.onNodeWithText("ERR: APP_ERROR").assertExists()
+            rule.onNodeWithText("فعال‌سازی").assertExists()
+            assertEquals(0, closed)
+            assertEquals(0, active)
+        } finally {
+            cafe.kankipro.warp.core.ZeroTrust.registrar = before
+        }
     }
 
     @Test fun export() {

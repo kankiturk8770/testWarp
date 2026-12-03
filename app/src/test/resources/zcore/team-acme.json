@@ -1,0 +1,14 @@
+{
+  "kind": "wg",
+  "id": "dev-1",
+  "token": "tok-1",
+  "license": "L",
+  "client_id": "AQID",
+  "team": "acme",
+  "private_key": "X0xqbexpodw9X0GkPmAZNSC/dqgJs3wtSnzP6L3Jnoo=",
+  "peer_public": "bmq9uxV8B1JQfQuYp5ppZ7wGgw+u5UpgYiGzIYZbQEE=",
+  "v4": "100.96.0.7",
+  "v6": "2606:4700:cf1:1000::7",
+  "endpoint_v4": "162.159.193.10",
+  "created": "2026-12-03T14:50:54Z"
+}

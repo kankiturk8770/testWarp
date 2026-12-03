@@ -195,6 +195,12 @@ func (a *Account) takeConfig(r *regReply) error {
 	if a.PeerPublic == "" || a.V4 == "" {
 		return errors.New("cloudflare answered with an incomplete config")
 	}
+	if a.Kind == "wg" {
+		// a WireGuard peer is a 32-byte key; anything else would only fail later, at connect
+		if k, err := base64.StdEncoding.DecodeString(a.PeerPublic); err != nil || len(k) != 32 {
+			return errors.New("cloudflare answered with a WireGuard peer key that is not one")
+		}
+	}
 	return nil
 }
 

@@ -257,11 +257,11 @@ func TestRegisterTeamStopsWhenAccessSaysNo(t *testing.T) {
 func TestErrCodes(t *testing.T) {
 	for msg, want := range map[string]string{
 		"no MASQUE gateway answered: 162.159.197.3:443: gateway key does not match the account's: not a Cloudflare gateway": "GATEWAY_KEY_MISMATCH",
-		"no WireGuard gateway answered: 162.159.193.10:2408: no handshake answer from x (5s)":                                "HANDSHAKE_TIMEOUT",
+		"no WireGuard gateway answered: 162.159.193.10:2408: no handshake answer from x (5s)":                               "HANDSHAKE_TIMEOUT",
 		"no answer through the tunnel: context deadline exceeded":                                                           "TUNNEL_NO_INTERNET",
 		"remote error: tls: unknown certificate":                                                                            "CERT_REJECTED",
 		"cloudflare api unreachable: dial tcp: i/o timeout":                                                                 "API_UNREACHABLE",
-		"":                                                                                                                  "",
+		"": "",
 	} {
 		if got := CodeOf(msg); got != want {
 			t.Errorf("%q → %q, want %q", msg, got, want)

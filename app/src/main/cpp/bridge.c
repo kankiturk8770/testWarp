@@ -93,10 +93,11 @@ JNIEXPORT jstring JNICALL FN(drainLog)(JNIEnv *env, jclass c) {
     copy[ring_len] = 0;
     ring_len = 0;
     pthread_mutex_unlock(&ring_lock);
-    /* NewStringUTF wants modified UTF-8; the core logs ASCII, but be safe. */
+    /* NewStringUTF wants modified UTF-8; a Go panic is ASCII, but be safe. */
     for (char *p = copy; *p; p++)
         if ((unsigned char) *p >= 0x80) *p = '?';
     jstring s = (*env)->NewStringUTF(env, copy);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     free(copy);
     return s;
 }
@@ -111,6 +112,7 @@ typedef void (*fn_k_free)(char *);
 static void *kanki;
 static fn_k_str k_version, k_status, k_log;
 static fn_k_arg k_start, k_register, k_scan, k_import, k_probe;
+static fn_k_arg k_crash_file; /* optional: a core without it still loads */
 static fn_k_void k_stop, k_scan_cancel;
 static fn_k_free k_free;
 static char kanki_error[512];
@@ -149,6 +151,7 @@ static int load_kanki(void) {
     KSYM(k_scan_cancel, fn_k_void, "kanki_scan_cancel");
     KSYM(k_import, fn_k_arg, "kanki_import");
     KSYM(k_probe, fn_k_arg, "kanki_probe");
+    k_crash_file = (fn_k_arg) dlsym(kanki, "kanki_crash_file");
     kanki_error[0] = 0;
     pthread_mutex_unlock(&kanki_lock);
     return 1;
@@ -158,23 +161,47 @@ bad:
     return 0;
 }
 
+/*
+ * Makes raw text something NewStringUTF takes whole (modified UTF-8): valid sequences of one to
+ * three bytes stay; a byte that starts no valid sequence (a character cut in half, a stray
+ * continuation byte) and every 4-byte character become '?', byte for byte, in place. The core
+ * already sends this (jniText, ASCII JSON); this is the second lock on the door.
+ */
+static void jni_safe(unsigned char *p) {
+    while (*p) {
+        unsigned char c = *p;
+        int n = c < 0x80 ? 1 : (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : 0;
+        int ok = n > 0;
+        for (int i = 1; ok && i < n; i++)
+            if ((p[i] & 0xC0) != 0x80) ok = 0;
+        if (ok && n == 3) {
+            unsigned int cp = ((c & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+            if (cp < 0x800) ok = 0; /* overlong */
+        }
+        if (!ok) { *p++ = '?'; continue; }
+        p += n;
+    }
+}
+
 static jstring ktake(JNIEnv *env, char *raw) {
     if (raw == NULL) return NULL;
-    /* NewStringUTF wants modified UTF-8: the core's JSON is plain ASCII (\u escapes); in log
-       text, characters outside the BMP (4-byte UTF-8) are the only ones it would reject. */
-    for (unsigned char *p = (unsigned char *) raw; *p; p++)
-        if (*p >= 0xF0) *p = '?';
+    jni_safe((unsigned char *) raw);
     jstring s = (*env)->NewStringUTF(env, raw);
-    k_free(raw);
+    if (k_free) k_free(raw);
+    if (s == NULL && (*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env); /* out of memory: null, not a throw */
     return s;
 }
 
 static jstring kcall(JNIEnv *env, fn_k_arg f, jstring arg) {
+    if (f == NULL || arg == NULL) return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"bad call\",\"code\":\"CORE_ERROR\"}");
     const char *raw = (*env)->GetStringUTFChars(env, arg, NULL);
-    if (!raw) return NULL;
-    jstring out = ktake(env, f(raw));
+    if (!raw) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return NULL;
+    }
+    char *res = f(raw);
     (*env)->ReleaseStringUTFChars(env, arg, raw);
-    return out;
+    return ktake(env, res);
 }
 
 JNIEXPORT jstring JNICALL FN(kankiLoad)(JNIEnv *env, jclass c) {
@@ -222,6 +249,12 @@ JNIEXPORT jstring JNICALL FN(kankiImport)(JNIEnv *env, jclass c, jstring req) {
 JNIEXPORT jstring JNICALL FN(kankiProbe)(JNIEnv *env, jclass c, jstring req) {
     if (!load_kanki()) return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"kanki not loaded\"}");
     return kcall(env, k_probe, req);
+}
+
+/* Where the Go runtime writes a crash it cannot recover from; null when this core cannot. */
+JNIEXPORT jstring JNICALL FN(kankiCrashFile)(JNIEnv *env, jclass c, jstring path) {
+    if (!load_kanki() || k_crash_file == NULL) return NULL;
+    return kcall(env, k_crash_file, path);
 }
 
 JNIEXPORT jstring JNICALL FN(kankiLog)(JNIEnv *env, jclass c) {

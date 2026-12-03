@@ -115,8 +115,15 @@ object Kanki {
             else req.put("team_token", token)
             Engine.note("kanki register team $team: ${listOfNotNull(if (wg) "WireGuard" else null, if (masque) "MASQUE" else null).joinToString(" + ")}" +
                 if (serviceId.isNotEmpty()) " (service token)" else " (browser token)")
-            val reply = teamReply(runCatching { Native.kankiRegister(req.toString()) }.getOrNull())
-            pumpLog()
+            val raw = try {
+                Native.kankiRegister(req.toString())
+            } catch (t: Throwable) {
+                CrashLog.error("kanki register team $team", t) // UnsatisfiedLinkError and the like: an error, not a crash
+                null
+            }
+            if (raw == null) Engine.note("kanki register team $team: the core gave no answer")
+            val reply = teamReply(raw)
+            runCatching { pumpLog() }
             reply
         }
     }

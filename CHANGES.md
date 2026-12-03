@@ -1,3 +1,12 @@
+# نسخه‌ی 0.18.1 — رفع کرش «فعال‌سازی مسیر Z»
+- **علت دقیق کرش (روی گوشی: «در حال ثبت…» حدود ۱ ثانیه، بعد بسته شدن برنامه):** Access درخواست Service Token را رد کرد (302 به صفحه‌ی ورود، یا 404 برای تیم ناشناخته، یا وصل نشدن). `RegisterTeam` در هسته همان‌جا برگشت و دستگاه MASQUE را امتحان نکرد، **بی آن‌که خطایی برایش بگذارد**. بعد `deviceReply` در `core/lib/main.go` روی اکانت MASQUE که `nil` بود `a.V4` را خواند ← panic در Go داخل تابع cgo ← کل پروسه‌ی اندروید بسته شد (پاپ‌آپ هم با همان مرگ پروسه رفت). با پل C و همان درخواست برنامه روی Access واقعی بازتولید شد.
+- **رفع در هسته:** MASQUE حالا خطای «not tried, Access refused the team first» می‌گیرد؛ `deviceReply` برای اکانت خالی `NOT_TRIED`؛ هر تابع export شده‌ی cgo پشت `safely` (recover، پشته‌ی کامل Go در گزارش، جواب `CORE_PANIC` به‌جای کرش)؛ `kanki_crash_file` (`debug.SetCrashOutput`) خطای مرگبار Go را در `files/log/go-crash.txt` می‌نویسد؛ متن‌ها برای JNI امن (`jniText`)؛ جواب ناقص کلادفلر (بی peer، کلید غیر WireGuard، JSON خراب) خطاست.
+- **پل `bridge.c`:** `kanki_crash_file` اختیاری (هسته‌ی قدیمی هم بار می‌شود)، `kankiCrashFile`، UTF-8 نامعتبر و حرف ۴ بایتی پیش از `NewStringUTF` به «?»، چک `NULL`.
+- **اپ:** کل جریان (پاپ‌آپ گیمر و کارت تنظیمات: فعال‌سازی، ورود با توکن، تکمیل Masque) در `try/catch (Throwable)` و `CoroutineExceptionHandler`؛ روی خطا پاپ‌آپ باز می‌ماند با کد کوتاه (`TEAM_AUTH_REJECTED`، `CORE_PANIC`، `APP_ERROR`، …) و پشته‌ی کامل در «گزارش».
+- **گزارش روی دیسک:** `files/log/kanki.log`؛ کرش Kotlin در `crash.txt` و کرش Go در `go-crash.txt`؛ اجرای بعدی آخرین خط‌ها و خود کرش را در «گزارش» نشان می‌دهد.
+- CI حالا نماد `kanki_crash_file` و بقیه را در `libkanki.so` داخل APK و همه‌ی تابع‌های JNI را در `libkwarp.so` چک می‌کند.
+- تست: Go سرتاسری با Access و API شبیه‌سازی‌شده (`core/lib/main_test.go`) + ۱۲۸ تست اپ (`ZActivationTest` با جواب‌های واقعی هسته، و پاپ‌آپ که روی خطا باز می‌ماند).
+
 # نسخه‌ی 0.18.0 — Zero Trust با کد، استخرهای جدا، خطای کوتاه، خروجی ZIP
 - **Zero Trust بی مرورگر:** هسته با Service Token (`CF-Access-Client-Id`/`Secret`) از `<team>.cloudflareaccess.com/warp` توکن می‌گیرد (ریدایرکت و کوکی دنبال می‌شود، کد HTTP در گزارش) و **هر دو دستگاه تیم** را ثبت می‌کند: WireGuard (`team-<team>.json`، دروازه‌ی `162.159.193.x`) و MASQUE با کلید ECDSA P-256 (`team-<team>-masque.json`، دروازه‌ی `162.159.197.x`). ورود دستی با توکن مرورگر هم هر دو را می‌سازد.
 - **کد فعال‌سازی KZ1:** `KZ1-` + base64url از `team|client_id|client_secret`؛ متن خام هم قبول است. در تنظیمات «ساخت کد دعوت (KZ1)» با یک لمس کپی می‌کند؛ برای تیم‌های بی گواهی Masque دکمه‌ی «تکمیل گواهی Masque تیم».

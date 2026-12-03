@@ -20,6 +20,9 @@ func ErrCode(err error) string {
 
 // CodeOf is ErrCode for a message already turned into text (the session's status).
 func CodeOf(msg string) string {
+	if strings.HasPrefix(msg, "internal error in ") {
+		return "CORE_PANIC"
+	}
 	m := strings.ToLower(msg)
 	has := func(s ...string) bool {
 		for _, x := range s {

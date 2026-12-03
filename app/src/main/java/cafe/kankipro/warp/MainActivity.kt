@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import cafe.kankipro.warp.core.ScanJob
+import cafe.kankipro.warp.core.CrashLog
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.IpTest
@@ -45,6 +46,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // first: a crash from here on is on disk, and the last one (if any) is on the «گزارش» screen
+        CrashLog.install(applicationContext)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         var options by mutableStateOf(Prefs.options(this))

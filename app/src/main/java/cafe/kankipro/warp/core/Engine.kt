@@ -111,7 +111,15 @@ object Engine {
         if (lines.isNotEmpty()) append(lines)
     }
 
-    private fun append(lines: List<String>) = _log.update { (it + lines).takeLast(500) }
+    private fun append(lines: List<String>) {
+        _log.update { (it + lines).takeLast(500) }
+        CrashLog.write(lines)
+    }
+
+    /** Lines read back from disk (the run before ended with a crash): shown, not written again. */
+    internal fun replay(lines: List<String>) {
+        if (lines.isNotEmpty()) _log.update { (it + lines).takeLast(500) }
+    }
 
     fun clearLog() {
         _log.value = emptyList()

@@ -14,6 +14,7 @@ import android.os.SystemClock
 import cafe.kankipro.warp.MainActivity
 import cafe.kankipro.warp.R
 import cafe.kankipro.warp.core.ConnState
+import cafe.kankipro.warp.core.CrashLog
 import cafe.kankipro.warp.core.Category
 import cafe.kankipro.warp.core.EndpointPools
 import cafe.kankipro.warp.core.EndpointStore
@@ -68,6 +69,7 @@ class WarpService : VpnService() {
     @Volatile private var errScope: ErrScope? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        CrashLog.install(applicationContext)
         when (intent?.action) {
             ACTION_STOP -> shutdown(null as Err?)
             ACTION_START -> {

@@ -42,6 +42,10 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-03 — نسخه‌ی 0.18.1 (همان برنچ `ccr-0bbecefb-ficg6l`): **کرش «فعال‌سازی مسیر Z» روی گوشی.** علت: Access توکن را رد کرد ← `RegisterTeam` بی خطای MASQUE برگشت ←
+  `deviceReply` روی `*Account` nil ← panic Go در cgo = مرگ پروسه. رفع: `safely`/`quietly` دور هر export، `kanki_crash_file`، `jniText`، `jni_safe` در `bridge.c`، `ZeroTrust.Registrar` (درز تست)
+  + `guard`/`try`/`CoroutineExceptionHandler`، `CrashLog` (`files/log/kanki.log`، `crash.txt`، `go-crash.txt`). **قانون:** هر export تازه در `core/lib` حتماً پشت `safely`؛ هر نماد تازه‌ی
+  اختیاری در `bridge.c` با `dlsym` بی `KSYM`. جواب‌های واقعی هسته برای تست اپ: `KANKI_FIXTURES=… go test -run TestWriteAppFixtures ./lib` ← `app/src/test/resources/zcore/`. تست: Go + ۱۲۸ سبز.
 - 2026-12-03 — نسخه‌ی 0.18.0 (برنچ `ccr-0bbecefb-ficg6l` از 0.17.1): Zero Trust با Service Token در هسته (`core/team.go`: `TeamTokenFromService`، `RegisterTeam`؛ `kanki_register` kind `team`)، هر دو دستگاه تیم
   (`team-<t>.json` و `team-<t>-masque.json`)، کد `KZ1-`، `ZDialog`، `Config.masque_account` (گیمر Z H3 قبلاً `masque.json` شخصی می‌رفت)، `core/errcode.go` + `Err`/`ErrScope` (خطای کوتاه فقط روی همان حالت/پروتکل/مسیر)،
   `IpTest.autoFill` (لیست خالی گیمر = اسکن سریع استخر خودش، نه `Kanki.peers`)، `IpTest.counts`، `Kanki.dohFor` (DoH فقط با DNS کلادفلر)، `ConfExport` (ZIP)، `ImportSheet`، `SettingsFolds`.

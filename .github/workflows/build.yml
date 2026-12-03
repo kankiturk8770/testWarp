@@ -92,6 +92,16 @@ jobs:
           for gone in libaether.so libpsiphon.so libam-go.so libhev-socks5-tunnel.so libwg-go.so; do
             if unzip -l "$apk" | grep -q "lib/$ABI/$gone"; then echo "::error::$gone is still in the APK"; exit 1; fi
           done
+          # every export the bridge loads is in our core, and every JNI name Native.kt declares is in the bridge
+          tmp=$(mktemp -d) && unzip -q -o "$apk" "lib/$ABI/libkanki.so" "lib/$ABI/libkwarp.so" -d "$tmp"
+          nmx=$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-nm | head -1)
+          for sym in kanki_version kanki_start kanki_status kanki_log kanki_register kanki_stop kanki_free kanki_scan kanki_scan_cancel kanki_import kanki_probe kanki_crash_file; do
+            "$nmx" -D --defined-only "$tmp/lib/$ABI/libkanki.so" | grep -qw "$sym" || { echo "::error::libkanki.so has no $sym"; exit 1; }
+          done
+          for fn in $(grep -oE 'external fun [a-zA-Z]+' app/src/main/java/cafe/kankipro/warp/core/Native.kt | awk '{print $3}'); do
+            "$nmx" -D --defined-only "$tmp/lib/$ABI/libkwarp.so" | grep -qw "Java_cafe_kankipro_warp_core_Native_$fn" || { echo "::error::libkwarp.so has no JNI $fn"; exit 1; }
+          done
+          echo "libkanki.so exports:"; "$nmx" -D --defined-only "$tmp/lib/$ABI/libkanki.so" | grep ' kanki_'
           ver=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
           mkdir -p out && cp "$apk" "out/KankiWarp-$ver-arm64.apk"
           ls -la out

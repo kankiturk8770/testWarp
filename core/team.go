@@ -250,6 +250,9 @@ func RegisterTeam(ctx context.Context, team, wgPath, masquePath string,
 	if !validTeam(team) {
 		return nil, fmt.Errorf("bad team name %q", team)
 	}
+	if wgPath == "" && masquePath == "" {
+		return nil, errors.New("no device of the team to register (no file path given)")
+	}
 	r := &TeamResult{}
 	one := func(kind, path string) (*Account, error) {
 		tok, err := token(ctx)
@@ -260,6 +263,9 @@ func RegisterTeam(ctx context.Context, team, wgPath, masquePath string,
 		if err != nil {
 			return nil, err
 		}
+		if a == nil {
+			return nil, errors.New(kind + " registration gave no account")
+		}
 		if a.Team == "" {
 			a.Team = team
 		}
@@ -269,7 +275,13 @@ func RegisterTeam(ctx context.Context, team, wgPath, masquePath string,
 		r.WG, r.WGErr = one("wg", wgPath)
 		var ta *TeamAuthError
 		if errors.As(r.WGErr, &ta) {
-			// Access said no: the MASQUE device would get the same answer
+			// Access said no: the MASQUE device would get the same answer, so it is not asked.
+			// It still gets an error of its own: a device with neither an account nor an error
+			// made the reply (lib deviceReply) read a nil account, and that Go panic closed the
+			// whole app on the phone (0.18.0).
+			if masquePath != "" {
+				r.MasqueErr = fmt.Errorf("not tried, Access refused the team first: %w", r.WGErr)
+			}
 			return r, r.WGErr
 		}
 	}
