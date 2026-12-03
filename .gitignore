@@ -7,3 +7,4 @@ local.properties
 .externalNativeBuild/
 # built in CI, never committed
 app/src/main/jniLibs/
+.kotlin/
