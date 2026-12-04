@@ -46,7 +46,7 @@ APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d94
   (`WG_PORTS`، اول `WG_PRIORITY` هفت‌تایی)؛ `ZT_WG` همان ۵۴ با `quickPorts` چهارتایی (`Pool.quickPorts`)؛ `scanTargets`: چند /24 ← `wideWg` (کامل هر آی‌پی ×۲ پورت ≈ ۶۱۰۰، سریع ≈ ۳۷۰)،
   تک /24 WG کامل = ۲۵۴×۵۴. Go `ScanPrefixesWG`/`ScanPortsWG` همان و H2 دیگر به 443 محدود نیست. `Scanner.Adapt` + `Pacer(adapt=)` (AIMD بین ۸ و ۴۰ در ثانیه، `report` در `stage1`/`roundRobin`).
   `MasqueShare` (JSON v2rayNG با نویسنده‌ی خودمان `Json` چون `org.json` اسلش را escape می‌کند؛ `friendText`/`parseFriend` با برچسب `#kanki-h2-normal`)، `MasqueConfigSheet` و دکمه‌ی «کپی کانفیگ» در `ServerRow` (فقط تست آی‌پی، نه `ServerSheet` گیمر)،
-  `ImportSheet` دسته را از برچسب دوست می‌گیرد. `LogFile` + دکمه‌ی «ارسال فایل گزارش (.txt)» در `LogScreen`. تست: `ReleaseEighteenFiveTest`. روی گوشی هنوز نه.
+  `ImportSheet` دسته را از برچسب دوست می‌گیرد. `LogFile` + دکمه‌ی «ارسال فایل گزارش (.txt)» در `LogScreen`. تست: `ReleaseEighteenFiveTest`، ۱۷۱ تست اپ سبز + Go. روی گوشی هنوز نه.
 - 2026-12-04 — نسخه‌ی 0.18.4 (روی 0.18.3 برنچ `ccr-deae6d08-s38v1x`، روی برنچ `ccr-0f2692c1-dh3wr8` ساخته شد): شکن حرفه‌ای (`185.51.200.1`، `178.22.122.101`)؛
   `SplitTunnel.kt` (و `Cidr`، `excludeRoute`، `Options.dnsDirect`) حذف ← `DnsRouting` (تونل کامل، با DNS تحریمی IPv6/DoH خاموش، خط `dns mode: …`)؛
   `EndpointPools` چهار استخر (`PERSONAL_WG`، `PERSONAL_MASQUE`، `ZT_WG`، `ZT_MASQUE`؛ `199.x` و `masque199Verified` و پورت‌های انیکست حذف؛ H2 هم هفت پورت، `H2Scan.handshake` پورت می‌گیرد)؛

@@ -195,7 +195,8 @@ class PhaseThreeTest {
         val e199 = "162.159.199.1:443"
         for (c in listOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG)) {
             assertTrue(c.allows(wg) && c.allows(wg195) && c.allows("188.114.97.3:2408"))
-            assertFalse("the /22 only on the four WireGuard ports", c.allows(any))
+            assertTrue("the anycast ranges on all 54 WireGuard ports (0.18.5)", c.allows(any))
+            assertFalse(c.allows("188.114.97.3:443"))
             assertFalse(c.allows(z) || c.allows(h3) || c.allows(zh3))
         }
         for (c in listOf(Category.NORMAL_H3, Category.GAME_NORMAL_H3)) {

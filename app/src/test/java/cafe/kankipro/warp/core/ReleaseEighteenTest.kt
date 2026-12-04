@@ -113,7 +113,8 @@ class ReleaseEighteenTest {
         // ports outside each list's own ones
         assertFalse(Category.NORMAL_WG.allows("162.159.192.5:443"))
         assertFalse(Category.NORMAL_H2.allows("162.159.198.1:2408"))
-        assertFalse(Category.GAME_Z_WG.allows("162.159.193.10:854"))
+        assertTrue(Category.GAME_Z_WG.allows("162.159.193.10:854")) // the 54 ports (0.18.5)
+        assertFalse(Category.GAME_Z_WG.allows("162.159.193.10:855"))
         assertFalse(Category.GAME_Z_H3.allows("162.159.197.3:2408"))
         // 199.x is in no pool
         assertFalse(Category.NORMAL_H3.allows("162.159.199.2:443"))
