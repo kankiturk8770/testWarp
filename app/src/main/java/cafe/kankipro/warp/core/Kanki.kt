@@ -256,17 +256,17 @@ object Kanki {
         val learnt = if (o.transport == Transport.AMNEZIA) Prefs.awgLevel(ctx, gamer = false) else null
         AwgMemory.apply(awg(o), learnt)?.let { j.put("awg", it) }
         j.put("tls", JSONObject().put("profile", o.tlsPrint.value))
-        val split = split(ctx, o)
+        val dns = dnsPlan(ctx, o)
         when {
-            // Shecan / Electro / a direct DNS of the user's: IPv4 only, so nothing AAAA comes through WARP
-            split.active -> j.put("ip", "v4")
+            // Shecan Pro / Electro / a DNS of the user's: IPv4 only, so nothing AAAA comes through WARP
+            !dns.ipv6 -> j.put("ip", "v4")
             o.ip == IpFamily.V4 -> j.put("ip", "v4")
             o.ip == IpFamily.V6 -> j.put("ip", "v6")
             else -> {}
         }
         if (o.proxy.isNotBlank()) j.put("proxy", o.proxy.trim())
-        // the core's DoH relay would take every UDP 53 question (the split DNS's too): never with a split
-        (if (split.dohAllowed) dohFor(dnsFor(ctx, o), o.doh) else null)?.let { j.put("doh", it) }
+        // the core's DoH relay would take every UDP 53 question (the sanctions DNS's too): never with one
+        (if (dns.dohAllowed) dohFor(dns.dns, o.doh) else null)?.let { j.put("doh", it) }
             ?: run { if (o.doh) Engine.note("dns: DoH stays off: the DNS chosen is not Cloudflare's, and it must answer the games itself") }
         exitList(o.exitAllow).takeIf { it.isNotEmpty() }?.let { j.put("exit", JSONObject().put("allow", JSONArray(it))) }
         j.put("verify_wait", if (o.iran) 15 else 10)
@@ -299,11 +299,11 @@ object Kanki {
     }
 
     /** The DNS the phone (VpnService.Builder) and the core (its «dns») both use: the profile the user chose, never another. */
-    fun dnsFor(ctx: Context, o: Options): List<String> = split(ctx, o).dns
+    fun dnsFor(ctx: Context, o: Options): List<String> = dnsPlan(ctx, o).dns
 
-    /** The split tunnel for the DNS chosen (Shecan, Electro, a direct DNS of the user's), or the full tunnel. */
-    fun split(ctx: Context, o: Options): SplitTunnelRoutes.Plan =
-        SplitTunnelRoutes.plan(DnsStore(SharedPrefsKv.of(ctx)).byId(o.dnsId), o.dnsDirect)
+    /** How the DNS chosen rides the tunnel: always all of it, IPv4 only (no DoH) with a sanctions DNS. */
+    fun dnsPlan(ctx: Context, o: Options): DnsRouting.Plan =
+        DnsRouting.plan(DnsStore(SharedPrefsKv.of(ctx)).byId(o.dnsId))
 
     private val CLOUDFLARE_DNS = setOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
 
@@ -435,15 +435,17 @@ object Kanki {
                     .map { it.endpoint }
             }
             mode(o).second -> {
-                val hosts = H2Scan.PREFIXES.flatMap { p -> (listOf(1, 2) + (3..254).shuffled(rnd).take(3)).map { "$p.$it" } }
+                // only the personal MASQUE pool (162.159.198.0/24) on its own ports
+                val targets = EndpointPools.stratified(Route.PERSONAL, Proto.H2, 40, rnd = rnd)
                 val gate = Semaphore(16)
                 coroutineScope {
-                    hosts.map { h -> async { gate.withPermit { H2Scan.handshake(h, 2500)?.let { "$h:443" to it } } } }
+                    targets.map { ep -> async { gate.withPermit {
+                        H2Scan.handshake(ep.substringBeforeLast(':'), ep.substringAfterLast(':').toInt(), 2500)?.let { ep to it } } } }
                         .awaitAll().filterNotNull().sortedBy { it.second }.map { it.first }
                 }
             }
             else -> {
-                val targets = IpTest.randomTargets(H2Scan.PREFIXES.take(4), H3Scan.PORTS, 60, rnd)
+                val targets = EndpointPools.stratified(Route.PERSONAL, Proto.H3, 60, rnd = rnd)
                 H3Scan.probe(targets, 1500, rnd, { 8L }).entries.sortedBy { it.value }.map { it.key }
             }
         }
@@ -464,6 +466,9 @@ object Kanki {
         val req = JSONObject().put("kind", kind).put("accounts", dir(ctx).absolutePath)
             .put("mode", if (o.iran) "thorough" else "balanced")
             .put("budget", if (o.iran) 18 else 10).put("keep", 6)
+        // the core scans only the personal pool of this tunnel (never MASQUE's range for WireGuard, nor route Z's)
+        val pools = EndpointPools.pools(Route.PERSONAL, if (wg) Proto.WG else if (kind == "h2") Proto.H2 else Proto.H3)
+        req.put("prefixes", JSONArray(pools.map { it.cidr })).put("ports", JSONArray(pools.flatMap { it.ports }.distinct()))
         if (o.proxy.isNotBlank() && !wg) req.put("proxy", o.proxy.trim())
         if (o.ip == IpFamily.V6) req.put("v6", true)
         val reply = runCatching { JSONObject(Native.kankiScan(req.toString()) ?: "{}") }.getOrElse { JSONObject() }

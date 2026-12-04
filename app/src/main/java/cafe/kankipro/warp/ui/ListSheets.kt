@@ -47,6 +47,7 @@ import cafe.kankipro.warp.core.Category
 import cafe.kankipro.warp.core.ConfExport
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.IpTest
+import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.ListShare
 import cafe.kankipro.warp.core.NetKind
 import cafe.kankipro.warp.core.ReserveHit
@@ -234,8 +235,8 @@ internal fun TxtExportBody(
 }
 
 /**
- * «خروجی ZIP»: up to ten servers of WG list [c] as WireGuard / Amnezia configs with this phone's own
- * account keys, the user's DNS and MTU; saved in Downloads/KankiWarp, then «اشتراک‌گذاری».
+ * «خروجی ZIP»: up to ten servers of WG list [c] as AmneziaVPN or plain WireGuard configs with this
+ * phone's own account keys and the DNS picked here; saved in Downloads/KankiWarp, then «اشتراک‌گذاری».
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -245,6 +246,9 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
     var picked by remember(c) { mutableStateOf(listOf<String>()) }
     var saved by remember { mutableStateOf<ConfExport.Saved?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var format by remember(c) { mutableStateOf(ConfExport.defaultFormat(o, c)) }
+    var dns by remember(c) { mutableStateOf(ConfExport.DnsChoice.STANDARD) }
+    val appDns = remember(o.dnsId) { Kanki.dnsFor(ctx, o) }
     ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -255,6 +259,16 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
                 Text("${fa(picked.size)}/${fa(ConfExport.MAX)}", style = T.strong.copy(fontSize = 15.sp),
                     color = if (picked.size == ConfExport.MAX) K.warn else K.gold)
             }
+            Spacer(Modifier.height(8.dp))
+            Text("فرمت خروجی", style = T.small.copy(fontSize = 11.sp), color = K.rose)
+            Spacer(Modifier.height(4.dp))
+            PillRow(ConfExport.Format.entries.map { it to it.title }, format, K.gold, !busy) { format = it; saved = null }
+            Spacer(Modifier.height(8.dp))
+            Text("DNS داخل کانفیگ", style = T.small.copy(fontSize = 11.sp), color = K.rose)
+            Spacer(Modifier.height(4.dp))
+            PillRow(ConfExport.DnsChoice.entries.map { it to it.title }, dns, K.gold, !busy) { dns = it; saved = null }
+            Text(ltr((if (dns == ConfExport.DnsChoice.STANDARD) ConfExport.STANDARD_DNS else appDns).joinToString(", ")),
+                style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose)
             Spacer(Modifier.height(8.dp))
             SmallButton("انتخاب ۱۰ تای اول", K.gold, hits.isNotEmpty()) { picked = hits.take(ConfExport.MAX).map { it.endpoint } }
             Spacer(Modifier.height(8.dp))
@@ -289,17 +303,19 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionButton("ساخت ZIP", Ic.download, K.gold, filled = true, enabled = picked.isNotEmpty() && !busy, modifier = Modifier.weight(1f)) {
-                    val spec = ConfExport.specFor(ctx, o, c)
+                    val spec = ConfExport.specFor(ctx, o, c, format, dns)
                     if (spec == null) {
                         Toast.makeText(ctx, "اکانت این دسته هنوز روی گوشی نیست؛ یک بار وصل شو", Toast.LENGTH_LONG).show()
                         return@ActionButton
                     }
                     busy = true
                     scope.launch {
-                        val name = ConfExport.zipName(c, LocalDateTime.now())
-                        val r = runCatching { withContext(Dispatchers.IO) { ConfExport.save(ctx, name, ConfExport.zip(ConfExport.confs(spec, picked))) } }
+                        val servers = picked.map { ep -> ConfExport.Server(ep, hits.firstOrNull { it.endpoint == ep }?.colo.orEmpty()) }
+                        val name = ConfExport.zipName(c, format, servers, LocalDateTime.now())
+                        val files = ConfExport.confs(spec, servers)
+                        val r = runCatching { withContext(Dispatchers.IO) { ConfExport.save(ctx, name, ConfExport.zip(files)) } }
                         busy = false
-                        r.onSuccess { saved = it; Engine.note("export ${c.key}: ${picked.size} configs → ${it.shown}") }
+                        r.onSuccess { saved = it; Engine.note("export ${c.key} (${format.name.lowercase()}, dns ${spec.dns.joinToString(", ")}): ${files.joinToString(" ") { f -> f.first }} → ${it.shown}") }
                             .onFailure { Toast.makeText(ctx, "ذخیره نشد: ${it.message}", Toast.LENGTH_LONG).show() }
                     }
                 }

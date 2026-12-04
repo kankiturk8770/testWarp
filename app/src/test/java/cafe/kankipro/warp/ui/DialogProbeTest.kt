@@ -86,6 +86,14 @@ class DialogProbeTest {
         rule.onNodeWithText("انتخاب ۱۰ تای اول").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         rule.waitForIdle()
         rule.onNodeWithText("۱۰/۱۰").assertExists()
+        // the two quick choices: the format (AmneziaVPN / plain WireGuard) and the DNS inside the files
+        rule.onNodeWithText("فرمت خروجی").assertExists()
+        rule.onNodeWithText("AmneziaVPN").assertExists()
+        rule.onNodeWithText("WireGuard ساده").assertExists()
+        rule.onNodeWithText("1.1.1.1 (استاندارد)").assertExists()
+        rule.onNodeWithText("DNS فعلی برنامه").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        rule.waitForIdle()
+        rule.onNodeWithText("1.1.1.1, 1.0.0.1", substring = true).assertExists()
     }
 
     /** The settings cards start closed, and one opened stays open across tabs (the state lives with the app). */

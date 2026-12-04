@@ -68,7 +68,8 @@ class CoreTest {
         assertEquals(57 + 13 * 3 + 20 * 20, h.score)
         val c = WgScan.candidates(100)
         assertEquals(100, c.size)
-        assertTrue("162.159.192.1:2408" in c)
+        assertEquals(100, c.toSet().size)
+        assertTrue(c.all { EndpointPools.allows(Route.PERSONAL, Proto.WG, it) })
     }
 
     @Test fun pinnedGatewaysGoToTheCore() {
@@ -146,20 +147,6 @@ class CoreTest {
         assertEquals(1 + (1 shl 8) + (2 shl 16) + (3 shl 24).toLong(), zt.header(1))
         assertEquals("162.159.193.10:2408", zt.ownGateways().first())
         assertTrue(WarpWg.parse(toml)!!.ownGateways().isEmpty())
-        assertTrue(443 in WgScan.PORTS && 8443 in WgScan.PORTS)
-    }
-
-    @Test fun ipTestTargetsAreRandomInTheRangesAndDistinct() {
-        val a = IpTest.randomTargets(WgScan.PREFIXES, WgScan.PORTS, 300, kotlin.random.Random(1))
-        val b = IpTest.randomTargets(WgScan.PREFIXES, WgScan.PORTS, 300, kotlin.random.Random(2))
-        assertEquals(300, a.size)
-        assertEquals(a.size, a.toSet().size)
-        assertTrue(a.all { ep -> ep.substringBeforeLast(':').substringBeforeLast('.') in WgScan.PREFIXES })
-        assertTrue(a.all { ep -> ep.substringAfterLast(':').toInt() in WgScan.PORTS })
-        assertTrue(a != b && a.toSet() != b.toSet())
-        // not in order: neither sorted nor one range after another
-        assertTrue(a != a.sorted())
-        assertTrue(a.take(20).map { it.substringBeforeLast('.') }.toSet().size > 3)
     }
 
     @Test fun quicProbeIsAnswerableWithoutCrypto() {
@@ -176,15 +163,15 @@ class CoreTest {
         val post = """
             🔥 WARP IPs today 🔥
             162.159.192.7:2408
-            188.114.97.3:1002 ✅ 85ms
+            188.114.97.3:4500 ✅ 85ms
             ip: 162.159.198.2  port: 443
             999.1.1.1:2408  8.8.8.8:70000
             [2606:4700:d0::a29f:c001]:2408
             162.159.192.7:2408
         """.trimIndent()
         // 0.18.0: [IPv6]:port is read too (the list's own pool decides later whether it is used)
-        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:1002", "[2606:4700:d0::a29f:c001]:2408"), IpTest.parseList(post, Proto.WG))
-        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:1002"), IpTest.splitForCategory(Category.NORMAL_WG, IpTest.parseList(post, Proto.WG)).first)
+        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:4500", "[2606:4700:d0::a29f:c001]:2408"), IpTest.parseList(post, Proto.WG))
+        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:4500"), IpTest.splitForCategory(Category.NORMAL_WG, IpTest.parseList(post, Proto.WG)).first)
         // HTTP/2 takes a bare address on 443
         assertTrue("162.159.198.2:443" in IpTest.parseList(post, Proto.H2))
     }

@@ -17,17 +17,6 @@ object Prefs {
     fun awgLevel(ctx: Context, gamer: Boolean): String? = AwgMemory(SharedPrefsKv.of(ctx)).get(gamer, NetKind.of(ctx))
     fun rememberAwgLevel(ctx: Context, gamer: Boolean, level: String) = AwgMemory(SharedPrefsKv.of(ctx)).put(gamer, NetKind.of(ctx), level)
     fun forgetAwgLevel(ctx: Context, gamer: Boolean) = AwgMemory(SharedPrefsKv.of(ctx)).forget(gamer, NetKind.of(ctx))
-
-    // ---- 162.159.199.0/24 in MASQUE's pool once our core verified it with the MASQUE key
-
-    fun loadMasque199(ctx: Context) {
-        EndpointPools.masque199Verified = sp(ctx).getBoolean("masque199_ok", false)
-    }
-
-    fun setMasque199(ctx: Context, ok: Boolean) {
-        sp(ctx).edit().putBoolean("masque199_ok", ok).apply()
-        EndpointPools.masque199Verified = ok
-    }
 }
 
 /**

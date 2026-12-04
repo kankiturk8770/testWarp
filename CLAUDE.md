@@ -42,6 +42,11 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-04 — نسخه‌ی 0.18.4 (روی 0.18.3 برنچ `ccr-deae6d08-s38v1x`، روی برنچ `ccr-0f2692c1-dh3wr8` ساخته شد): شکن حرفه‌ای (`185.51.200.1`، `178.22.122.101`)؛
+  `SplitTunnel.kt` (و `Cidr`، `excludeRoute`، `Options.dnsDirect`) حذف ← `DnsRouting` (تونل کامل، با DNS تحریمی IPv6/DoH خاموش، خط `dns mode: …`)؛
+  `EndpointPools` چهار استخر (`PERSONAL_WG`، `PERSONAL_MASQUE`، `ZT_WG`، `ZT_MASQUE`؛ `199.x` و `masque199Verified` و پورت‌های انیکست حذف؛ H2 هم هفت پورت، `H2Scan.handshake` پورت می‌گیرد)؛
+  `WgScan.PREFIXES`/`H2Scan.PREFIXES`/`IpTest.randomTargets` حذف، `coreScan` استخر را به هسته می‌دهد، `core/scan.go` پیش‌فرض همان استخرها و هدف بیرون از استخر رد.
+  `ConfExport.render` (Amnezia با S1/S2 بی I؛ WG خالص)، اسم `<CC>-[Z-]<WG|Amnezia>-<N>.conf`، شیت با فرمت و DNS. تست: ۱۶۱ سبز + Go.
 - 2026-12-03 — نسخه‌ی 0.18.3 (برنچ `ccr-deae6d08-s38v1x`، fast-forward از 0.18.2 `ccr-754bcae0-kz0kvo`). `core/` و `bridge.c` دست نخورد. Split-Tunnel DNS رفع تحریم:
   `core/SplitTunnel.kt` (`Cidr`، `SplitTunnelRoutes.plan`/`complement`/`logLine`، `PrivateDns`)، `Options.dnsDirect` (پیش‌فرض روشن)، `Kanki.split` (`dnsFor` از آن؛ با split: `"ip": "v4"` و بی `doh`)،
   `WarpService.openKankiTun` (API 33+ `excludeRoute`، پایین‌تر بلوک‌های مکمل؛ بی IPv6؛ خط `dns split-tunnel: …`)، `DnsCard` (سوییچ و هشدار Private DNS). **دانستنی:** وقتی VPN هیچ آدرس/روت IPv6 ندارد اندروید

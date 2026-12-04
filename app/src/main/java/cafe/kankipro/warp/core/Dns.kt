@@ -92,6 +92,7 @@ object IpCheck {
 class DnsStore(private val kv: Kv) {
     companion object {
         const val DEFAULT_ID = "cloudflare"
+        const val SHECAN_ID = "shecan"
         private const val KEY = "dns_custom"
 
         /** The servers of the profile [id] the user chose, built-in or their own. */
@@ -100,7 +101,7 @@ class DnsStore(private val kv: Kv) {
         val BUILT_IN = listOf(
             DnsProfile("cloudflare", "Cloudflare", "1.1.1.1", "1.0.0.1", true),
             DnsProfile("adguard", "AdGuard", "94.140.14.14", "94.140.15.15", true),
-            DnsProfile("shecan", "شکن", "178.22.122.100", "185.51.200.2", true),
+            DnsProfile(SHECAN_ID, "شکن حرفه‌ای", "185.51.200.1", "178.22.122.101", true),
             DnsProfile("electro", "الکترو", "78.157.42.100", "78.157.42.101", true),
         )
 

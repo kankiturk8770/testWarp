@@ -16,37 +16,104 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * Up to [MAX] WireGuard / Amnezia configs of one WG list, in one ZIP for another app (WireGuard,
- * AmneziaVPN, v2rayNG…): the real keys and addresses of the account that list connects with
- * (`wg.json`, or the team's `team-<team>.json` for «مسیر Z»), Cloudflare's peer key, the user's own DNS
- * and MTU, and for Amnezia the same junk and signature packets our own engine sends.
+ * Up to [MAX] configs of one WG list, in one ZIP for AmneziaVPN or the WireGuard app: the real keys
+ * and addresses of the account that list connects with (`wg.json`, or the team's `team-<team>.json`
+ * for «مسیر Z»), Cloudflare's peer key and the DNS picked in the sheet.
+ *  - AmneziaVPN: Jc/Jmin/Jmax, S1 = 0, S2 = 0 and H1–H4 = 1–4 (Cloudflare's plain WireGuard types);
+ *    never I1–I4, which AmneziaVPN refuses;
+ *  - WireGuard: the plain file, not one Amnezia key.
+ * Each file is named «<CC>-[Z-]<WG|Amnezia>-<N>.conf», CC the country of the server's data centre.
  */
 object ConfExport {
     const val MAX = 10
     const val FOLDER = "KankiWarp"
+    const val MTU = 1280
     private val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")
 
-    /** What one export needs; [amnezia] adds the disguise keys (Jc, Jmin, Jmax, H1–H4, I1–I4). */
-    data class Spec(val category: Category, val wg: WarpWg, val amnezia: Boolean, val dns: List<String>, val mtu: Int, val junk: GameJunk)
+    /** The junk AmneziaVPN gets: four packets of 40 to 70 bytes before each handshake. */
+    const val JC = 4
+    const val JMIN = 40
+    const val JMAX = 70
+
+    /** The standard DNS of the «1.1.1.1» choice. */
+    val STANDARD_DNS = listOf("1.1.1.1", "1.0.0.1")
+
+    /** The WireGuard app names a tunnel after its file (without .conf): at most 15 of these characters. */
+    val NAME_RULE = Regex("^[A-Za-z0-9_.-]{1,15}$")
+
+    /** The country code when the data centre is not known. */
+    const val UNKNOWN_CC = "CF"
+
+    enum class Format(val title: String) { AMNEZIA("AmneziaVPN"), WIREGUARD("WireGuard ساده") }
+    enum class DnsChoice(val title: String) { STANDARD("1.1.1.1 (استاندارد)"), APP("DNS فعلی برنامه") }
+
+    /** What one export needs: the list, its account, the file format and the DNS inside the files. */
+    data class Spec(val category: Category, val wg: WarpWg, val format: Format, val dns: List<String>)
+
+    /** One server of the export: its endpoint and the data centre it reached (blank when not known). */
+    data class Server(val endpoint: String, val colo: String = "")
 
     /** Only the lists whose servers speak WireGuard can be exported. */
     fun exportable(c: Category): Boolean = c.proto == Proto.WG
 
-    /** «KankiWarp-WG-20261203-1830.zip», or «KankiWarp-Z-…» for the team's list. */
-    fun zipName(c: Category, at: LocalDateTime): String =
-        "KankiWarp-${if (c.route == Route.ZERO_TRUST) "Z" else "WG"}-${STAMP.format(at)}.zip"
+    /** The format of the tab the sheet is opened from: Amnezia when that list connects with Amnezia. */
+    fun defaultFormat(o: Options, c: Category): Format =
+        if ((if (c.gamer) o.gameTransport else o.transport) == Transport.AMNEZIA) Format.AMNEZIA else Format.WIREGUARD
+
+    /** «FRA» → «DE», «GYD» → «AZ»; [UNKNOWN_CC] when the data centre is blank or not in [Colos]. */
+    fun countryCode(colo: String): String =
+        Colos.COUNTRY[colo.trim().uppercase()]?.takeIf { it.matches(Regex("[A-Z]{2}")) } ?: UNKNOWN_CC
+
+    private fun protoTag(f: Format) = if (f == Format.AMNEZIA) "Amnezia" else "WG"
+
+    /** «DE-WG-1.conf», «DE-Z-Amnezia-10.conf»: row [i] (from 0), country [cc]. */
+    fun confName(i: Int, cc: String, z: Boolean, format: Format): String =
+        "$cc-${if (z) "Z-" else ""}${protoTag(format)}-${i + 1}.conf"
 
     /**
-     * The file inside the ZIP: «kw01-awg.conf». WireGuard names a tunnel after its file and takes at
-     * most 15 characters of [A-Za-z0-9_=+.-], so the endpoint stays inside the file, not in its name.
+     * «KankiWarp-DE-Amnezia-20261204-1830.zip» (one country), «KankiWarp-MIX-WG-…» (several), or
+     * «KankiWarp-Z-WG-…» for the team's list.
      */
-    fun confName(i: Int, amnezia: Boolean): String = "kw%02d-%s.conf".format(i + 1, if (amnezia) "awg" else "wg")
+    fun zipName(c: Category, format: Format, servers: List<Server>, at: LocalDateTime): String {
+        val where = when {
+            c.route == Route.ZERO_TRUST -> "Z"
+            else -> servers.map { countryCode(it.colo) }.distinct().singleOrNull() ?: "MIX"
+        }
+        return "KankiWarp-$where-${protoTag(format)}-${STAMP.format(at)}.zip"
+    }
 
-    /** The configs, at most [MAX], the endpoints in the order given (doubles dropped). */
-    fun confs(spec: Spec, endpoints: List<String>): List<Pair<String, String>> {
+    /** One .conf, exactly as AmneziaVPN ([Format.AMNEZIA]) or the WireGuard app reads it. */
+    fun render(wg: WarpWg, endpoint: String, format: Format, dns: List<String>): String = buildString {
+        appendLine("[Interface]")
+        appendLine("PrivateKey = ${wg.privateKey}")
+        appendLine("Address = " + listOfNotNull(
+            wg.ipv4.takeIf { it.isNotBlank() }?.let { it.substringBefore('/') + "/32" },
+            wg.ipv6.takeIf { it.isNotBlank() }?.let { it.substringBefore('/') + "/128" },
+        ).joinToString(", "))
+        appendLine("DNS = " + dns.joinToString(", "))
+        appendLine("MTU = $MTU")
+        if (format == Format.AMNEZIA) {
+            appendLine("Jc = $JC")
+            appendLine("Jmin = $JMIN")
+            appendLine("Jmax = $JMAX")
+            appendLine("S1 = 0")
+            appendLine("S2 = 0")
+            for (n in 1..4) appendLine("H$n = $n")
+        }
+        appendLine()
+        appendLine("[Peer]")
+        appendLine("PublicKey = ${wg.peerKey}")
+        appendLine("AllowedIPs = 0.0.0.0/0, ::/0")
+        appendLine("Endpoint = $endpoint")
+        appendLine("PersistentKeepalive = 25")
+    }
+
+    /** The configs, at most [MAX], the servers in the order given (doubles and other pools' addresses dropped). */
+    fun confs(spec: Spec, servers: List<Server>): List<Pair<String, String>> {
         require(exportable(spec.category)) { "${spec.category.key} is not a WireGuard list" }
-        return endpoints.distinct().take(MAX).mapIndexed { i, ep ->
-            confName(i, spec.amnezia) to spec.wg.config(ep, spec.amnezia, spec.mtu, spec.dns, spec.junk)
+        val z = spec.category.route == Route.ZERO_TRUST
+        return servers.distinctBy { it.endpoint }.filter { spec.category.allows(it.endpoint) }.take(MAX).mapIndexed { i, s ->
+            confName(i, countryCode(s.colo), z, spec.format) to render(spec.wg, s.endpoint, spec.format, spec.dns)
         }
     }
 
@@ -63,17 +130,16 @@ object ConfExport {
     }
 
     /**
-     * The settings [c] connects with: its account (the team's for «مسیر Z»), Amnezia or plain WireGuard
-     * as the user has it, the user's DNS and MTU. Null when that account is not on this phone yet.
+     * The settings [c] is exported with: its account (the team's for «مسیر Z»), [format], and the DNS
+     * of [dns] (1.1.1.1, or the one the app uses now: Shecan Pro, Electro, the user's…). Null when that
+     * account is not on this phone yet.
      */
-    fun specFor(ctx: Context, o: Options, c: Category): Spec? {
+    fun specFor(ctx: Context, o: Options, c: Category, format: Format = defaultFormat(o, c), dns: DnsChoice = DnsChoice.STANDARD): Spec? {
         if (!exportable(c)) return null
         val file = if (c.route == Route.ZERO_TRUST) ZeroTrust.team(ctx)?.let { ZeroTrust.wgName(it) } ?: return null else Kanki.WG
         val wg = WarpWg.load(File(Kanki.dir(ctx), file)) ?: return null
-        val t = if (c.gamer) o.gameTransport else o.transport
-        val amnezia = t == Transport.AMNEZIA
-        val mtu = maxOf(Options.TUN_MIN, o.mtuFor(if (amnezia) Transport.AMNEZIA else Transport.WIREGUARD))
-        return Spec(c, wg, amnezia, Kanki.dnsFor(ctx, o), mtu, if (c.gamer) o.gameJunk else GameJunk.NORMAL)
+        val servers = if (dns == DnsChoice.STANDARD) STANDARD_DNS else Kanki.dnsFor(ctx, o).ifEmpty { STANDARD_DNS }
+        return Spec(c, wg, format, servers)
     }
 
     /** Where it was saved: the Uri to share and the path the user sees. */

@@ -35,9 +35,9 @@ class ReleaseEighteenTwoTest {
         val t = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.H3, fast = false, seedIp = "162.159.197.77", rnd = Random(2))
         assertEquals(1778, t.size)
         assertEquals(254 * 7, t.toSet().size)
-        for (p in EndpointPools.H3_PORTS) assertEquals(254, t.count { it.endsWith(":$p") })
+        for (p in EndpointPools.MASQUE_PORTS) assertEquals(254, t.count { it.endsWith(":$p") })
         // assigned_endpoint first, then .1 to .32, every port of each
-        assertEquals(EndpointPools.H3_PORTS.map { "162.159.197.77:$it" }, t.take(7))
+        assertEquals(EndpointPools.MASQUE_PORTS.map { "162.159.197.77:$it" }, t.take(7))
         val head = t.take(33 * 7)
         assertEquals((listOf(77) + (1..32)).map { "162.159.197.$it" }.toSet(), ips(head))
         assertTrue(t.all { Category.GAME_Z_H3.allows(it) })
@@ -52,20 +52,20 @@ class ReleaseEighteenTwoTest {
         }
         val any = wg.filter { it.startsWith("188.114.") }
         assertEquals(4 * 254, ips(any).size) // every address of 188.114.96.0/22
-        assertEquals(EndpointPools.ANYCAST_PORTS.toSet(), ports(any)) // and every official anycast port
+        assertEquals(EndpointPools.WG_PORTS.toSet(), ports(any)) // and only the four WireGuard ports
         assertTrue(wg.all { Category.NORMAL_WG.allows(it) })
         // the pools take turns: a scan stopped early has touched all three
         val early = wg.take(30)
         assertTrue(early.any { it.startsWith("162.159.192.") } && early.any { it.startsWith("162.159.195.") } && early.any { it.startsWith("188.114.") })
 
-        EndpointPools.masque199Verified = false
         val h3 = EndpointPools.scanTargets(Route.PERSONAL, Proto.H3, fast = false, rnd = Random(4))
         assertEquals(254 * 7, h3.size)
-        assertEquals(EndpointPools.H3_PORTS.toSet(), ports(h3))
+        assertEquals(EndpointPools.MASQUE_PORTS.toSet(), ports(h3))
         assertTrue(h3.all { it.startsWith("162.159.198.") })
         val h2 = EndpointPools.scanTargets(Route.PERSONAL, Proto.H2, fast = false, rnd = Random(5))
-        assertEquals(254, h2.size)
-        assertTrue(h2.all { it.startsWith("162.159.198.") && it.endsWith(":443") })
+        assertEquals(254 * 7, h2.size)
+        assertEquals(EndpointPools.MASQUE_PORTS.toSet(), ports(h2))
+        assertTrue(h2.all { it.startsWith("162.159.198.") })
     }
 
     @Test fun aQuickScanKeepsEveryOfficialPort() {
@@ -79,16 +79,15 @@ class ReleaseEighteenTwoTest {
         val zh3 = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.H3, fast = true, seedIp = null, rnd = Random(7))
         assertEquals(36 * 7, zh3.size) // 252 probes: .1 to .36 on all seven ports
         assertEquals((1..36).map { "162.159.197.$it" }.toSet(), ips(zh3))
-        for (p in EndpointPools.H3_PORTS) assertEquals(36, zh3.count { it.endsWith(":$p") })
+        for (p in EndpointPools.MASQUE_PORTS) assertEquals(36, zh3.count { it.endsWith(":$p") })
 
         val wg = EndpointPools.scanTargets(Route.PERSONAL, Proto.WG, fast = true, rnd = Random(8))
-        assertEquals(EndpointPools.WG_PORTS.toSet() + EndpointPools.ANYCAST_PORTS, ports(wg))
-        for (s in 96..99) assertEquals(EndpointPools.ANYCAST_PORTS.toSet(), ports(wg.filter { it.startsWith("188.114.$s.") }))
+        assertEquals(EndpointPools.WG_PORTS.toSet(), ports(wg))
+        for (s in 96..99) assertEquals(EndpointPools.WG_PORTS.toSet(), ports(wg.filter { it.startsWith("188.114.$s.") }))
         assertTrue(wg.all { Category.NORMAL_WG.allows(it) })
     }
 
     @Test fun noPoolEverLendsAnAddressToAnotherList() {
-        EndpointPools.masque199Verified = false
         for (c in Category.entries) for (fast in listOf(true, false)) {
             val t = EndpointPools.scanTargets(c.route, c.proto, fast, rnd = Random(9))
             assertTrue(c.key, t.all { c.allows(it) })
@@ -277,7 +276,6 @@ class ReleaseEighteenTwoTest {
     }
 
     @Test fun aFileOfAnotherPoolNeverMixesIn() {
-        EndpointPools.masque199Verified = false
         val file = listOf("162.159.198.1:443", "162.159.198.2:8443", "162.159.197.3:443", "162.159.193.4:2408",
             "162.159.192.5:2408", "188.114.97.3:1002", "162.159.197.6:2408", "[2606:4700::1]:443", "8.8.8.8:53")
         val (inside, outside) = IpTest.splitForCategory(Category.GAME_Z_H3, file)

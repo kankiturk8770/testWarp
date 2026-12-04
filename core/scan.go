@@ -54,18 +54,14 @@ type ScanHit struct {
 	Proven bool   `json:"proven,omitempty"`
 }
 
-// The ranges and ports Cloudflare's WARP gateways answer on (public, from the WARP client's
-// own configuration and what scans of these ranges show).
+// The default pools (the personal WARP account's; the app sends each scan its own pool in
+// Prefixes/Ports, the Zero Trust ones 162.159.193.0/24 and 162.159.197.0/24 included). A scan never
+// leaves the pool it was given: WireGuard never wanders into MASQUE's range, nor the other way.
 var (
-	ScanPrefixesWG = []string{"162.159.192", "162.159.195", "188.114.96", "188.114.97", "188.114.98", "188.114.99",
-		"162.159.193", "162.159.198", "162.159.199", "162.159.196", "162.159.197", "162.159.204"}
-	ScanPortsWG = []int{2408, 500, 1701, 4500, 854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942,
-		943, 945, 946, 955, 968, 987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1843, 2371,
-		2506, 3138, 3476, 3581, 3854, 4177, 4198, 4233, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319,
-		8742, 8854, 8886, 443, 8443}
-	ScanPrefixesMasque = []string{"162.159.198", "162.159.199", "162.159.192", "162.159.195", "162.159.196", "162.159.193",
-		"162.159.197", "162.159.204"}
-	ScanPortsMasque = []int{443, 500, 1701, 4500, 4443, 8443, 8095}
+	ScanPrefixesWG     = []string{"162.159.192.0/24", "162.159.195.0/24", "188.114.96.0/22"}
+	ScanPortsWG        = []int{2408, 500, 1701, 4500}
+	ScanPrefixesMasque = []string{"162.159.198.0/24"}
+	ScanPortsMasque    = []int{443, 500, 1701, 4500, 4443, 8443, 8095}
 	// WARP's IPv6 gateways
 	ScanV6 = []string{"2606:4700:103::1", "2606:4700:103::2", "2606:4700:d0::a29f:c001", "2606:4700:d1::a29f:c001"}
 )
@@ -176,7 +172,7 @@ func scanTargets(r ScanReq, n int) ([]netip.AddrPort, error) {
 	if len(ports) == 0 {
 		ports = map[bool][]int{true: ScanPortsWG, false: ScanPortsMasque}[r.Kind == "wg"]
 	}
-	if r.Kind == "h2" {
+	if r.Kind == "h2" && len(r.Ports) == 0 {
 		ports = []int{443}
 	}
 	var nets []netip.Prefix
@@ -199,8 +195,17 @@ func scanTargets(r ScanReq, n int) ([]netip.AddrPort, error) {
 			out = append(out, a)
 		}
 	}
+	inPool := func(a netip.Addr) bool {
+		for _, pf := range nets {
+			if pf.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
 	for _, t := range r.Targets {
-		if a, err := netip.ParseAddrPort(strings.TrimSpace(t)); err == nil {
+		// an IPv4 target outside the scan's own pool is never probed (the pools stay apart)
+		if a, err := netip.ParseAddrPort(strings.TrimSpace(t)); err == nil && (!a.Addr().Is4() || inPool(a.Addr())) {
 			add(a)
 		}
 	}

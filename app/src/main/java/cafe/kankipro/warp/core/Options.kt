@@ -110,8 +110,6 @@ data class Options(
     val proxy: String = "",
     /** the API's handshake cut and hidden (ECH) like the tunnel's */
     val apiShield: Boolean = false,
-    /** a DNS of the user's: its /24 (or 10.202.0.0/16) leaves outside the tunnel (game sanctions), IPv6 off */
-    val dnsDirect: Boolean = true,
 ) {
     /**
      * The MTU our core's tunnel uses for [t]: the user's own when set, else 1280. Inside two layers
@@ -149,7 +147,7 @@ data class Options(
         .put("frag", frag.name).put("noize", noize.name).put("sni", sni.name).put("ech", ech).put("quicV2", quicV2)
         .put("gameJunk", gameJunk.name).put("v", VERSION)
         .put("fragMode", fragMode.name).put("tlsPrint", tlsPrint.name).put("doh", doh).put("exitAllow", exitAllow)
-        .put("proxy", proxy).put("apiShield", apiShield).put("dnsDirect", dnsDirect)
+        .put("proxy", proxy).put("apiShield", apiShield)
         .toString()
 
     companion object {
@@ -190,7 +188,6 @@ data class Options(
                     exitAllow = j.optString("exitAllow", ""),
                     proxy = j.optString("proxy", ""),
                     apiShield = j.optBoolean("apiShield", false),
-                    dnsDirect = j.optBoolean("dnsDirect", true),
                 )
             } catch (_: Exception) {
                 Options()

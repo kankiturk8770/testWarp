@@ -37,7 +37,7 @@ import cafe.kankipro.warp.core.DnsStore
 import cafe.kankipro.warp.core.EndpointStore
 import cafe.kankipro.warp.core.NetKind
 import cafe.kankipro.warp.core.PrivateDns
-import cafe.kankipro.warp.core.SplitTunnelRoutes
+import cafe.kankipro.warp.core.DnsRouting
 import cafe.kankipro.warp.core.SharedPrefsKv
 
 /**
@@ -48,8 +48,6 @@ import cafe.kankipro.warp.core.SharedPrefsKv
 fun DnsCard(
     selected: String,
     enabled: Boolean,
-    direct: Boolean,
-    onDirect: (Boolean) -> Unit,
     privateDns: String? = null,
     onPick: (String) -> Unit,
 ) {
@@ -58,7 +56,7 @@ fun DnsCard(
     var version by remember { mutableIntStateOf(0) }
     val all = remember(version) { store.all() }
     val chosen = all.firstOrNull { it.id == selected } ?: DnsStore.BUILT_IN[0]
-    val plan = remember(chosen, direct) { SplitTunnelRoutes.plan(chosen, direct) }
+    val plan = remember(chosen) { DnsRouting.plan(chosen) }
     // read again every time the card is drawn: the user may have just come back from the phone's settings
     val pdns = privateDns ?: remember(selected, version) { PrivateDns.mode(ctx) }
     var editing by remember { mutableStateOf<DnsProfile?>(null) }
@@ -102,14 +100,8 @@ fun DnsCard(
                 Box16(on)
             }
         }
-        if (!chosen.isBuiltIn) {
-            Spacer(Modifier.height(4.dp))
-            Toggle("مسیر مستقیم (رفع تحریم بازی)", direct, enabled, onDirect)
-        }
-        if (plan.active) {
-            Text(ltr(plan.excluded.joinToString("  ")), style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.ok)
-            Text("این آدرس‌ها مستقیم از اینترنت خود گوشی می‌روند؛ بقیه (بازی هم) داخل تونل. IPv6 خاموش.",
-                style = T.small.copy(fontSize = 11.sp), color = K.rose)
+        if (!plan.ipv6) {
+            Text(DnsRouting.TUNNEL_NOTE, style = T.small.copy(fontSize = 11.sp), color = K.ok)
         }
         if (chosen.id != DnsStore.DEFAULT_ID && chosen.id != "adguard" && PrivateDns.blocks(pdns)) {
             Spacer(Modifier.height(4.dp))

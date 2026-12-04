@@ -87,7 +87,7 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
         Spacer(Modifier.height(14.dp))
 
         Fold("DNS", Ic.globe, K.gold, "${dns.name} · ${options.ip.title}${if (options.doh) " · DoH" else ""}", open and DNS != 0, { toggle(DNS) }) {
-            DnsCard(options.dnsId, on, options.dnsDirect, { onOptions(options.copy(dnsDirect = it)) }) { onOptions(options.copy(dnsId = it)) }
+            DnsCard(options.dnsId, on) { onOptions(options.copy(dnsId = it)) }
             Spacer(Modifier.height(10.dp))
             Section("نوع آی‌پی") { Choice(IpFamily.entries, options.ip, { it.title }, on) { onOptions(options.copy(ip = it)) } }
             Toggle("DNS رمزشده (DoH) داخل تونل", options.doh, on) { onOptions(options.copy(doh = it)) }

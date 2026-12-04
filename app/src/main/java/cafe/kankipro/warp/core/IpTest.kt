@@ -140,16 +140,6 @@ object IpTest {
 
     // ------------------------------------------------------------ pure parts (tested)
 
-    fun randomTargets(prefixes: List<String>, ports: List<Int>, n: Int, rnd: Random): List<String> {
-        val ranges = prefixes.shuffled(rnd)
-        val out = LinkedHashSet<String>()
-        var guard = 0
-        while (out.size < n && guard++ < n * 30) {
-            out += "${ranges.random(rnd)}.${rnd.nextInt(1, 255)}:${ports.random(rnd)}"
-        }
-        return out.toList().shuffled(rnd)
-    }
-
     private val V4 = Regex("""(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?:\s*:\s*(\d{1,5}))?(?![\d.])""")
     private val V6 = Regex("""\[([0-9A-Fa-f:.]{2,45})]\s*:\s*(\d{1,5})(?!\d)""")
     private const val FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
@@ -408,7 +398,7 @@ object IpTest {
     private suspend fun probeOne(scan: ScanJob, wg: WarpWg?, junk: GameJunk, ep: String): Int? = when (scan.proto) {
         Proto.WG -> Scanner.wgHandshake(wg!!.config(ep, scan.disguise, junk = junk), ep, Scanner.PROBE_TIMEOUT_MS, Scanner.WG_STAGE1_GAP_MS)
         Proto.H3 -> Scanner.quicProbe(ep, Scanner.PROBE_TIMEOUT_MS)
-        Proto.H2 -> H2Scan.handshake(ep.substringBeforeLast(':'), Scanner.PROBE_TIMEOUT_MS)
+        Proto.H2 -> H2Scan.handshake(ep.substringBeforeLast(':'), ep.substringAfterLast(':').toInt(), Scanner.PROBE_TIMEOUT_MS)
     }
 
     /** The scan's account: the team's for «مسیر Z» (its MASQUE certificate for H3), the personal one otherwise. */
@@ -469,7 +459,7 @@ object IpTest {
         // ---- stage 3: our core's real tunnel to the best ones; MASQUE's refused ones blacklisted
         val (checked, black) = if (halt() || p.verify <= 0) emptyMap<String, String>() to emptySet() else {
             progress { it.copy(stage = 3, done = 0, total = minOf(p.verify, ranked.size), stageStartMs = System.currentTimeMillis()) }
-            verify(ctx, scan, o, ranked, p.verify, !scan.fast, halt, progress)
+            verify(ctx, scan, o, ranked, p.verify, halt, progress)
         }
         ranked = ranked.filter { it.endpoint !in black }
         val store = EndpointStore.of(ctx)
@@ -503,10 +493,9 @@ object IpTest {
     /**
      * Stage 3: our core's real tunnel to the best of [ranked], one after another, until [count] carried
      * a request (MASQUE goes on past refused ones, up to three times as many tries). The colo of each
-     * that did, and the MASQUE gateways it refused (blacklisted). [try199]: a full personal MASQUE scan
-     * also checks whether 162.159.199.x takes this key.
+     * that did, and the MASQUE gateways it refused (blacklisted).
      */
-    private suspend fun verify(ctx: Context, scan: ScanJob, o: Options, ranked: List<WgScan.Hit>, count: Int, try199: Boolean, halt: () -> Boolean,
+    private suspend fun verify(ctx: Context, scan: ScanJob, o: Options, ranked: List<WgScan.Hit>, count: Int, halt: () -> Boolean,
                                progress: ((State) -> State) -> Unit): Pair<Map<String, String>, Set<String>> {
         val checked = LinkedHashMap<String, String>()
         val black = LinkedHashSet<String>()
@@ -544,15 +533,6 @@ object IpTest {
             }
             progress { it.copy(done = tried.coerceAtMost(it.total), verified = checked.size, blacklisted = black.size) }
         }
-        // 162.159.199.x joins MASQUE's pool only once our core carried a request through it with this key
-        if (masque && try199 && scan.route == Route.PERSONAL && !EndpointPools.masque199Verified && !halt()) {
-            val probe199 = "${EndpointPools.MASQUE_199}.1:443"
-            val r = Kanki.probe(ctx, file!!, kind, probe199, null, timeoutS = 12)
-            if (r != null && r.colo.isNotBlank()) {
-                Prefs.setMasque199(ctx, true)
-                Engine.note("scan ${scan.label}: $probe199 → ${r.colo}: 162.159.199.0/24 verified with the MASQUE key; added to the MASQUE pool")
-            } else Engine.note("scan ${scan.label}: $probe199 not verified (${Kanki.lastProbeError}); 199.x stays out of the pool")
-        }
         return checked to black
     }
 
@@ -579,7 +559,7 @@ object IpTest {
             "import ${c.key}@${n.key}: ${list.size} tested in ${Scanner.ROUNDS} rounds; none healthy (loss ≤ ${EndpointStore.MAX_LOSS}%)")
         val (checked, black) = if (stopped()) emptyMap<String, String>() to emptySet() else {
             progress { it.copy(stage = 3, done = 0, total = minOf(Scanner.VERIFY_FULL, healthy.size), stageStartMs = System.currentTimeMillis()) }
-            verify(ctx, scan, o, healthy, Scanner.VERIFY_FULL, false, ::stopped, progress)
+            verify(ctx, scan, o, healthy, Scanner.VERIFY_FULL, ::stopped, progress)
         }
         healthy = withCities(healthy.filter { it.endpoint !in black }, checked, emptyMap())
         val store = EndpointStore.of(ctx)

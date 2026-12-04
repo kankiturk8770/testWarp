@@ -46,44 +46,32 @@ data class Pool(val cidr: String, val ports: List<Int>) {
  * MASQUE_CIDRS_V4) and narrowed to the ranges each account's gateways answer on.
  */
 object EndpointPools {
+    /** WireGuard / Amnezia: the same four ports on every range, the personal account's and the team's. */
     val WG_PORTS = listOf(2408, 500, 1701, 4500)
+    /** MASQUE (H3 and H2): the same seven ports, the personal account's and the team's. */
+    val MASQUE_PORTS = listOf(443, 500, 1701, 4500, 4443, 8443, 8095)
 
-    /** The ports Cloudflare's anycast WireGuard range answers on (the core's WG_PORTS). */
-    val ANYCAST_PORTS = listOf(
-        854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942, 943, 945, 946, 955, 968, 987,
-        995, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1701, 1843, 2371, 2408, 2506, 3138, 3476, 3581,
-        3854, 4177, 4198, 4233, 4500, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742, 8854, 8886,
-    )
-
-    val H3_PORTS = listOf(443, 500, 1701, 4500, 4443, 8443, 8095)
-    val H2_PORTS = listOf(443)
-
-    private val PERSONAL_WG = listOf(
+    /**
+     * The four pools, nothing else and never mixed: an address of one is refused by the others in
+     * the scanner, the saved lists, a .txt import and an export alike.
+     *  - personal WireGuard / Amnezia (normal and gamer): 162.159.192.0/24, 162.159.195.0/24, 188.114.96.0/22;
+     *  - personal MASQUE H3 / H2 (normal and gamer): 162.159.198.0/24;
+     *  - Zero Trust (route Z) WireGuard / Amnezia: 162.159.193.0/24;
+     *  - Zero Trust (route Z) MASQUE H3: 162.159.197.0/24.
+     */
+    val PERSONAL_WG = listOf(
         Pool("162.159.192.0/24", WG_PORTS),
         Pool("162.159.195.0/24", WG_PORTS),
-        Pool("188.114.96.0/22", ANYCAST_PORTS),
+        Pool("188.114.96.0/22", WG_PORTS),
     )
-    private val PERSONAL_H3 = listOf(Pool("162.159.198.0/24", H3_PORTS))
-    private val PERSONAL_H2 = listOf(Pool("162.159.198.0/24", H2_PORTS))
-    private val ZT_WG = listOf(Pool("162.159.193.0/24", WG_PORTS))
-    private val ZT_H3 = listOf(Pool("162.159.197.0/24", H3_PORTS))
-    private val ZT_H2 = listOf(Pool("162.159.197.0/24", H2_PORTS))
+    val PERSONAL_MASQUE = listOf(Pool("162.159.198.0/24", MASQUE_PORTS))
+    val ZT_WG = listOf(Pool("162.159.193.0/24", WG_PORTS))
+    val ZT_MASQUE = listOf(Pool("162.159.197.0/24", MASQUE_PORTS))
 
-    /** 162.159.199.0/24: MASQUE too, but only once our core has really carried a request through one of its gateways with the account's key. */
-    val MASQUE_199 = "162.159.199"
-    private val EXTRA_H3 = Pool("162.159.199.0/24", H3_PORTS)
-    private val EXTRA_H2 = Pool("162.159.199.0/24", H2_PORTS)
-
-    /** Set (from the saved flag, Prefs) once a 199.x gateway passed our core's check with the MASQUE key. */
-    @Volatile var masque199Verified: Boolean = false
-
+    /** The pool of [route] and [proto]; route Z has no MASQUE H2, so none. */
     fun pools(route: Route, proto: Proto): List<Pool> = when (route) {
-        Route.PERSONAL -> when (proto) {
-            Proto.WG -> PERSONAL_WG
-            Proto.H3 -> if (masque199Verified) PERSONAL_H3 + EXTRA_H3 else PERSONAL_H3
-            Proto.H2 -> if (masque199Verified) PERSONAL_H2 + EXTRA_H2 else PERSONAL_H2
-        }
-        Route.ZERO_TRUST -> when (proto) { Proto.WG -> ZT_WG; Proto.H3 -> ZT_H3; Proto.H2 -> ZT_H2 }
+        Route.PERSONAL -> if (proto == Proto.WG) PERSONAL_WG else PERSONAL_MASQUE
+        Route.ZERO_TRUST -> when (proto) { Proto.WG -> ZT_WG; Proto.H3 -> ZT_MASQUE; Proto.H2 -> emptyList() }
     }
 
     /** Whether [endpoint] («ip:port») is one this route and tunnel may use. */
@@ -109,6 +97,7 @@ object EndpointPools {
     /** The same balanced draw over [pools] (a route's pools, maybe narrowed to the ports that answered). */
     fun stratified(pools: List<Pool>, n: Int, seedIp: String? = null, rnd: Random = Random(System.nanoTime())): List<String> {
         val out = LinkedHashSet<String>()
+        if (pools.isEmpty()) return emptyList()
         if (!seedIp.isNullOrBlank() && runCatching { ipToLong(seedIp) }.isSuccess) {
             val ports = pools.firstOrNull { it.contains(seedIp) }?.ports ?: pools.first().ports
             for (p in ports) if (out.size < n) out += "$seedIp:$p"
@@ -145,13 +134,13 @@ object EndpointPools {
     /**
      * Every target of one scan, every official port of every pool always in it (0.18.1's stage 0
      * dropped ports that did not answer a few base addresses at once, and with them healthy gateways):
-     *  - full, a single /24 (162.159.192/193/195/197/198/199): all 254 addresses × every port, the
+     *  - full, a single /24 (162.159.192/193/195/197/198): all 254 addresses × every port, the
      *    account's gateway ([seedIp]) first, for MASQUE then .1 to .[PRIORITY_TAILS];
-     *  - full, the anycast /22 (188.114.96.0/22): every one of its 1016 addresses once, the official
-     *    anycast ports dealt in turn, so every address and every port is covered;
+     *  - full, the /22 (188.114.96.0/22): every one of its 1016 addresses once, the pool's ports
+     *    dealt in turn, so every address and every port is covered;
      *  - quick, MASQUE: .1 to .[QUICK_MASQUE_TAILS] (after the account's own) × every port;
      *  - quick, WireGuard /24: [QUICK_WG_IPS] spread addresses × every port;
-     *  - quick, the anycast /22: every port on one address of each of its /24s.
+     *  - quick, the /22: every port on one address of each of its /24s.
      * The account's targets first, then the pools take turns, so a scan stopped early has touched all of them.
      */
     fun scanTargets(route: Route, proto: Proto, fast: Boolean, seedIp: String? = null, rnd: Random = Random(System.nanoTime())): List<String> =
@@ -189,7 +178,7 @@ object EndpointPools {
         }
     }
 
-    /** The anycast /22: nothing goes first; full: every address once with the ports in turn; quick: every port once per /24. */
+    /** The /22: nothing goes first; full: every address once with the ports in turn; quick: every port once per /24. */
     private fun wide(pool: Pool, fast: Boolean, rnd: Random): Pair<List<String>, List<String>> {
         val ports = pool.ports.shuffled(rnd)
         if (fast) {
@@ -226,10 +215,10 @@ object EndpointPools {
         val ip = endpoint.substringBeforeLast(':')
         if (ip.startsWith("[")) return "IPv6"
         return when {
-            pools(Route.ZERO_TRUST, Proto.WG).any { it.contains(ip) } -> "استخر WG مسیر Z"
-            pools(Route.ZERO_TRUST, Proto.H3).any { it.contains(ip) } -> "استخر Masque مسیر Z"
+            ZT_WG.any { it.contains(ip) } -> "استخر WG مسیر Z"
+            ZT_MASQUE.any { it.contains(ip) } -> "استخر Masque مسیر Z"
             PERSONAL_WG.any { it.contains(ip) } -> "استخر WG عادی"
-            (PERSONAL_H3 + EXTRA_H3).any { it.contains(ip) } -> "استخر Masque عادی"
+            PERSONAL_MASQUE.any { it.contains(ip) } -> "استخر Masque عادی"
             else -> "بیرون از استخرهای WARP"
         }
     }

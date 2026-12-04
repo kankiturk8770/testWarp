@@ -118,10 +118,9 @@ class PhaseThreeTest {
         assertEquals(listOf("162.159.198.2:443"), st.list(Category.NORMAL_H3, NetKind.WIFI).map { it.endpoint })
         assertTrue(st.reserve(Category.NORMAL_H3, NetKind.WIFI).isEmpty())
         // the base addresses (.1–.32) of the pool come first, on every port
-        EndpointPools.masque199Verified = false
         val first = EndpointPools.scanTargets(Route.PERSONAL, Proto.H3, fast = false, seedIp = "162.159.198.2", rnd = kotlin.random.Random(1)).take(32 * 7)
-        assertTrue(first.containsAll(EndpointPools.H3_PORTS.map { "162.159.198.1:$it" }))
-        assertTrue(first.containsAll(EndpointPools.H3_PORTS.map { "162.159.198.32:$it" }))
+        assertTrue(first.containsAll(EndpointPools.MASQUE_PORTS.map { "162.159.198.1:$it" }))
+        assertTrue(first.containsAll(EndpointPools.MASQUE_PORTS.map { "162.159.198.32:$it" }))
         assertTrue(first.none { it.startsWith("162.159.198.33:") })
     }
 
@@ -131,7 +130,7 @@ class PhaseThreeTest {
         val st = EndpointStore(MapKv())
         val c = Category.GAME_NORMAL_WG
         val hits = (1..70).map { WgScan.Hit("162.159.192.$it:2408", 40 + it, 2, if (it % 10 == 0) 40 else 0) }
-        val alive = (100..250).map { ReserveHit("188.114.97.${it - 99}:1002", 100 + it, "") }
+        val alive = (100..250).map { ReserveHit("188.114.97.${it - 99}:4500", 100 + it, "") }
         val top = st.save(c, NetKind.WIFI, hits, alive)
         assertEquals(EndpointStore.TOP, top.size)
         assertTrue(top.all { it.lossPct <= EndpointStore.MAX_LOSS })
@@ -194,27 +193,23 @@ class PhaseThreeTest {
         val wg = "162.159.192.5:2408"; val wg195 = "162.159.195.5:500"; val any = "188.114.97.3:1002"
         val z = "162.159.193.10:2408"; val h3 = "162.159.198.1:8443"; val h2 = "162.159.198.1:443"; val zh3 = "162.159.197.1:443"
         val e199 = "162.159.199.1:443"
-        EndpointPools.masque199Verified = false
         for (c in listOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG)) {
-            assertTrue(c.allows(wg) && c.allows(wg195) && c.allows(any))
+            assertTrue(c.allows(wg) && c.allows(wg195) && c.allows("188.114.97.3:2408"))
+            assertFalse("the /22 only on the four WireGuard ports", c.allows(any))
             assertFalse(c.allows(z) || c.allows(h3) || c.allows(zh3))
         }
         for (c in listOf(Category.NORMAL_H3, Category.GAME_NORMAL_H3)) {
             assertTrue(c.allows(h3) && c.allows(h2))
             assertFalse(c.allows(wg) || c.allows(z) || c.allows(zh3) || c.allows(e199) || c.allows("162.159.198.1:2408"))
         }
-        assertTrue(Category.NORMAL_H2.allows(h2))
-        assertFalse(Category.NORMAL_H2.allows(h3) || Category.NORMAL_H2.allows(zh3))
+        assertTrue(Category.NORMAL_H2.allows(h2) && Category.NORMAL_H2.allows(h3))
+        assertFalse(Category.NORMAL_H2.allows(zh3) || Category.NORMAL_H2.allows(e199))
         assertTrue(Category.GAME_Z_WG.allows(z))
         assertFalse(Category.GAME_Z_WG.allows(wg) || Category.GAME_Z_WG.allows(any))
         assertTrue(Category.GAME_Z_H3.allows(zh3))
         assertFalse(Category.GAME_Z_H3.allows(h3) || Category.GAME_Z_H3.allows(e199))
-        // 199.x only after a real MASQUE check, and never for Z
-        EndpointPools.masque199Verified = true
-        try {
-            assertTrue(Category.NORMAL_H3.allows(e199) && Category.NORMAL_H2.allows(e199))
-            assertFalse(Category.GAME_Z_H3.allows(e199))
-        } finally { EndpointPools.masque199Verified = false }
+        // 199.x is in no pool at all
+        assertTrue(Category.entries.none { it.allows(e199) })
         // each scan writes to its own list
         assertEquals(Category.NORMAL_WG, ScanJob.normal(Proto.WG, Transport.AMNEZIA, true).category)
         assertEquals(Category.NORMAL_H3, ScanJob.normal(Proto.H3, Transport.AMNEZIA, true).category)
@@ -357,10 +352,10 @@ class PhaseThreeTest {
         assertNotNull(DnsStore.problem("x", "256.1.1.1", ""))
         assertNotNull(DnsStore.problem("x", "9.9.9.9", "2001:::1"))
         assertNotNull(DnsStore.problem("x", "9.9.9.9", "9.9.9.9"))
-        assertEquals(listOf("Cloudflare", "AdGuard", "شکن", "الکترو"), DnsStore.BUILT_IN.map { it.name })
+        assertEquals(listOf("Cloudflare", "AdGuard", "شکن حرفه‌ای", "الکترو"), DnsStore.BUILT_IN.map { it.name })
         // the chosen servers go to the core's «dns», the gamer's too
         val shecan = Kanki.config(ctx, Options(dnsId = "shecan"), 9, emptyList()).getJSONArray("dns")
-        assertEquals(listOf("178.22.122.100", "185.51.200.2"), (0 until shecan.length()).map { shecan.getString(it) })
+        assertEquals(listOf("185.51.200.1", "178.22.122.101"), (0 until shecan.length()).map { shecan.getString(it) })
         val mine = DnsStore(SharedPrefsKv.of(ctx)).add("خودم", "9.9.9.9", "149.112.112.112").getOrThrow()
         val g = Kanki.gameConfig(ctx, Options(gamer = true, dnsId = mine.id), 9, emptyList(), Kanki.WG).getJSONArray("dns")
         assertEquals(listOf("9.9.9.9", "149.112.112.112"), (0 until g.length()).map { g.getString(it) })

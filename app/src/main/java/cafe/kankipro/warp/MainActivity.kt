@@ -54,7 +54,6 @@ class MainActivity : ComponentActivity() {
         // opened from Cloudflare's Zero Trust enrolment link: join, in gamer mode, on the settings tab
         val fromLink = zeroTrustLink(intent)
         if (fromLink && !options.gamer) { options = options.copy(gamer = true); Prefs.save(this, options) }
-        Prefs.loadMasque199(applicationContext)
         // every protocol's WARP account now, not when connecting
         lifecycleScope.launch { Engine.prepareAll(applicationContext) }
         setContent {

@@ -22,9 +22,6 @@ import kotlin.random.Random
  * Not yet seen on a phone: if a scan finds nothing, the log line «ip test h3» says so.
  */
 object H3Scan {
-    /** The core's MASQUE ports (prober.rs MASQUE_PORTS). */
-    val PORTS = listOf(443, 500, 1701, 4500, 4443, 8443, 8095)
-
     /** A probe: the packet and our source connection id (the server echoes it as its destination id). */
     class Probe(val packet: ByteArray, val scid: ByteArray)
 

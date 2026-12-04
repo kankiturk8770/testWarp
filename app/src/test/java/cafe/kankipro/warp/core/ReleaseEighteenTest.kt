@@ -99,10 +99,10 @@ class ReleaseEighteenTest {
         val samples = mapOf(
             "162.159.192.5:2408" to setOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG),
             "162.159.195.40:4500" to setOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG),
-            "188.114.97.3:854" to setOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG),
-            "188.114.99.200:8854" to setOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG),
+            "188.114.97.3:500" to setOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG),
+            "188.114.99.200:1701" to setOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG),
             "162.159.198.1:443" to setOf(Category.NORMAL_H3, Category.GAME_NORMAL_H3, Category.NORMAL_H2),
-            "162.159.198.12:8095" to setOf(Category.NORMAL_H3, Category.GAME_NORMAL_H3),
+            "162.159.198.12:8095" to setOf(Category.NORMAL_H3, Category.GAME_NORMAL_H3, Category.NORMAL_H2),
             "162.159.193.10:2408" to setOf(Category.GAME_Z_WG),
             "162.159.197.3:443" to setOf(Category.GAME_Z_H3),
             "162.159.197.3:4443" to setOf(Category.GAME_Z_H3),
@@ -112,11 +112,10 @@ class ReleaseEighteenTest {
         }
         // ports outside each list's own ones
         assertFalse(Category.NORMAL_WG.allows("162.159.192.5:443"))
-        assertFalse(Category.NORMAL_H2.allows("162.159.198.1:8443"))
+        assertFalse(Category.NORMAL_H2.allows("162.159.198.1:2408"))
         assertFalse(Category.GAME_Z_WG.allows("162.159.193.10:854"))
         assertFalse(Category.GAME_Z_H3.allows("162.159.197.3:2408"))
-        // 199.x only once verified with the MASQUE key
-        EndpointPools.masque199Verified = false
+        // 199.x is in no pool
         assertFalse(Category.NORMAL_H3.allows("162.159.199.2:443"))
     }
 
@@ -141,7 +140,7 @@ class ReleaseEighteenTest {
         val st = EndpointStore.of(ctx)
         st.clearCategory(Category.NORMAL_WG, NetKind.WIFI)
         st.save(Category.NORMAL_WG, NetKind.WIFI, listOf(WgScan.Hit("162.159.192.7:2408", 70, 2, 0, "FRA", true, "AWG")))
-        assertEquals(2, st.addUnmeasured(Category.NORMAL_WG, NetKind.WIFI, listOf("162.159.192.9:2408", "188.114.97.3:854", "162.159.192.7:2408")))
+        assertEquals(2, st.addUnmeasured(Category.NORMAL_WG, NetKind.WIFI, listOf("162.159.192.9:2408", "188.114.97.3:500", "162.159.192.7:2408")))
         val list = st.list(Category.NORMAL_WG, NetKind.WIFI)
         assertEquals("162.159.192.7:2408", list.first().endpoint)
         val added = list.drop(1)
@@ -232,7 +231,7 @@ class ReleaseEighteenTest {
     // ------------------------------------------------ DNS
 
     @Test fun theChosenDnsIsTheOnlyOne() {
-        for ((id, want) in listOf("shecan" to listOf("178.22.122.100", "185.51.200.2"), "electro" to listOf("78.157.42.100", "78.157.42.101"))) {
+        for ((id, want) in listOf("shecan" to listOf("185.51.200.1", "178.22.122.101"), "electro" to listOf("78.157.42.100", "78.157.42.101"))) {
             val o = Options(dnsId = id, doh = true)
             assertEquals(want, Kanki.dnsFor(ctx, o))
             val j = Kanki.config(ctx, o, -1, listOf("162.159.198.1:443"))
@@ -253,90 +252,26 @@ class ReleaseEighteenTest {
         assertNull(Kanki.dohFor(listOf("1.1.1.1", "178.22.122.100"), true))
     }
 
-    // ------------------------------------------------ WireGuard ZIP
-
-    private val wg = WarpWg("yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=", "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
-        "172.16.0.2", "2606:4700:110:8a36::2", ByteArray(0))
-
-    @Test fun confsAreRealAndAtMostTen() {
-        val spec = ConfExport.Spec(Category.GAME_NORMAL_WG, wg, amnezia = true, dns = listOf("178.22.122.100", "185.51.200.2"), mtu = 1280, junk = GameJunk.NORMAL)
-        val eps = (1..12).map { "162.159.192.$it:2408" } + "162.159.192.1:2408"
-        val confs = ConfExport.confs(spec, eps)
-        assertEquals(10, confs.size)
-        val (name, text) = confs.first()
-        assertEquals("kw01-awg.conf", name)
-        assertTrue(confs.all { it.first.removeSuffix(".conf").length <= 15 })
-        for (line in listOf("PrivateKey = ${wg.privateKey}", "Address = 172.16.0.2/32, 2606:4700:110:8a36::2/128",
-            "DNS = 178.22.122.100, 185.51.200.2", "MTU = 1280", "PublicKey = ${wg.peerKey}", "AllowedIPs = 0.0.0.0/0, ::/0",
-            "Endpoint = 162.159.192.1:2408", "PersistentKeepalive = 25", "Jc = ${GameJunk.NORMAL.jc}", "Jmin = ${GameJunk.NORMAL.jmin}",
-            "Jmax = ${GameJunk.NORMAL.jmax}", "H1 = 1", "H4 = 4"))
-            assertTrue(line, line in text.lines())
-        assertTrue((1..4).all { n -> text.lines().any { it.startsWith("I$n = ") } })
-        assertFalse(text.contains("1.1.1.1"))
-        // plain WireGuard: no Amnezia keys
-        val plain = ConfExport.confs(spec.copy(amnezia = false), eps.take(1)).single()
-        assertEquals("kw01-wg.conf", plain.first)
-        assertFalse(plain.second.lines().any { it.startsWith("Jc") || it.startsWith("H1") || it.startsWith("I1") })
-    }
-
-    @Test fun theZipHoldsTheConfsAndIsNamedByTheList() {
-        val spec = ConfExport.Spec(Category.GAME_Z_WG, wg, amnezia = false, dns = listOf("1.1.1.1"), mtu = 1280, junk = GameJunk.NORMAL)
-        val confs = ConfExport.confs(spec, (1..15).map { "162.159.193.$it:2408" })
-        val zip = ConfExport.zip(confs)
-        val names = ArrayList<String>()
-        ZipInputStream(ByteArrayInputStream(zip)).use { z ->
-            while (true) {
-                val e = z.nextEntry ?: break
-                names += e.name
-                assertEquals(confs.first { it.first == e.name }.second, z.readBytes().toString(Charsets.UTF_8))
-            }
-        }
-        assertEquals(10, names.size)
-        val at = LocalDateTime.of(2026, 12, 3, 18, 7)
-        assertEquals("KankiWarp-Z-20261203-1807.zip", ConfExport.zipName(Category.GAME_Z_WG, at))
-        assertEquals("KankiWarp-WG-20261203-1807.zip", ConfExport.zipName(Category.NORMAL_WG, at))
-        assertFalse(ConfExport.exportable(Category.NORMAL_H3))
-        assertFalse(ConfExport.exportable(Category.GAME_Z_H3))
-    }
-
-    @Test fun theSpecUsesThisPhonesAccountAndTheUsersDns() {
-        val f = File(Kanki.dir(ctx), Kanki.WG)
-        f.writeText("""{"kind":"wg","private_key":"${wg.privateKey}","peer_public":"${wg.peerKey}","v4":"172.16.0.2","v6":"2606:4700:110:8a36::2"}""")
-        try {
-            val spec = ConfExport.specFor(ctx, Options(dnsId = "electro", transport = Transport.AMNEZIA), Category.NORMAL_WG)
-            assertNotNull(spec)
-            spec!!
-            assertEquals(listOf("78.157.42.100", "78.157.42.101"), spec.dns)
-            assertTrue(spec.amnezia)
-            assertTrue(spec.mtu >= 1280)
-            assertEquals(wg.privateKey, spec.wg.privateKey)
-            ZeroTrust.remove(ctx)
-            assertNull("no team: nothing to export for Z", ConfExport.specFor(ctx, Options(), Category.GAME_Z_WG))
-        } finally {
-            f.delete()
-        }
-    }
-
     // ------------------------------------------------ channel parser
 
     @Test fun theChannelParserFindsEndpointsInAnyPost() {
         val post = """
             🔥 آی‌پی‌های امروز #وارپ
             ✅ 162.159.192.7:2408 پینگ ۸۰
-            ✅ ۱۸۸.۱۱۴.۹۷.۳:۸۵۴ (ایرانسل)
+            ✅ ۱۸۸.۱۱۴.۹۷.۳:۵۰۰ (ایرانسل)
             IPv6 👉 [2606:4700:d0::a29f:c001]:2408
             تکراری: 162.159.192.7:2408
             بد: 300.1.1.1:2408 و 162.159.192.8:70000 و [zz::1]:2408
             text162.159.195.40:4500text
         """.trimIndent()
         val found = IpTest.parseEndpoints(post)
-        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:854", "[2606:4700:d0::a29f:c001]:2408", "162.159.195.40:4500"), found)
+        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:500", "[2606:4700:d0::a29f:c001]:2408", "162.159.195.40:4500"), found)
         // a bare IPv4 only where a port is known (HTTP/2: 443)
         assertEquals(listOf("162.159.198.2:443"), IpTest.parseList("162.159.198.2 فقط", Proto.H2))
         assertTrue(IpTest.parseList("162.159.198.2 فقط", Proto.WG).isEmpty())
         // only the current list's pool is used
         val (inside, outside) = IpTest.splitForCategory(Category.NORMAL_WG, found)
-        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:854", "162.159.195.40:4500"), inside)
+        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:500", "162.159.195.40:4500"), inside)
         assertEquals(1, outside.size)
     }
 }

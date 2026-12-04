@@ -16,8 +16,9 @@ class PhaseOneTest {
     @Test fun eachRouteAndTunnelHasOnlyItsOwnRanges() {
         assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.WG, "162.159.192.5:2408"))
         assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.WG, "162.159.195.200:4500"))
-        assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.WG, "188.114.99.4:8854"))
-        // the anycast ports belong to the anycast range only
+        assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.WG, "188.114.99.4:1701"))
+        assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.WG, "188.114.99.4:8854"))
+        // no other port, on any range
         assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.WG, "162.159.192.5:8854"))
         assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.WG, "188.114.100.1:2408"))
         // no crossing between tunnels or accounts
@@ -25,13 +26,12 @@ class PhaseOneTest {
         assertFalse(EndpointPools.allows(Route.ZERO_TRUST, Proto.WG, "162.159.192.5:2408"))
         assertTrue(EndpointPools.allows(Route.ZERO_TRUST, Proto.WG, "162.159.193.10:2408"))
         assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.H3, "162.159.198.1:8095"))
-        assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.H2, "162.159.198.1:8443"))
+        assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.H2, "162.159.198.1:8443"))
         assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.H2, "162.159.198.1:443"))
         assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.H3, "162.159.197.1:443"))
         assertTrue(EndpointPools.allows(Route.ZERO_TRUST, Proto.H3, "162.159.197.1:4443"))
-        assertTrue(EndpointPools.allows(Route.ZERO_TRUST, Proto.H2, "162.159.197.1:443"))
+        assertFalse(EndpointPools.allows(Route.ZERO_TRUST, Proto.H2, "162.159.197.1:443"))
         assertFalse(EndpointPools.allows(Route.ZERO_TRUST, Proto.H2, "162.159.198.1:443"))
-        assertEquals(53, EndpointPools.ANYCAST_PORTS.size)
         assertEquals(4, Pool("188.114.96.0/22", listOf(1)).subnets.size)
     }
 
@@ -54,9 +54,10 @@ class PhaseOneTest {
         // each of the three ranges gets a third
         val perPool = s.groupBy { ep -> listOf("162.159.192", "162.159.195").firstOrNull { ep.startsWith(it) } ?: "anycast" }
         assertTrue(perPool.values.all { it.size in 195..205 })
-        // every anycast port is in, and evenly: 4 subnets × 53 ports = 212 strata for 200 picks, at most one each
+        // the /22 on WireGuard's four ports, evenly: 4 subnets × 4 ports = 16 strata for 200 picks
         val anycast = s.filter { it.startsWith("188.114.") }
-        assertTrue(anycast.groupBy { it.substringBeforeLast('.') + ":" + it.substringAfterLast(':') }.values.all { it.size == 1 })
+        assertEquals(EndpointPools.WG_PORTS.toSet(), anycast.map { it.substringAfterLast(':').toInt() }.toSet())
+        assertTrue(anycast.groupBy { it.substringBeforeLast('.') + ":" + it.substringAfterLast(':') }.values.map { it.size }.let { it.max() - it.min() <= 1 })
         val wg = s.filter { it.startsWith("162.159.192.") }.groupBy { it.substringAfterLast(':').toInt() }
         assertEquals(EndpointPools.WG_PORTS.toSet(), wg.keys)
         assertTrue(wg.values.map { it.size }.let { it.max() - it.min() <= 1 })
@@ -129,8 +130,8 @@ class PhaseOneTest {
 
     @Test fun dnsProfilesBuiltInAndCustomCrud() {
         val st = DnsStore(MapKv())
-        assertEquals(listOf("Cloudflare", "AdGuard", "شکن", "الکترو"), st.all().map { it.name })
-        assertEquals(listOf("178.22.122.100", "185.51.200.2"), st.byId("shecan").servers)
+        assertEquals(listOf("Cloudflare", "AdGuard", "شکن حرفه‌ای", "الکترو"), st.all().map { it.name })
+        assertEquals(listOf("185.51.200.1", "178.22.122.101"), st.byId("shecan").servers)
         assertEquals(listOf("78.157.42.100", "78.157.42.101"), st.byId("electro").servers)
         assertTrue(st.add("بد", "1.1.1", "").isFailure)
         assertTrue(st.add("بد", "8.8.8.8", "8.8.8.8").isFailure)
@@ -188,14 +189,14 @@ class PhaseOneTest {
         assertEquals(listOf(h), EndpointStore.decode(EndpointStore.encode(listOf(h))))
         val kv = MapKv()
         kv.put("game:wifi", (1..300).joinToString("\n") { "162.159.192.${it % 250 + 1}:2408,${it},1,0,FRA" } + "\n162.159.198.1:500,10,1,0,VIE")
-        kv.put("game:cell:Turkcell", "188.114.97.3:1002,80,2,0,IST")
+        kv.put("game:cell:Turkcell", "188.114.97.3:4500,80,2,0,IST")
         val st = EndpointStore(kv)
         st.migrateLegacy()
         assertTrue(kv.keys().none { it.startsWith("game:") })
         val wifi = st.list(Category.GAME_NORMAL_WG, NetKind.WIFI)
         assertEquals(EndpointStore.TOP, wifi.size)
         assertTrue(wifi.none { it.endpoint.startsWith("162.159.198.") }) // not a WireGuard pool address
-        assertEquals("188.114.97.3:1002", st.best(Category.GAME_NORMAL_WG, NetKind.MOBILE)!!.endpoint)
+        assertEquals("188.114.97.3:4500", st.best(Category.GAME_NORMAL_WG, NetKind.MOBILE)!!.endpoint)
     }
 
     // ------------------------------------------------------------ connection

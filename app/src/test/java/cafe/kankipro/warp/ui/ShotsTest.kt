@@ -235,26 +235,29 @@ class ShotsTest {
         rule.onNodeWithText("DNS").performClick()
     }
 
-    @Test fun dnsSplitCard() {
+    @Test fun dnsCustomCard() {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val custom = cafe.kankipro.warp.core.DnsStore(cafe.kankipro.warp.core.SharedPrefsKv.of(ctx)).add("رادار گیم", "10.202.10.10", "10.202.10.11").getOrThrow()
-        part("5e-dns-split") { DnsCard(custom.id, true, true, {}, privateDns = "hostname") {} }
-        rule.onNodeWithText("مسیر مستقیم (رفع تحریم بازی)").assertExists()
-        rule.onNodeWithText("10.202.0.0/16", substring = true).assertExists()
+        part("5e-dns-custom") { DnsCard(custom.id, true, privateDns = "hostname") {} }
+        // no subnet goes around the tunnel any more: no switch, no excluded list
+        rule.onAllNodesWithText("مسیر مستقیم (رفع تحریم بازی)").assertCountEquals(0)
+        rule.onAllNodesWithText("10.202.0.0/16", substring = true).assertCountEquals(0)
+        rule.onNodeWithText(cafe.kankipro.warp.core.DnsRouting.TUNNEL_NOTE).assertExists()
         rule.onNodeWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertExists()
     }
 
-    @Test fun dnsElectroPrivateOff() {
-        part("5f-dns-electro") { DnsCard("electro", true, true, {}, privateDns = "off") {} }
-        rule.onNodeWithText("78.157.42.0/24", substring = true).assertExists()
-        // a built-in has no switch, and Private DNS off means no warning
-        rule.onAllNodesWithText("مسیر مستقیم (رفع تحریم بازی)").assertCountEquals(0)
+    @Test fun dnsShecanProPrivateOff() {
+        part("5f-dns-shecan-pro") { DnsCard("shecan", true, privateDns = "off") {} }
+        rule.onNodeWithText("شکن حرفه‌ای").assertExists()
+        rule.onNodeWithText("185.51.200.1  178.22.122.101", substring = true).assertExists()
+        rule.onNodeWithText(cafe.kankipro.warp.core.DnsRouting.TUNNEL_NOTE).assertExists()
         rule.onAllNodesWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertCountEquals(0)
     }
 
-    @Test fun dnsCloudflareNoSplit() {
-        part("5g-dns-cloudflare") { DnsCard("cloudflare", true, true, {}, privateDns = "hostname") {} }
+    @Test fun dnsCloudflareFullTunnel() {
+        part("5g-dns-cloudflare") { DnsCard("cloudflare", true, privateDns = "hostname") {} }
         rule.onAllNodesWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertCountEquals(0)
+        rule.onAllNodesWithText(cafe.kankipro.warp.core.DnsRouting.TUNNEL_NOTE).assertCountEquals(0)
     }
 
     @Test fun settingsAntiFilter() = shot("5c-settings-filter", ConnState(), Tab.SETTINGS, Options(fragment = true, frag = cafe.kankipro.warp.core.Frag.TINY)) {

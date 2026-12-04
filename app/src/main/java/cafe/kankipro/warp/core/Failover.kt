@@ -64,7 +64,7 @@ object Failover {
                 when (proto) {
                     Proto.WG -> wgConfig?.let { Scanner.wgHandshake(it(ep), ep, timeoutMs, Scanner.WG_STAGE0_GAP_MS) }
                     Proto.H3 -> Scanner.quicProbe(ep, timeoutMs)
-                    Proto.H2 -> H2Scan.handshake(ep.substringBeforeLast(':'), maxOf(timeoutMs, 1200))
+                    Proto.H2 -> H2Scan.handshake(ep.substringBeforeLast(':'), ep.substringAfterLast(':').toInt(), maxOf(timeoutMs, 1200))
                 }
             }
         }

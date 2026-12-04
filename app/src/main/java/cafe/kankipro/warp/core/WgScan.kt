@@ -58,23 +58,6 @@ object WgScan {
         val gameReady: Boolean get() = lossPct == 0 && pingMs < 120 && jitterMs <= 15
     }
 
-    /** The core's own lists (wireguard.rs WG_PREFIXES_V4, WG_PORTS). */
-    val PREFIXES = listOf(
-        "162.159.192", "162.159.195", "188.114.96", "188.114.97", "188.114.98", "188.114.99", "162.159.193",
-        // MASQUE's ranges too (prober.rs MASQUE_CIDRS_V4): from some networks these reach other data centres
-        // (Istanbul from Turkey, where the WireGuard ranges go to Frankfurt and Milan). If they do not take
-        // WireGuard, their handshakes simply get no answer.
-        "162.159.198", "162.159.199", "162.159.196", "162.159.197", "162.159.204",
-    )
-    val PORTS = listOf(
-        2408, 500, 1701, 4500, 854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942,
-        943, 945, 946, 955, 968, 987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1843, 2371,
-        2506, 3138, 3476, 3581, 3854, 4177, 4198, 4233, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319,
-        8742, 8854, 8886,
-        // also tried: 443 and 8443, the ports that most often get through filtering
-        443, 8443,
-    )
-
     /** Time between two handshakes of one account. */
     private const val GAP_MS = 12L
 
@@ -204,17 +187,6 @@ object WgScan {
         return Hit(ep, avg, jitter, loss)
     }
 
-    /** Every address of the ranges on the common ports first, then random pairs up to [n]. */
-    fun candidates(n: Int): List<String> {
-        val out = LinkedHashSet<String>()
-        for (p in PREFIXES) for (port in listOf(2408, 500, 443, 8443, 1701, 4500)) out += "$p.1:$port"
-        // a few known MASQUE gateways on WireGuard's main ports
-        for (h in listOf("162.159.198.1", "162.159.198.2", "162.159.199.1", "162.159.199.2")) for (port in listOf(2408, 500, 4500, 443)) out += "$h:$port"
-        val rnd = Random(System.nanoTime())
-        var guard = 0
-        while (out.size < n && guard++ < n * 20) {
-            out += "${PREFIXES.random(rnd)}.${rnd.nextInt(1, 255)}:${PORTS.random(rnd)}"
-        }
-        return out.toList().take(n)
-    }
+    /** [n] targets of the personal WireGuard pool only (EndpointPools), every /24 and port in turn. */
+    fun candidates(n: Int): List<String> = EndpointPools.stratified(Route.PERSONAL, Proto.WG, n)
 }

@@ -12,7 +12,7 @@ object Colos {
         fun at(cc: String, vararg codes: String) = codes.forEach { this[it] = cc }
         at("DE", "FRA", "DUS", "HAM", "MUC", "BER", "STR", "TXL", "CGN", "LEJ", "NUE")
         at("TR", "IST", "SAW", "ADB", "ESB", "AYT")
-        at("IT", "MXP", "FCO", "PMO", "LIN")
+        at("IT", "MXP", "MIL", "FCO", "PMO", "LIN")
         at("NL", "AMS")
         at("AT", "VIE")
         at("PL", "WAW")
@@ -87,7 +87,7 @@ object Colos {
     val NAMES = mapOf(
         "FRA" to "فرانکفورت", "DUS" to "دوسلدورف", "HAM" to "هامبورگ", "MUC" to "مونیخ", "BER" to "برلین",
         "STR" to "اشتوتگارت", "TXL" to "برلین", "IST" to "استانبول", "SAW" to "استانبول", "ADB" to "ازمیر",
-        "ESB" to "آنکارا", "AYT" to "آنتالیا", "MXP" to "میلان", "FCO" to "رم", "PMO" to "پالرمو", "AMS" to "آمستردام",
+        "ESB" to "آنکارا", "AYT" to "آنتالیا", "MXP" to "میلان", "MIL" to "میلان", "FCO" to "رم", "PMO" to "پالرمو", "AMS" to "آمستردام",
         "VIE" to "وین", "WAW" to "ورشو", "SOF" to "صوفیه", "OTP" to "بخارست", "ATH" to "آتن", "SKG" to "تسالونیکی",
         "CDG" to "پاریس", "MRS" to "مارسی", "LHR" to "لندن", "MAN" to "منچستر", "ARN" to "استکهلم", "PRG" to "پراگ",
         "BUD" to "بوداپست", "ZRH" to "زوریخ", "GVA" to "ژنو", "DXB" to "دبی", "FJR" to "فجیره", "AUH" to "ابوظبی",
