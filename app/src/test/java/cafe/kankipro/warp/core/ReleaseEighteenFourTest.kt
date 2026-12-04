@@ -108,12 +108,12 @@ class ReleaseEighteenFourTest {
 
     // ------------------------------------------------ 2. the four pools, never mixed
 
-    private val wgPorts = listOf(2408, 500, 1701, 4500)
+    private val wgPorts = EndpointPools.WG_PORTS
     private val masquePorts = listOf(443, 500, 1701, 4500, 4443, 8443, 8095)
 
     @Test fun theFourPoolsAreExactlyTheseRangesAndPorts() {
         fun of(r: Route, p: Proto) = EndpointPools.pools(r, p).map { it.cidr to it.ports }
-        assertEquals(listOf("162.159.192.0/24", "162.159.195.0/24", "188.114.96.0/22").map { it to wgPorts }, of(Route.PERSONAL, Proto.WG))
+        assertEquals(EndpointPools.PERSONAL_WG_RANGES.map { it to wgPorts }, of(Route.PERSONAL, Proto.WG))
         assertEquals(listOf("162.159.198.0/24" to masquePorts), of(Route.PERSONAL, Proto.H3))
         assertEquals(listOf("162.159.198.0/24" to masquePorts), of(Route.PERSONAL, Proto.H2))
         assertEquals(listOf("162.159.193.0/24" to wgPorts), of(Route.ZERO_TRUST, Proto.WG))
@@ -143,7 +143,7 @@ class ReleaseEighteenFourTest {
             val t = EndpointPools.scanTargets(c.route, c.proto, fast, rnd = Random(11))
             assertTrue(c.key, t.isNotEmpty() && t.all { c.allows(it) })
         }
-        // the anycast /22 is scanned on WireGuard's four ports only
+        // the WireGuard pool is scanned on its 54 ports, every one of them
         val wg = EndpointPools.scanTargets(Route.PERSONAL, Proto.WG, fast = false, rnd = Random(12))
         assertEquals(wgPorts.toSet(), wg.map { it.substringAfterLast(':').toInt() }.toSet())
         // the quick fallback scans of the connect path sample the same pools
@@ -152,8 +152,8 @@ class ReleaseEighteenFourTest {
         val file = listOf("162.159.192.1:2408", "188.114.97.3:1002", "188.114.97.3:4500", "162.159.198.1:8443",
             "162.159.193.4:2408", "162.159.197.3:443", "162.159.199.2:443", "162.159.193.4:443")
         val expect = mapOf(
-            Category.NORMAL_WG to listOf("162.159.192.1:2408", "188.114.97.3:4500"),
-            Category.GAME_NORMAL_WG to listOf("162.159.192.1:2408", "188.114.97.3:4500"),
+            Category.NORMAL_WG to listOf("162.159.192.1:2408", "188.114.97.3:1002", "188.114.97.3:4500"),
+            Category.GAME_NORMAL_WG to listOf("162.159.192.1:2408", "188.114.97.3:1002", "188.114.97.3:4500"),
             Category.NORMAL_H3 to listOf("162.159.198.1:8443"),
             Category.GAME_NORMAL_H3 to listOf("162.159.198.1:8443"),
             Category.NORMAL_H2 to listOf("162.159.198.1:8443"),

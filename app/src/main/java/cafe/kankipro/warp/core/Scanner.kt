@@ -23,7 +23,8 @@ import kotlin.math.roundToLong
 /**
  * The scan's timing, the same for every one of the seven lists (0.18.2):
  *  1. «کشف آی‌پی‌ها»: one real probe to each target, never a burst. Every send passes one [Pacer]
- *     ([RATE_PER_S] a second, no bursts) and at most [SCAN_WORKERS] wait for an answer at once, each
+ *     (from [RATE_PER_S] a second, no bursts; adaptive between [MIN_RATE_PER_S] and [MAX_RATE_PER_S]
+ *     by the timeouts it sees, [Adapt]) and at most [SCAN_WORKERS] wait for an answer at once, each
  *     for [PROBE_TIMEOUT_MS]. A phone's Wi-Fi or SIM buffer that gets 64–128 packets at once drops
  *     its own packets (bufferbloat) and Cloudflare's flood guard drops a key's handshakes that come
  *     too close: both made healthy gateways look dead.
@@ -79,13 +80,71 @@ object Scanner {
         return (perRange + sorted).distinct().take(n)
     }
 
+    const val MIN_RATE_PER_S = 8.0
+    const val MAX_RATE_PER_S = 40.0
+
     /**
-     * A token bucket of one token: sends leave at most [perSecond] a second, evenly, never in a burst
-     * (the slot is taken under the lock, the wait happens outside it, so the workers stay parallel).
+     * When to slow down and speed up (pure, tested): the outcomes are judged in windows of [window]
+     * probes. A window whose timeout share jumps [spike] or more above the scan's usual share (and
+     * is at least [floor]) means the phone's buffer or Cloudflare's flood guard is dropping: the rate
+     * is cut to [cut] of itself. A window no worse than usual + [calm] raises it by [step]. The usual
+     * share follows each window slowly ([weight]), so a pool where most targets are silent anyway
+     * (a port the operator blocks) is not mistaken for drops.
      */
-    class Pacer(perSecond: Double = RATE_PER_S, private val now: () -> Long = { System.currentTimeMillis() }) {
-        val intervalMs: Long = (1000.0 / perSecond).roundToLong().coerceAtLeast(1)
+    class Adapt(
+        start: Double = RATE_PER_S,
+        val min: Double = MIN_RATE_PER_S,
+        val max: Double = MAX_RATE_PER_S,
+        val window: Int = 40,
+        val spike: Double = 0.25,
+        val floor: Double = 0.4,
+        val calm: Double = 0.05,
+        val cut: Double = 0.6,
+        val step: Double = 2.0,
+        val weight: Double = 0.2,
+    ) {
+        var rate: Double = start.coerceIn(min, max); private set
+        /** The usual timeout share so far (-1 before the first window). */
+        var usual: Double = -1.0; private set
+        var slowdowns = 0; private set
+        private var seen = 0
+        private var lost = 0
+
+        /** One probe's outcome; the new rate when this one closed a window that changed it, else null. */
+        fun report(answered: Boolean): Double? {
+            seen++
+            if (!answered) lost++
+            if (seen < window) return null
+            val share = lost.toDouble() / seen
+            seen = 0; lost = 0
+            val before = rate
+            if (usual < 0) usual = share
+            else {
+                if (share - usual >= spike && share >= floor) { rate = maxOf(min, rate * cut); slowdowns++ }
+                else if (share <= usual + calm) rate = minOf(max, rate + step)
+                usual += (share - usual) * weight
+            }
+            return if (rate != before) rate else null
+        }
+    }
+
+    /**
+     * A token bucket of one token: sends leave at most [rate] a second, evenly, never in a burst
+     * (the slot is taken under the lock, the wait happens outside it, so the workers stay parallel).
+     * With [adapt], [report] moves the rate (adaptive pacing, 0.18.5): a sudden rise of timeouts
+     * slows the scan, a calm stretch speeds it back up; [onChange] gets (new rate, timeout share usual so far).
+     */
+    class Pacer(
+        perSecond: Double = RATE_PER_S,
+        private val adapt: Adapt? = null,
+        private val onChange: (Double, Double) -> Unit = { _, _ -> },
+        private val now: () -> Long = { System.currentTimeMillis() },
+    ) {
+        @Volatile var rate: Double = adapt?.rate ?: perSecond
+            private set
+        val intervalMs: Long get() = (1000.0 / rate).roundToLong().coerceAtLeast(1)
         private val lock = Mutex()
+        private val judge = Any()
         private var next = Long.MIN_VALUE
 
         suspend fun acquire() {
@@ -96,6 +155,20 @@ object Scanner {
                 at - t
             }
             if (wait > 0) delay(wait)
+        }
+
+        /** One probe's outcome (an adaptive pacer only). */
+        fun report(answered: Boolean) {
+            val a = adapt ?: return
+            val changed = synchronized(judge) { a.report(answered)?.also { rate = it } } ?: return
+            onChange(changed, a.usual)
+        }
+
+        val slowdowns: Int get() = adapt?.slowdowns ?: 0
+
+        companion object {
+            /** The scan's pacer: adaptive between [MIN_RATE_PER_S] and [MAX_RATE_PER_S], from [RATE_PER_S]. */
+            fun adaptive(onChange: (Double, Double) -> Unit = { _, _ -> }) = Pacer(adapt = Adapt(), onChange = onChange)
         }
     }
 
@@ -126,6 +199,7 @@ object Scanner {
                         if (stop()) break
                         pacer?.acquire()
                         val ms = runCatching { probe(ep) }.getOrNull()
+                        pacer?.report(ms != null)
                         if (ms != null) result[ep] = ms
                         onEach(done.incrementAndGet(), result.size)
                     }
@@ -189,6 +263,7 @@ object Scanner {
                                 sent?.add(Sent(ep, round, t))
                             }
                             val ms = runCatching { sample(ep) }.getOrNull()
+                            pacer?.report(ms != null)
                             val healthy = lock.withLock {
                                 if (ms != null) got.getOrPut(ep) { ArrayList() } += ms
                                 healthyNow()

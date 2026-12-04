@@ -23,11 +23,14 @@ class ReleaseEighteenTwoTest {
 
     @Test fun aFullZWireGuardScanIsEveryAddressOnEveryPort() {
         val t = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.WG, fast = false, seedIp = "162.159.193.10", rnd = Random(1))
-        assertEquals(1016, t.size)
-        assertEquals(254 * 4, t.toSet().size)
-        for (p in listOf(2408, 500, 1701, 4500)) assertEquals("port $p", 254, t.count { it.endsWith(":$p") })
-        // the team's own gateway first, on all four ports
-        assertEquals(listOf(2408, 500, 1701, 4500).map { "162.159.193.10:$it" }, t.take(4))
+        assertEquals(254 * 54, t.size)
+        assertEquals(254 * 54, t.toSet().size)
+        for (p in EndpointPools.WG_PORTS) assertEquals("port $p", 254, t.count { it.endsWith(":$p") })
+        // the team's own gateway first, on all 54 ports (the priority seven first)
+        assertEquals(EndpointPools.WG_PORTS.map { "162.159.193.10:$it" }, t.take(54))
+        // then every address on the priority seven before any other port
+        val head = t.drop(54).take(253 * 7)
+        assertTrue(head.all { it.substringAfterLast(':').toInt() in EndpointPools.WG_PRIORITY })
         assertTrue(t.all { Category.GAME_Z_WG.allows(it) })
     }
 
@@ -45,18 +48,18 @@ class ReleaseEighteenTwoTest {
 
     @Test fun aFullPersonalScanCoversBothSlash24sAndTheWholeAnycastRange() {
         val wg = EndpointPools.scanTargets(Route.PERSONAL, Proto.WG, fast = false, rnd = Random(3))
-        for (sub in listOf("162.159.192", "162.159.195")) {
+        assertEquals(12 * 254 * 2, wg.size)
+        for (r in EndpointPools.PERSONAL_WG_RANGES) {
+            val sub = r.substringBeforeLast('.')
             val mine = wg.filter { it.startsWith("$sub.") }
-            assertEquals(254 * 4, mine.size)
-            for (p in EndpointPools.WG_PORTS) assertEquals(254, mine.count { it.endsWith(":$p") })
+            // every address of the /24, twice: a priority port and one of the other 47
+            assertEquals(254, ips(mine).size)
+            assertEquals(EndpointPools.WG_PORTS.toSet(), ports(mine))
         }
-        val any = wg.filter { it.startsWith("188.114.") }
-        assertEquals(4 * 254, ips(any).size) // every address of 188.114.96.0/22
-        assertEquals(EndpointPools.WG_PORTS.toSet(), ports(any)) // and only the four WireGuard ports
         assertTrue(wg.all { Category.NORMAL_WG.allows(it) })
-        // the pools take turns: a scan stopped early has touched all three
-        val early = wg.take(30)
-        assertTrue(early.any { it.startsWith("162.159.192.") } && early.any { it.startsWith("162.159.195.") } && early.any { it.startsWith("188.114.") })
+        // the ranges take turns: a scan stopped early has touched all twelve
+        val early = wg.take(24)
+        assertEquals(12, early.map { it.substringBeforeLast('.') }.toSet().size)
 
         val h3 = EndpointPools.scanTargets(Route.PERSONAL, Proto.H3, fast = false, rnd = Random(4))
         assertEquals(254 * 7, h3.size)
@@ -72,8 +75,9 @@ class ReleaseEighteenTwoTest {
         val z = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.WG, fast = true, seedIp = "162.159.193.10", rnd = Random(6))
         assertTrue(z.size >= 40)
         assertTrue(ips(z).size >= 10)
-        // each of those addresses on every one of the four ports
-        for (ip in ips(z)) for (p in EndpointPools.WG_PORTS) assertTrue("$ip:$p", "$ip:$p" in z)
+        // each of those addresses on every one of the four quick ports
+        assertEquals(EndpointPools.ZT_QUICK_PORTS.toSet(), ports(z))
+        for (ip in ips(z)) for (p in EndpointPools.ZT_QUICK_PORTS) assertTrue("$ip:$p", "$ip:$p" in z)
         assertTrue("162.159.193.10" in ips(z))
 
         val zh3 = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.H3, fast = true, seedIp = null, rnd = Random(7))
@@ -83,7 +87,8 @@ class ReleaseEighteenTwoTest {
 
         val wg = EndpointPools.scanTargets(Route.PERSONAL, Proto.WG, fast = true, rnd = Random(8))
         assertEquals(EndpointPools.WG_PORTS.toSet(), ports(wg))
-        for (s in 96..99) assertEquals(EndpointPools.WG_PORTS.toSet(), ports(wg.filter { it.startsWith("188.114.$s.") }))
+        assertTrue(wg.size in 300..500)
+        for (s in 96..99) assertEquals(EndpointPools.WG_PRIORITY.toSet(), ports(wg.filter { it.startsWith("188.114.$s.") }).intersect(EndpointPools.WG_PRIORITY.toSet()))
         assertTrue(wg.all { Category.NORMAL_WG.allows(it) })
     }
 
@@ -94,7 +99,7 @@ class ReleaseEighteenTwoTest {
             val prefix = when {
                 c.route == Route.ZERO_TRUST && c.proto == Proto.WG -> listOf("162.159.193.")
                 c.route == Route.ZERO_TRUST -> listOf("162.159.197.")
-                c.proto == Proto.WG -> listOf("162.159.192.", "162.159.195.", "188.114.")
+                c.proto == Proto.WG -> listOf("162.159.192.", "162.159.195.", "162.159.204.", "188.114.", "8.6.112.", "8.34.208.", "8.35.211.", "8.39.125.", "8.47.69.")
                 else -> listOf("162.159.198.")
             }
             assertTrue(c.key, t.all { ep -> prefix.any { ep.startsWith(it) } })

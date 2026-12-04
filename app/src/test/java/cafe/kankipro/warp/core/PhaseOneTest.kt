@@ -17,9 +17,10 @@ class PhaseOneTest {
         assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.WG, "162.159.192.5:2408"))
         assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.WG, "162.159.195.200:4500"))
         assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.WG, "188.114.99.4:1701"))
-        assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.WG, "188.114.99.4:8854"))
-        // no other port, on any range
-        assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.WG, "162.159.192.5:8854"))
+        assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.WG, "188.114.99.4:8854"))
+        // no port outside the 54, on any range
+        assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.WG, "162.159.192.5:8855"))
+        assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.WG, "188.114.99.4:443"))
         assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.WG, "188.114.100.1:2408"))
         // no crossing between tunnels or accounts
         assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.WG, "162.159.193.10:2408"))
@@ -50,17 +51,13 @@ class PhaseOneTest {
     @Test fun theQuickSampleTouchesEverySubnetAndPortEvenly() {
         val s = EndpointPools.stratified(Route.PERSONAL, Proto.WG, 600, rnd = Random(3))
         val subnets = s.map { it.substringBeforeLast('.') }.toSet()
-        assertEquals(setOf("162.159.192", "162.159.195", "188.114.96", "188.114.97", "188.114.98", "188.114.99"), subnets)
-        // each of the three ranges gets a third
-        val perPool = s.groupBy { ep -> listOf("162.159.192", "162.159.195").firstOrNull { ep.startsWith(it) } ?: "anycast" }
-        assertTrue(perPool.values.all { it.size in 195..205 })
-        // the /22 on WireGuard's four ports, evenly: 4 subnets × 4 ports = 16 strata for 200 picks
-        val anycast = s.filter { it.startsWith("188.114.") }
-        assertEquals(EndpointPools.WG_PORTS.toSet(), anycast.map { it.substringAfterLast(':').toInt() }.toSet())
-        assertTrue(anycast.groupBy { it.substringBeforeLast('.') + ":" + it.substringAfterLast(':') }.values.map { it.size }.let { it.max() - it.min() <= 1 })
-        val wg = s.filter { it.startsWith("162.159.192.") }.groupBy { it.substringAfterLast(':').toInt() }
-        assertEquals(EndpointPools.WG_PORTS.toSet(), wg.keys)
-        assertTrue(wg.values.map { it.size }.let { it.max() - it.min() <= 1 })
+        assertEquals(EndpointPools.PERSONAL_WG_RANGES.map { it.substringBeforeLast('.') }.toSet(), subnets)
+        // each of the twelve /24s gets a twelfth, and inside one no port twice before all 54 had a turn
+        val perSub = s.groupBy { it.substringBeforeLast('.') }
+        assertTrue(perSub.values.all { it.size == 50 })
+        val ports = perSub.getValue("162.159.192").map { it.substringAfterLast(':').toInt() }
+        assertEquals(ports.size, ports.toSet().size)
+        assertTrue(ports.all { it in EndpointPools.WG_PORTS })
     }
 
     // -------------------------------------------------------------- Scanner

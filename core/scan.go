@@ -58,8 +58,14 @@ type ScanHit struct {
 // Prefixes/Ports, the Zero Trust ones 162.159.193.0/24 and 162.159.197.0/24 included). A scan never
 // leaves the pool it was given: WireGuard never wanders into MASQUE's range, nor the other way.
 var (
-	ScanPrefixesWG     = []string{"162.159.192.0/24", "162.159.195.0/24", "188.114.96.0/22"}
-	ScanPortsWG        = []int{2408, 500, 1701, 4500}
+	ScanPrefixesWG = []string{"162.159.192.0/24", "162.159.195.0/24", "162.159.204.0/24",
+		"188.114.96.0/24", "188.114.97.0/24", "188.114.98.0/24", "188.114.99.0/24",
+		"8.6.112.0/24", "8.34.208.0/24", "8.35.211.0/24", "8.39.125.0/24", "8.47.69.0/24"}
+	// Cloudflare's 54 WireGuard ports, the ones the gateways answer best on first
+	ScanPortsWG = []int{2408, 500, 1701, 4500, 1387, 3854, 7156,
+		854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942, 943, 945, 946, 955, 968, 987, 988,
+		1002, 1010, 1014, 1018, 1070, 1074, 1180, 1843, 2371, 2506, 3138, 3476, 3581, 4177, 4198, 4233,
+		5279, 5956, 7103, 7152, 7281, 7559, 8319, 8742, 8854, 8886}
 	ScanPrefixesMasque = []string{"162.159.198.0/24"}
 	ScanPortsMasque    = []int{443, 500, 1701, 4500, 4443, 8443, 8095}
 	// WARP's IPv6 gateways
@@ -171,9 +177,6 @@ func scanTargets(r ScanReq, n int) ([]netip.AddrPort, error) {
 	}
 	if len(ports) == 0 {
 		ports = map[bool][]int{true: ScanPortsWG, false: ScanPortsMasque}[r.Kind == "wg"]
-	}
-	if r.Kind == "h2" && len(r.Ports) == 0 {
-		ports = []int{443}
 	}
 	var nets []netip.Prefix
 	for _, s := range prefixes {

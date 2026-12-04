@@ -110,6 +110,8 @@ object IpTest {
         val etaS: Int = -1,
         /** «توقف» was tapped: the scan is saving what it found. */
         val stopping: Boolean = false,
+        /** The adaptive pacer's probes a second right now (0: not scanning). */
+        val rate: Double = 0.0,
     ) {
         /** Whether the numbers and [result] are about [c] (a scan of it running, or its last result). */
         fun about(c: Category): Boolean = (running && job?.category == c) || (!running && resultFor == c)
@@ -315,7 +317,8 @@ object IpTest {
         stopFlag.set(false)
         _state.value = refresh(ctx).copy(running = true, job = scan, stage = 0, openPorts = emptyList(), portsAsked = 0,
             done = 0, total = 0, answered = 0, healthy = 0, verified = 0, blacklisted = 0, top = 0, reserved = 0, result = null, failed = false,
-            tested = 0, resultFor = scan.category, errCode = "", plan = null, stageStartMs = 0, progress = 0f, etaS = -1, stopping = false)
+            tested = 0, resultFor = scan.category, errCode = "", plan = null, stageStartMs = 0, progress = 0f, etaS = -1, stopping = false,
+            rate = Scanner.RATE_PER_S)
         job = scope.launch {
             val line = try {
                 if (given != null) importTest(ctx, scan, given, ::progress) else run(ctx, scan, Profile.of(scan), progress = ::progress)
@@ -426,7 +429,10 @@ object IpTest {
         val pools = EndpointPools.pools(scan.route, scan.proto)
         val wg = prepare(ctx, scan)
         val seed = seed(ctx, scan, wg)
-        val pacer = Scanner.Pacer()
+        val pacer = Scanner.Pacer.adaptive { rate, usual ->
+            Engine.note("scan ${scan.label}: pacing now ${"%.1f".format(rate)}/s (usual timeouts ${(usual * 100).toInt()}%)")
+            progress { it.copy(rate = rate) }
+        }
         val official = pools.flatMap { it.ports }.distinct()
 
         // ---- stage 1: every target of the pool, every official port, paced
@@ -474,7 +480,8 @@ object IpTest {
         progress { it.copy(top = top.size, reserved = reserved) }
         Engine.note("scan ${scan.label}: tested $tested; answered ${first.size}; stage 2 healthy ${ranked.size}; dropped ${sick.size}; blacklisted ${black.size};" +
             " verified by our core ${checked.size}; saved top ${top.size} (${promoted} filled from the reserve) + reserve $reserved;" +
-            " cities ${final.count { it.colo.isNotBlank() }}" + if (halt()) "; stopped by the user, partial results saved" else "")
+            " cities ${final.count { it.colo.isNotBlank() }}; pacing ${"%.1f".format(pacer.rate)}/s, slowed ${pacer.slowdowns} time(s)" +
+            if (halt()) "; stopped by the user, partial results saved" else "")
         if (top.isEmpty() && reserved == 0) fail(Err.SCAN_LOSSY, "scan ${scan.label}: ${first.size} answered once but every one lost more than ${EndpointStore.MAX_LOSS}% in the rounds")
         val cc = final.map { it.country }.filter { it.isNotBlank() && it != "??" }.distinct().size
         return (if (halt()) "توقف · " else "") + summary(first.size, top.size, reserved) +

@@ -90,6 +90,7 @@ internal fun IpTestScreen(
     var importing by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
+    var configOf by remember { mutableStateOf<WgScan.Hit?>(null) }
     val launch = scanLauncher(onScan)
     val teamJoined = remember(st.lists) { ZeroTrust.team(ctx) != null }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
@@ -153,6 +154,7 @@ internal fun IpTestScreen(
             onImport = { importing = true },
             onExport = if (cafe.kankipro.warp.core.ConfExport.exportable(category)) ({ exporting = true }) else null,
             onTxt = { sharing = true },
+            onShare = if (category.proto != Proto.WG) ({ h -> configOf = h }) else null,
             onReserve = {
                 // connect from this list's reserve: the mode and protocol of this list first
                 onOptions(reserveOptions(options, category))
@@ -163,16 +165,18 @@ internal fun IpTestScreen(
     }
     if (importing) {
         val j = job0(page, normalProto, options, teamJoined)
+        // a friend's keyless MASQUE share names its own list (H2 / H3, normal / Z): that one, with this phone's account
+        fun jobFor(c: Category) = if (c == j.category) j else ScanJob(c.route, c.proto, false, c.gamer, fast = false)
         ImportSheet(j.category, enabled = !st.running, onClose = { importing = false },
-            onTest = { list -> importing = false; launch(j, list) },
-            onAdd = { list ->
+            onTest = { c, list -> importing = false; launch(jobFor(c), list) },
+            onAdd = { c, list ->
                 importing = false
-                IpTest.addDirect(ctx, j.category, list, front = true)
+                IpTest.addDirect(ctx, c, list, front = true)
                 // the first one added becomes the server connect goes to, then connect
                 list.firstOrNull()?.let { ep ->
-                    val o = reserveOptions(options, j.category)
-                    if (j.category.gamer) onOptions(o)
-                    choose(ctx, o, onOptions, j.category, WgScan.Hit(ep, cafe.kankipro.warp.core.EndpointStore.UNMEASURED_RTT, 0, 0, samples = 0))
+                    val o = reserveOptions(options, c)
+                    if (c.gamer || c != j.category) onOptions(o)
+                    choose(ctx, o, onOptions, c, WgScan.Hit(ep, cafe.kankipro.warp.core.EndpointStore.UNMEASURED_RTT, 0, 0, samples = 0))
                     onConnect()
                 }
             })
@@ -184,6 +188,9 @@ internal fun IpTestScreen(
     if (exporting) {
         val c = job0(page, normalProto, options, teamJoined).category
         ExportSheet(options, c, st.of(c), onClose = { exporting = false })
+    }
+    configOf?.let { h ->
+        MasqueConfigSheet(options, job0(page, normalProto, options, teamJoined).category, h.endpoint, onClose = { configOf = null })
     }
 }
 
@@ -408,7 +415,10 @@ internal fun ServerList(
     hits: List<WgScan.Hit>, reserve: List<ReserveHit>, chosen: String?, category: Category, accent: Color, enabled: Boolean,
     hasBackup: Boolean, empty: String,
     onRestore: () -> Unit, onClear: () -> Unit, onImport: () -> Unit, onReserve: () -> Unit,
-    onExport: (() -> Unit)? = null, onTxt: (() -> Unit)? = null, onPick: (WgScan.Hit) -> Unit,
+    onExport: (() -> Unit)? = null, onTxt: (() -> Unit)? = null,
+    /** «کپی کانفیگ» of a MASQUE row (H2 / H3 lists only). */
+    onShare: ((WgScan.Hit) -> Unit)? = null,
+    onPick: (WgScan.Hit) -> Unit,
 ) {
     var cc by rememberSaveable(category) { mutableStateOf("") }
     var asking by remember { mutableStateOf(false) }
@@ -446,7 +456,10 @@ internal fun ServerList(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).border(1.dp, K.wineLine, RoundedCornerShape(14.dp)).padding(16.dp))
     }
     // the server connect goes to first sits on top of the list
-    shown.sortedBy { it.endpoint != chosen }.forEach { h -> ServerRow(h, h.endpoint == chosen, category.route == cafe.kankipro.warp.core.Route.ZERO_TRUST, accent, enabled) { onPick(h) } }
+    shown.sortedBy { it.endpoint != chosen }.forEach { h ->
+        ServerRow(h, h.endpoint == chosen, category.route == cafe.kankipro.warp.core.Route.ZERO_TRUST, accent, enabled,
+            onShare = onShare?.let { f -> { f(h) } }) { onPick(h) }
+    }
     if (reserve.isNotEmpty() && !fromReserve) {
         Spacer(Modifier.height(10.dp))
         Row(
@@ -535,7 +548,7 @@ internal fun placeOf(h: WgScan.Hit): String =
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ServerRow(h: WgScan.Hit, chosen: Boolean, z: Boolean, accent: Color, enabled: Boolean, onPick: () -> Unit) {
+internal fun ServerRow(h: WgScan.Hit, chosen: Boolean, z: Boolean, accent: Color, enabled: Boolean, onShare: (() -> Unit)? = null, onPick: () -> Unit) {
     val ctx = LocalContext.current
     val edge = if (chosen) accent else K.wineLine
     Column(
@@ -565,6 +578,15 @@ internal fun ServerRow(h: WgScan.Hit, chosen: Boolean, z: Boolean, accent: Color
                     Icon(Ic.check, null, tint = K.ok, modifier = Modifier.size(12.dp))
                     Spacer(Modifier.width(3.dp))
                     Text("تایید واقعی هسته", style = T.small.copy(fontSize = 10.sp), color = K.ok)
+                }
+            }
+            onShare?.let { share ->
+                Row(Modifier.clip(RoundedCornerShape(8.dp)).border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                    .clickable(onClick = share).padding(horizontal = 7.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Ic.share, null, tint = accent, modifier = Modifier.size(12.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("کپی کانفیگ", style = T.small.copy(fontSize = 10.sp), color = accent)
                 }
             }
         }

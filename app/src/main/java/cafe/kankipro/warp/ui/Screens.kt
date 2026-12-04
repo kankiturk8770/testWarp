@@ -719,6 +719,19 @@ private fun LogScreen(options: Options) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("گزارش", style = T.title, color = K.champagne)
             Spacer(Modifier.weight(1f))
+            SmallButton("ارسال فایل گزارش (.txt)", K.gold, lines.isNotEmpty()) {
+                val at = java.time.LocalDateTime.now()
+                val header = cafe.kankipro.warp.core.LogFile.Header(
+                    version = cafe.kankipro.warp.BuildConfig.VERSION_NAME,
+                    mode = if (gamer) "gamer" + (if (gameZ(options, ctx)) " (route Z)" else "") else "normal",
+                    protocol = (s.transport ?: if (options.gamer) options.gameTransport else options.transport).name,
+                    gateway = s.gateway,
+                    dns = "${dns.id} (${dns.servers.joinToString(", ")})",
+                    network = cafe.kankipro.warp.core.NetKind.of(ctx).key,
+                )
+                saveLog(ctx, cafe.kankipro.warp.core.LogFile.fileName(at), cafe.kankipro.warp.core.LogFile.text(header, lines, at))
+            }
+            Spacer(Modifier.width(6.dp))
             SmallButton("کپی", K.gold, lines.isNotEmpty()) { copy(ctx, lines.joinToString("\n")) }
             Spacer(Modifier.width(6.dp))
             SmallButton("پاک کردن", K.rose, lines.isNotEmpty()) { Engine.clearLog() }
@@ -757,6 +770,16 @@ private fun LogScreen(options: Options) {
             }
         }
     }
+}
+
+/** «ارسال فایل گزارش»: Downloads/KankiWarp/[name], then Android's share sheet. */
+private fun saveLog(ctx: Context, name: String, body: String) {
+    val r = runCatching { cafe.kankipro.warp.core.ConfExport.save(ctx, name, body.toByteArray(Charsets.UTF_8), cafe.kankipro.warp.core.LogFile.MIME) }
+    r.onSuccess {
+        Engine.note("log saved: ${it.shown}")
+        Toast.makeText(ctx, "ذخیره شد: ${it.shown}", Toast.LENGTH_SHORT).show()
+        runCatching { cafe.kankipro.warp.core.ConfExport.share(ctx, it, cafe.kankipro.warp.core.LogFile.MIME) }
+    }.onFailure { Toast.makeText(ctx, "ذخیره نشد: ${it.message}", Toast.LENGTH_LONG).show() }
 }
 
 @Composable

@@ -49,6 +49,7 @@ import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.ListShare
+import cafe.kankipro.warp.core.MasqueShare
 import cafe.kankipro.warp.core.NetKind
 import cafe.kankipro.warp.core.ReserveHit
 import cafe.kankipro.warp.core.Options
@@ -77,11 +78,14 @@ internal fun listName(c: Category): String = listOfNotNull(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ImportSheet(c: Category, enabled: Boolean, onClose: () -> Unit, onTest: (List<String>) -> Unit, onAdd: (List<String>) -> Unit) {
+internal fun ImportSheet(c0: Category, enabled: Boolean, onClose: () -> Unit, onTest: (Category, List<String>) -> Unit, onAdd: (Category, List<String>) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
     var fileName by remember { mutableStateOf<String?>(null) }
+    // a friend's keyless MASQUE share («#kanki-h2-normal») goes to the list it names, used with this phone's own account
+    val shared = remember(text) { MasqueShare.parseFriend(text) }
+    val c = remember(shared, c0) { shared.firstOrNull()?.let { MasqueShare.categoryFor(it, c0.gamer) } ?: c0 }
     val found = remember(text, c) { IpTest.parseList(text, c.proto) }
     val (inside, outside) = remember(found, c) { IpTest.splitForCategory(c, found) }
     val foreign = remember(outside, c) { IpTest.foreign(c, outside) }
@@ -102,13 +106,13 @@ internal fun ImportSheet(c: Category, enabled: Boolean, onClose: () -> Unit, onT
     }
     ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-            ImportBody(c, text, { text = it; fileName = null }, fileName, found.size, inside.size, foreign, enabled,
+            ImportBody(c, text, { text = it; fileName = null }, fileName, found.size, inside.size, foreign, enabled, friend = shared.isNotEmpty(),
                 onFile = { pick.launch(arrayOf("text/plain", "text/*", "application/octet-stream")) },
                 onPaste = {
                     val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.let { text = if (text.isBlank()) it else text + "\n" + it }
                 },
-                onTest = { onTest(inside) }, onAdd = { onAdd(inside) })
+                onTest = { onTest(c, inside) }, onAdd = { onAdd(c, inside) })
         }
     }
 }
@@ -118,9 +122,12 @@ internal fun ImportSheet(c: Category, enabled: Boolean, onClose: () -> Unit, onT
 internal fun ImportBody(
     c: Category, text: String, onText: (String) -> Unit, fileName: String?, found: Int, inside: Int, foreign: Map<String, Int>, enabled: Boolean,
     onFile: () -> Unit, onPaste: () -> Unit, onTest: () -> Unit, onAdd: () -> Unit,
+    /** The text is a friend's keyless MASQUE share. */
+    friend: Boolean = false,
 ) {
     Text("ورود آی‌پی", style = T.strong, color = K.champagne)
     Text("فقط برای: ${listName(c)}", style = T.small.copy(fontSize = 11.sp), color = K.rose)
+    if (friend) Text("کانفیگ دوست (بدون کلید): با اکانت و کلید خودت ذخیره و وصل می‌شود", style = T.small.copy(fontSize = 11.sp), color = K.ok)
     Spacer(Modifier.height(10.dp))
     ActionButton("انتخاب فایل (.txt) از گوشی", Ic.file, K.gold, filled = true, enabled = enabled, modifier = Modifier.fillMaxWidth(), onClick = onFile)
     fileName?.let {
@@ -325,4 +332,56 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
             }
         }
     }
+}
+
+/**
+ * «کپی کانفیگ» of one MASQUE server ([endpoint] of list [c]): the full v2rayNG / Happ JSON with this
+ * phone's real MASQUE key, ALPN of the list (h2 / h3), SNI cloudflare.dev and the app's DNS; or the
+ * keyless text for a friend's KankiWarp (it is used there with the friend's own key).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MasqueConfigSheet(o: Options, c: Category, endpoint: String, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val dns = remember(o.dnsId) { Kanki.dnsFor(ctx, o) }
+    val keys = remember(c) { MasqueShare.accountFile(ctx, c)?.let { MasqueShare.keys(it) } }
+    val z = c.route == Route.ZERO_TRUST
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            MasqueConfigBody(c, endpoint, dns.ifEmpty { MasqueShare.DEFAULT_DNS }, keys != null,
+                onV2ray = {
+                    val k = keys ?: return@MasqueConfigBody
+                    copy(ctx, MasqueShare.v2rayJson(k, endpoint, c.proto, dns, z))
+                    Engine.note("config ${c.key}: v2rayNG JSON of $endpoint copied (alpn ${MasqueShare.alpn(c.proto)}, dns ${dns.ifEmpty { MasqueShare.DEFAULT_DNS }.joinToString(",")})")
+                    onClose()
+                },
+                onFriend = {
+                    copy(ctx, MasqueShare.friendText(endpoint, c.proto, z))
+                    Engine.note("config ${c.key}: keyless share of $endpoint copied")
+                    onClose()
+                })
+        }
+    }
+}
+
+/** What the sheet shows (also drawn alone in the screenshots). */
+@Composable
+internal fun MasqueConfigBody(c: Category, endpoint: String, dns: List<String>, hasKey: Boolean, onV2ray: () -> Unit, onFriend: () -> Unit) {
+    Text("کپی کانفیگ", style = T.strong, color = K.champagne)
+    Text(listName(c), style = T.small.copy(fontSize = 11.sp), color = K.rose)
+    Spacer(Modifier.height(4.dp))
+    Text(ltr(endpoint), style = T.strong.copy(fontSize = 15.sp, textDirection = TextDirection.Ltr), color = K.gold)
+    Spacer(Modifier.height(10.dp))
+    ActionButton("کپی کانفیگ v2rayNG / Happ (JSON کامل)", Ic.copy, K.gold, filled = true, enabled = hasKey, modifier = Modifier.fillMaxWidth(), onClick = onV2ray)
+    Spacer(Modifier.height(4.dp))
+    Text(
+        if (hasKey) "کلید MASQUE همین گوشی · ALPN ${MasqueShare.alpn(c.proto)} · SNI ${MasqueShare.SNI} · DNS " + ltr(dns.joinToString(", "))
+        else "اکانت MASQUE این دسته هنوز روی گوشی ساخته نشده؛ یک بار با همین پروتکل وصل شو",
+        style = T.small.copy(fontSize = 11.sp), color = if (hasKey) K.rose else K.warn,
+    )
+    Text("کلید خصوصی داخل این JSON است؛ فقط برای خودت.", style = T.small.copy(fontSize = 11.sp), color = K.warn)
+    Spacer(Modifier.height(12.dp))
+    ActionButton("کپی بدون کلید (برای دوستان در KankiWarp)", Ic.share, K.gold, filled = false, enabled = true, modifier = Modifier.fillMaxWidth(), onClick = onFriend)
+    Spacer(Modifier.height(4.dp))
+    Text("فقط آی‌پی:پورت و نوع؛ دوستت در «ورود آی‌پی» می‌چسباند و با کلید خودش وصل می‌شود.", style = T.small.copy(fontSize = 11.sp), color = K.rose)
 }

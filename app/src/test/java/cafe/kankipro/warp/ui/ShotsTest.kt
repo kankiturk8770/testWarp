@@ -220,6 +220,27 @@ class ShotsTest {
         shot("8c-iptest-normal", ConnState(), Tab.IPTEST) {
             rule.onNodeWithText("Masque H3").performClick()
         }
+        // every MASQUE row has its «کپی کانفیگ»
+        rule.onAllNodesWithText("کپی کانفیگ").assertCountEquals(4)
+    }
+
+    @Test fun masqueConfigSheet() {
+        val c = cafe.kankipro.warp.core.Category.NORMAL_H2
+        part("9d-masque-config") { MasqueConfigBody(c, "162.159.198.238:4443", listOf("185.51.200.1", "178.22.122.101"), true, {}, {}) }
+        rule.onNodeWithText("کپی کانفیگ v2rayNG / Happ (JSON کامل)").assertExists()
+        rule.onNodeWithText("کپی بدون کلید (برای دوستان در KankiWarp)").assertExists()
+        rule.onNodeWithText("ALPN h2", substring = true).assertExists()
+    }
+
+    @Test fun importFriendShare() {
+        val text = cafe.kankipro.warp.core.MasqueShare.friendText("162.159.198.238:4443", cafe.kankipro.warp.core.Proto.H2, false)
+        val c = cafe.kankipro.warp.core.MasqueShare.categoryFor(cafe.kankipro.warp.core.MasqueShare.parseFriend(text).single(), gamer = true)
+        val found = cafe.kankipro.warp.core.IpTest.parseList(text, c.proto)
+        part("9e-import-friend") {
+            ImportBody(c, text, {}, null, found.size, found.size, emptyMap(), true, {}, {}, {}, {}, friend = true)
+        }
+        rule.onNodeWithText("فقط برای: Masque H2 · عادی").assertExists()
+        rule.onNodeWithText("کانفیگ دوست", substring = true).assertExists()
     }
 
     @Test fun ipTestCountry() {
@@ -282,5 +303,7 @@ class ShotsTest {
             "17:20:03 [+] using cloudflare edge 162.159.198.2:443", "verified via MASQUE · HTTP/2: 104.28.212.71 FRA warp=on")
             .forEach { Engine.note(it) }
         shot("6-log", ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H2, gateway = "162.159.198.2:443", startedAt = 0), Tab.LOG)
+        rule.onNodeWithText("ارسال فایل گزارش (.txt)").assertExists()
+        rule.onNodeWithText("کپی").assertExists()
     }
 }

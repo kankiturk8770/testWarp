@@ -30,7 +30,7 @@ class DialogProbeTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun import() {
-        rule.setContent { KankiTheme { ImportSheet(Category.NORMAL_WG, true, {}, {}, {}) } }
+        rule.setContent { KankiTheme { ImportSheet(Category.NORMAL_WG, true, {}, { _, _ -> }, { _, _ -> }) } }
         rule.onNodeWithText("انتخاب فایل (.txt) از گوشی").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("تست واقعی و ذخیره در لیست").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("افزودن فوری و اتصال").performScrollTo().assertIsDisplayed()
