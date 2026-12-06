@@ -15,6 +15,7 @@
 4. **TUN** (`WarpService.openKankiTun`): همه‌ی ترافیک گوشی؛ خود برنامه بیرون می‌ماند. هسته TUN را مستقیم می‌گیرد (بی SOCKS و hev).
 5. **تأیید واقعی** (`Probe.traceOnce`): یک درخواست HTTPS از داخل تونل؛ فقط این‌جا «وصل هستی».
 6. **وقتی وصلی:** ترافیک هر ثانیه، سلامت تونل در خود هسته، پینگ هر ۳۰ ثانیه؛ عوض شدن وای‌فای ↔ همراه دوباره وصل می‌کند.
+7. **تست پینگ** (`core/LivePing.kt`): پینگ تازه‌ی یک لیست با دست‌دادن واقعی هسته، دسته‌های ۱۰تایی، بی اسکن؛ لمس کارت پینگ = یک سنجش از داخل تونل.
 
 ## فایل‌ها
 | کار | فایل |
@@ -26,10 +27,11 @@
 | پروتکل‌ها و تنظیمات | `core/Options.kt`، `core/Prefs.kt` |
 | پل C (بارگذاری `libkanki.so`، گزارش) | `app/src/main/cpp/bridge.c` |
 | صفحه‌ی اتصال (پنج دکمه، کشورها، شیت سرورها) | `ui/Home.kt`، `ui/ServerSheet.kt` |
-| اسکن دروازه‌ها | `core/Scanner.kt`، `core/EndpointPools.kt`، `core/WgScan.kt` (با `WgHello.kt`، `Crypto.kt`)، `core/H2Scan.kt` |
+| اسکن دروازه‌ها (پروب‌ها فقط در هسته‌ی Go) | `core/Scanner.kt`، `core/EndpointPools.kt`، `core/WgScan.kt` |
+| تست پینگ زنده | `core/LivePing.kt` |
 | صفحه‌ی «تست آی‌پی» (اسکن، ۵۰ برتر و مخزن، رنج‌ها) | `core/IpTest.kt`، `ui/IpTestScreen.kt` |
 | شهر و کشور دیتاسنترها | `core/Colos.kt` |
-| ظاهر | `ui/Theme.kt`، `ui/Icons.kt`، `ui/Portal.kt` (دکمه‌ی اتصال)، `ui/Screens.kt` |
+| ظاهر (Kanki Glass: `GlassCard`، `glass()`، `Ambient`) | `ui/Theme.kt`، `ui/Icons.kt`، `ui/Portal.kt` (دکمه‌ی اتصال)، `ui/Screens.kt` |
 | ساخت (هسته‌ی کانکی، APK، تلگرام) | `.github/workflows/build.yml` |
 
 ## ساخت

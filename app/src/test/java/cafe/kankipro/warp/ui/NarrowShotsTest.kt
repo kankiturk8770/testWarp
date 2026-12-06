@@ -30,8 +30,8 @@ class NarrowShotsTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val out = File(System.getProperty("user.dir") ?: ".", "build/shots").apply { mkdirs() }
 
-    private fun shot(name: String, tab: Tab, options: Options) {
-        Engine.update { ConnState() }
+    private fun shot(name: String, tab: Tab, options: Options, state: ConnState = ConnState()) {
+        Engine.update { state }
         rule.mainClock.autoAdvance = false
         rule.setContent {
             KankiTheme { Box(Modifier.fillMaxSize().background(K.night)) { App(options, {}, {}, {}, initialTab = tab) } }
@@ -49,4 +49,11 @@ class NarrowShotsTest {
     @Test fun zCore() = shot("9b-narrow-z", Tab.HOME, Options(transport = Transport.AMNEZIA, z = true))
     @Test fun ipTest() = shot("9c-narrow-iptest", Tab.IPTEST, Options(transport = Transport.AMNEZIA))
     @Test fun settings() = shot("9d-narrow-settings", Tab.SETTINGS, Options())
+
+    /** Connected on 320dp: the status row, both cards of one height and the address card fit. */
+    @Test fun connected() = shot(
+        "9e-narrow-connected", Tab.HOME, Options(transport = Transport.MASQUE_H3, z = true),
+        ConnState(phase = cafe.kankipro.warp.core.Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H3, z = true,
+            egress = cafe.kankipro.warp.core.Probe.Egress("104.28.212.71", "IST", "TR", "on", 74), gateway = "162.159.197.4:443", startedAt = 0),
+    )
 }

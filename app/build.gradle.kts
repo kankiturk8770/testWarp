@@ -13,8 +13,8 @@ android {
         applicationId = "cafe.kankipro.warp"
         minSdk = 26
         targetSdk = 35
-        versionCode = 39
-        versionName = "0.19.0"
+        versionCode = 40
+        versionName = "0.20.0"
         // Only arm64: building the Rust core takes ~40 minutes per ABI in CI.
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=none" } }

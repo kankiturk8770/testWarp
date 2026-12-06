@@ -60,6 +60,7 @@ fun ZeroTrustCard(locked: Boolean, onRemoved: () -> Unit) {
     var code by remember { mutableStateOf("") }
     var link by remember { mutableStateOf("") }
     var manual by remember { mutableStateOf(false) }
+    var admin by remember { mutableStateOf(false) }
     val on = z.step == ZeroTrust.Step.ON
     val working = z.step == ZeroTrust.Step.WORKING
     Column(Modifier.fillMaxWidth()) {
@@ -84,7 +85,7 @@ fun ZeroTrustCard(locked: Boolean, onRemoved: () -> Unit) {
                         Field("توکن مرورگر (com.cloudflare.warp://…)", link, KeyboardType.Uri) { link = it.trim() }
                         Spacer(Modifier.height(6.dp))
                     }
-                    SmallButton("گواهی Masque", K.z, !locked && (ZeroTrust.hasServiceToken(ctx) || link.length >= 32)) {
+                    SmallButton("تکمیل گواهی Masque", K.z, !locked && (ZeroTrust.hasServiceToken(ctx) || link.length >= 32)) {
                         ZeroTrust.completeMasque(ctx, link)
                     }
                 }
@@ -95,6 +96,24 @@ fun ZeroTrustCard(locked: Boolean, onRemoved: () -> Unit) {
                 CodeField(code) { code = it }
                 Spacer(Modifier.height(8.dp))
                 SmallButton("فعال‌سازی", K.z, !locked && code.isNotBlank()) { ZeroTrust.activate(ctx, code) }
+            }
+        }
+        if (z.error.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text("ERR: ${z.error}", style = T.small.copy(textDirection = TextDirection.Ltr), color = K.ember)
+        }
+        Spacer(Modifier.height(12.dp))
+        // what only the team's owner needs: a friend's KZ1 code, and joining with a browser token
+        Row(
+            Modifier.fillMaxWidth().clip(RowShape).clickable { admin = !admin }.padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("گزینه‌های مدیر تیم", style = T.small.copy(fontSize = 12.sp), color = K.zLight, modifier = Modifier.weight(1f))
+            androidx.compose.material3.Icon(if (admin) Ic.up else Ic.down, null, tint = K.rose, modifier = Modifier.size(18.dp))
+        }
+        if (admin) {
+            InviteBuilder()
+            if (!on && !working) {
                 Spacer(Modifier.height(8.dp))
                 ManualLink(manual) { manual = !manual }
                 if (manual) {
@@ -105,12 +124,6 @@ fun ZeroTrustCard(locked: Boolean, onRemoved: () -> Unit) {
                 }
             }
         }
-        if (z.error.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Text("ERR: ${z.error}", style = T.small.copy(textDirection = TextDirection.Ltr), color = K.ember)
-        }
-        Spacer(Modifier.height(12.dp))
-        InviteBuilder()
     }
 }
 
@@ -224,7 +237,7 @@ internal fun ZDialog(onClose: () -> Unit, onActive: () -> Unit) {
 private fun KeyLineSmall(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Text(label, style = T.small, color = K.rose, modifier = Modifier.weight(1f))
-        Text(value, style = T.small, color = K.champagne)
+        Text(value, style = T.small.copy(textDirection = TextDirection.Content), color = K.champagne)
     }
 }
 
@@ -241,8 +254,7 @@ internal fun Field(hint: String, value: String, type: KeyboardType, onChange: (S
             cursorBrush = SolidColor(K.gold),
             // a secret is shown as dots, as any password field
             visualTransformation = if (type == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(K.wine)
-                .border(1.dp, K.wineLine, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().glass(RowShape, fill = K.night).padding(horizontal = 12.dp, vertical = 10.dp),
         )
     }
 }

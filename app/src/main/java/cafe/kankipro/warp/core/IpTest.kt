@@ -702,6 +702,5 @@ object IpTest {
     fun reserveFrom(first: Map<String, Int>, skip: Set<String>, city: (String) -> String): List<ReserveHit> =
         first.entries.filter { it.key !in skip }.sortedWith(compareBy({ it.value }, { it.key })).map { ReserveHit(it.key, it.value, city(it.key)) }
 
-    private const val FA = "۰۱۲۳۴۵۶۷۸۹"
-    private fun fa(n: Int): String = n.toString().map { if (it in '0'..'9') FA[it - '0'] else it }.joinToString("")
+    private fun fa(n: Int): String = n.toString()
 }

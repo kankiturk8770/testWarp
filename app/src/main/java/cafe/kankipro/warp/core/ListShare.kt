@@ -29,7 +29,7 @@ object ListShare {
 
     /** How much of the list goes in the file. */
     enum class Amount(val title: String) {
-        FIRST_10("۱۰ تای اول"), TOP_50("۵۰ برتر"), ALL("همه‌ی آی‌پی‌های سالم");
+        FIRST_10("10 تای اول"), TOP_50("50 برتر"), ALL("همه‌ی آی‌پی‌های سالم");
     }
 
     /** One line of the file: the endpoint, its round trip when one was measured, and what is known of it. */

@@ -99,7 +99,7 @@ fun Portal(state: ConnState, size: Dp, onTap: () -> Unit) {
                 )
             }
             // a thin inner guide ring
-            drawCircle(K.wineLine.copy(alpha = 0.6f), outer * 0.64f, c, style = Stroke(1.dp.toPx()))
+            drawCircle(Color.White.copy(alpha = 0.06f), outer * 0.64f, c, style = Stroke(1.dp.toPx()))
         }
         val key = size * 0.46f
         Box(
@@ -110,14 +110,23 @@ fun Portal(state: ConnState, size: Dp, onTap: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Canvas(Modifier.fillMaxSize()) {
+                // crystal: a tinted glass body, a light rim on top and a soft highlight in its upper half
                 drawCircle(
                     when {
                         running && state.z -> Brush.linearGradient(listOf(K.z, K.ok), Offset.Zero, Offset(this.size.width, this.size.height))
-                        running -> Brush.radialGradient(listOf(accent, accent.copy(alpha = 0.78f)), center, this.size.minDimension / 2)
-                        else -> Brush.radialGradient(listOf(K.wine, K.night), center, this.size.minDimension / 2)
+                        running -> Brush.radialGradient(listOf(accent, accent.copy(alpha = 0.72f)), center, this.size.minDimension / 2)
+                        else -> Brush.linearGradient(listOf(accent.copy(alpha = 0.22f), K.wine, K.night), Offset.Zero, Offset(this.size.width, this.size.height))
                     }
                 )
-                drawCircle(if (running) accent else K.wineLine, style = Stroke(1.5.dp.toPx()))
+                val rr = this.size.minDimension / 2
+                drawOval(
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = if (running) 0.28f else 0.14f), Color.Transparent), center.y - rr, center.y),
+                    topLeft = Offset(center.x - rr * 0.72f, center.y - rr * 0.92f), size = Size(rr * 1.44f, rr * 0.9f),
+                )
+                drawCircle(
+                    Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.35f), (if (running) accent else accent.copy(alpha = 0.35f)))),
+                    style = Stroke(1.5.dp.toPx()),
+                )
             }
             Icon(
                 Ic.power, contentDescription = null,

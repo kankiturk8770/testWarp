@@ -31,6 +31,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import cafe.kankipro.warp.core.LivePing
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,11 +62,13 @@ import androidx.compose.ui.text.input.KeyboardType
  */
 @Composable
 internal fun ServerSheet(
-    cat: Category, lists: IpTest.State, z: Boolean, enabled: Boolean,
+    cat: Category, lists: IpTest.State, z: Boolean, enabled: Boolean, connected: Boolean = false,
     onClose: () -> Unit, onPick: (String?) -> Unit, onAdd: (CustomServer) -> Unit, onRemove: (String) -> Unit,
     onReserve: () -> Unit, onIpTest: () -> Unit,
 ) {
     val accent = if (z) K.z else K.gold
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val ping by LivePing.state.collectAsState()
     val hits = lists.of(cat)
     val customs = lists.customOf(cat)
     val reserve = lists.reserveOf(cat).size
@@ -85,8 +89,7 @@ internal fun ServerSheet(
         )
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = h * 0.88f).offset(y = h * slide.value)
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(K.night)
-                .border(1.dp, K.wineLine, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .glass(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), fill = K.night)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                 .padding(horizontal = 16.dp),
         ) {
@@ -96,11 +99,26 @@ internal fun ServerSheet(
                 Spacer(Modifier.width(6.dp))
                 Badge(listName(cat), accent)
                 Spacer(Modifier.weight(1f))
-                SmallButton("تست آی‌پی", accent, true, onIpTest)
+                // the country on screen («همه» = the user's own and the top 50, the reserve's best if too few answer)
+                PingButton(ping, cat, accent, enabled = !lists.running) {
+                    if (ping.running) LivePing.cancel()
+                    else if (!LivePing.start(ctx, cat, cc.ifEmpty { null }, connected)) LivePing.state.value.note.ifBlank { null }?.let {
+                        android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                SmallButton("تست آی‌پی", accent, true, onClick = onIpTest)
+            }
+            if (ping.running && ping.category == cat) {
+                val p by androidx.compose.animation.core.animateFloatAsState(
+                    if (ping.total == 0) 0f else ping.done.toFloat() / ping.total, tween(250), label = "ping")
+                Box(Modifier.fillMaxWidth().padding(bottom = 8.dp).height(4.dp).clip(CircleShape).background(K.wineLine)) {
+                    Box(Modifier.fillMaxWidth(p).height(4.dp).clip(CircleShape).background(accent))
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionButton("خودکار", Ic.bolt, accent, filled = picked == null, enabled = enabled, modifier = Modifier.weight(1f)) { onPick(null) }
-                ActionButton("افزودن دلخواه", Ic.plus, accent, filled = false, enabled = enabled, modifier = Modifier.weight(1f)) { adding = !adding }
+                ActionButton("خودکار", Ic.bolt, accent, filled = picked == null, enabled = enabled, modifier = Modifier.weight(1f), height = 40.dp) { onPick(null) }
+                ActionButton("افزودن دلخواه", Ic.plus, accent, filled = false, enabled = enabled, modifier = Modifier.weight(1f), height = 40.dp) { adding = !adding }
             }
             if (adding) {
                 Spacer(Modifier.height(8.dp))
@@ -122,7 +140,7 @@ internal fun ServerSheet(
             }
             LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
                 items(customs, key = { "c:" + it.endpoint }) { c ->
-                    CustomRow(c, c.endpoint == picked, accent, enabled, onRemove = { onRemove(c.endpoint) }) { onPick(c.endpoint) }
+                    CustomRow(c, c.endpoint == picked, accent, enabled, ping.pings[c.endpoint], c.endpoint in ping.pings, onRemove = { onRemove(c.endpoint) }) { onPick(c.endpoint) }
                 }
                 items(shown, key = { it.endpoint }) { hit ->
                     ServerRow(hit, hit.endpoint == picked, accent, enabled) { onPick(hit.endpoint) }
@@ -140,7 +158,7 @@ internal fun AddCustom(accent: Color, enabled: Boolean, onAdd: (CustomServer) ->
     var name by remember { mutableStateOf("") }
     val ep = CustomServer.parse(ip, port)
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(K.wine).border(1.dp, K.wineLine, RoundedCornerShape(14.dp)).padding(10.dp),
+        Modifier.fillMaxWidth().glass(RowShape).padding(10.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(2f)) { Field("IP", ip, KeyboardType.Uri) { ip = it.trim() } }
@@ -160,11 +178,13 @@ internal fun AddCustom(accent: Color, enabled: Boolean, onAdd: (CustomServer) ->
 
 /** One of the user's own servers: name (or flag), ip:port, «دلخواه», a ✕ that removes it. */
 @Composable
-private fun CustomRow(c: CustomServer, chosen: Boolean, accent: Color, enabled: Boolean, onRemove: () -> Unit, onPick: () -> Unit) {
+private fun CustomRow(
+    c: CustomServer, chosen: Boolean, accent: Color, enabled: Boolean, pingMs: Int?, tested: Boolean, onRemove: () -> Unit, onPick: () -> Unit,
+) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(12.dp))
-            .background(if (chosen) accent.copy(alpha = 0.10f) else K.wine)
-            .border(if (chosen) 1.5.dp else 1.dp, if (chosen) accent else K.wineLine, RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().padding(vertical = 3.dp)
+            .glass(RowShape, fill = if (chosen) accent.copy(alpha = 0.12f) else K.wine,
+                edge = if (chosen) androidx.compose.ui.graphics.Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.45f))) else K.edge)
             .clickable(enabled = enabled, onClick = onPick).padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -172,10 +192,11 @@ private fun CustomRow(c: CustomServer, chosen: Boolean, accent: Color, enabled: 
             style = T.strong.copy(fontSize = 13.sp), color = if (chosen) accent else K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f))
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Text(c.endpoint, style = T.small.copy(fontSize = 12.sp, textDirection = TextDirection.Ltr), color = K.rose, maxLines = 1)
+            Text(c.endpoint, style = T.mono.copy(fontSize = 11.sp), color = K.rose, maxLines = 1)
         }
         Spacer(Modifier.width(6.dp))
-        Badge("دلخواه", accent)
+        // the last «تست پینگ» of it (the user's own servers are not in the store's ping columns)
+        if (tested) PingChip(pingMs ?: cafe.kankipro.warp.core.EndpointStore.UNMEASURED_RTT) else Badge("دلخواه", accent)
         Box(Modifier.size(32.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onRemove), contentAlignment = Alignment.Center) {
             Icon(Ic.close, "حذف", tint = K.rose, modifier = Modifier.size(14.dp))
         }
@@ -183,15 +204,4 @@ private fun CustomRow(c: CustomServer, chosen: Boolean, accent: Color, enabled: 
 }
 
 @Composable
-private fun SheetChip(text: String, n: Int, on: Boolean, accent: Color, onClick: () -> Unit) {
-    Row(
-        Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) accent else K.wine)
-            .border(1.dp, if (on) accent else K.wineLine, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text, style = T.small.copy(fontSize = 12.sp), color = if (on) K.night else K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.width(6.dp))
-        Text(fa(n), style = T.small.copy(fontSize = 11.sp), color = if (on) K.night.copy(alpha = 0.7f) else K.rose)
-    }
-}
+private fun SheetChip(text: String, n: Int, on: Boolean, accent: Color, onClick: () -> Unit) = GlassChip(text, n, on, accent, onClick)

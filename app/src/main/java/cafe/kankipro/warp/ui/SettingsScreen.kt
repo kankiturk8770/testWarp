@@ -37,7 +37,6 @@ import kotlinx.coroutines.Dispatchers
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -69,8 +69,9 @@ import cafe.kankipro.warp.core.Sni
 import cafe.kankipro.warp.core.TlsPrint
 
 /**
- * «تنظیمات»: five folding cards (DNS, اتصال, Z-Core, ضد فیلترینگ, اکانت), each with its icon, title and
- * a one-line summary; all closed at the start, and what is opened stays open across tabs.
+ * «تنظیمات» (0.20.0): four folding glass cards, one open at a time (an accordion; all closed at the
+ * start, and the open one stays open across tabs): اکانت و Z-Core، DNS و شبکه، اتصال و حافظه، ضد
+ * فیلترینگ (پیشرفته). Every setting of 0.19.0 is still here, only grouped anew.
  */
 @Composable
 internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onForget: () -> Unit) {
@@ -78,17 +79,37 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
     val ctx = LocalContext.current
     val locked = s.phase == Phase.CONNECTING || s.phase == Phase.RUNNING
     val on = !locked
-    // kept for the whole run of the app (not per visit), so going to another tab and back keeps it
-    val open = SettingsFolds.open
-    fun toggle(bit: Int) = SettingsFolds.toggle(bit)
+    val active = SettingsFolds.active
     val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId) }
+    val zt by cafe.kankipro.warp.core.ZeroTrust.state.collectAsState()
+    val account by Engine.account.collectAsState()
+    val warp = remember(account) { Engine.accountInfo(ctx).device.isNotBlank() }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Text("تنظیمات", style = T.title, color = K.champagne)
-        if (locked) Text("قفل · متصل", style = T.small, color = K.warn)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("تنظیمات", style = T.title, color = K.champagne, modifier = Modifier.weight(1f))
+            if (locked) Badge("قفل · متصل", K.warn)
+        }
         Spacer(Modifier.height(14.dp))
 
-        Fold("DNS", Ic.globe, K.gold, "${dns.name} · ${options.ip.title}${if (options.dnsBypass) " · خروج از تونل" else ""}${if (options.doh) " · DoH" else ""}",
-            open and DNS != 0, { toggle(DNS) }) {
+        Fold("اکانت و Z-Core", Ic.lockOpen, K.z,
+            listOf(if (warp) "WARP ✓" else "WARP —",
+                if (zt.step == cafe.kankipro.warp.core.ZeroTrust.Step.ON) "Z-Core ✓" else "Z-Core —").joinToString(" · "),
+            active == SettingsFolds.CARD_ACCOUNT, { SettingsFolds.toggle(SettingsFolds.CARD_ACCOUNT) }) {
+            AccountPart(locked, onForget)
+            Divider()
+            // the team gone: Z-Core off too, or the next connect asks for a route that is no longer there
+            ZeroTrustCard(locked) { if (options.z) onOptions(options.copy(z = false)) }
+        }
+
+        Fold("DNS و شبکه", Ic.globe, K.gold,
+            dns.name + " · " + ltr(options.ip.title) + (if (options.dnsBypass) " · Split" else "") + (if (options.doh) " · DoH" else ""),
+            active == SettingsFolds.CARD_DNS, { SettingsFolds.toggle(SettingsFolds.CARD_DNS) }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("مسیر DNS:", style = T.small, color = K.rose)
+                Spacer(Modifier.width(6.dp))
+                Badge(if (options.dnsBypass) "مستقیم (Split)" else "داخل تونل", if (options.dnsBypass) K.warn else K.ok)
+            }
+            Spacer(Modifier.height(10.dp))
             DnsCard(options.dnsId, options.dnsBypass, on) { onOptions(options.copy(dnsId = it)) }
             Spacer(Modifier.height(10.dp))
             Toggle("خروج DNS از تونل", options.dnsBypass, on) { onOptions(options.copy(dnsBypass = it)) }
@@ -96,22 +117,11 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
             Toggle("DoH", options.doh, on) { onOptions(options.copy(doh = it)) }
         }
 
-        Fold("اتصال", Ic.bolt, K.gold, listOfNotNull(if (options.iran) "Iran" else null, if (options.autoFallback) "Fallback" else null,
-            "MTU ${mtuTitle(options.mtu)}", options.junk.title).joinToString(" · "), open and CONNECT != 0, { toggle(CONNECT) }) {
-            Toggle("حالت ایران", options.iran, on) { onOptions(options.copy(iran = it)) }
-            Toggle("پروتکل جایگزین", options.autoFallback, on && !options.iran) { onOptions(options.copy(autoFallback = it)) }
+        MemoryFold(options, onOptions, on, active == SettingsFolds.CARD_CONNECT)
+
+        Fold("ضد فیلترینگ (پیشرفته)", Ic.lock, K.ember, antiSummary(options),
+            active == SettingsFolds.CARD_ANTI, { SettingsFolds.toggle(SettingsFolds.CARD_ANTI) }) {
             Section("AWG Junk") { Choice(Junk.entries, options.junk, { it.title }, on) { onOptions(options.copy(junk = it)) } }
-            Section("MTU") {
-                Choice(Options.MTU_CHOICES, options.mtu.takeIf { it in Options.MTU_CHOICES } ?: 0, { mtuTitle(it) }, on) { onOptions(options.copy(mtu = it)) }
-            }
-        }
-
-        Fold("Z-Core", Ic.lockOpen, K.z, if (options.z) "روشن" else "خاموش", open and ZCORE != 0, { toggle(ZCORE) }) {
-            // the team gone: Z-Core off too, or the next connect asks for a route that is no longer there
-            ZeroTrustCard(locked) { if (options.z) onOptions(options.copy(z = false)) }
-        }
-
-        Fold("ضد فیلترینگ", Ic.lock, K.ember, antiSummary(options), open and ANTI != 0, { toggle(ANTI) }) {
             Toggle("Fragment", options.fragment || options.iran, on && !options.iran) { onOptions(options.copy(fragment = it)) }
             if (options.fragment || options.iran) {
                 Section("اندازه") { Choice(Frag.entries, options.frag, { it.title }, on) { onOptions(options.copy(frag = it)) } }
@@ -121,38 +131,31 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
             Section("SNI") { Choice(Sni.entries, options.sni, { it.title }, on) { onOptions(options.copy(sni = it)) } }
             Toggle("ECH", options.ech, on) { onOptions(options.copy(ech = it)) }
             Toggle("QUIC v2", options.quicV2, on) { onOptions(options.copy(quicV2 = it)) }
-            Section("TLS fingerprint") { Choice(TlsPrint.entries, options.tlsPrint, { it.title }, on) { onOptions(options.copy(tlsPrint = it)) } }
+            Section("TLS Fingerprint") { Choice(TlsPrint.entries, options.tlsPrint, { it.title }, on) { onOptions(options.copy(tlsPrint = it)) } }
             Toggle("پوشش API", options.apiShield, on) { onOptions(options.copy(apiShield = it)) }
             TextOption("کشور خروج", options.exitAllow, "DE, TR, FRA", on) { onOptions(options.copy(exitAllow = it)) }
-            TextOption("پروکسی", options.proxy, "socks5://127.0.0.1:1080", on) { onOptions(options.copy(proxy = it)) }
+            TextOption("پروکسی بالادستی", options.proxy, "socks5://127.0.0.1:1080", on) { onOptions(options.copy(proxy = it)) }
             Spacer(Modifier.height(6.dp))
-            SmallButton("پیش‌فرض", K.ember, on) { onOptions(antiDefaults(options)) }
+            SmallButton("بازگشت به پیش‌فرض", K.ember, on) { onOptions(antiDefaults(options)) }
         }
-
-        AccountCard(locked, open and ACCOUNT != 0, { toggle(ACCOUNT) }, onForget)
     }
 }
 
-private const val DNS = 1
-private const val CONNECT = 2
-private const val ZCORE = 4
-private const val ANTI = 8
-private const val ACCOUNT = 16
-
-/** Which settings cards are open, for the whole app run; all five closed at the start. */
+/** Which settings card is open, for the whole app run: one at a time, none at the start. */
 internal object SettingsFolds {
-    const val DEFAULT = 0
-    var open by mutableIntStateOf(DEFAULT)
+    const val CARD_ACCOUNT = 1
+    const val CARD_DNS = 2
+    const val CARD_CONNECT = 3
+    const val CARD_ANTI = 4
+    /** Z-Core lives in the account card. */
+    const val CARD_ZCORE = CARD_ACCOUNT
+    var active by mutableStateOf<Int?>(null)
         private set
-    fun toggle(bit: Int) { open = open xor bit }
-    fun isOpen(bit: Int) = open and bit != 0
+    /** Opens [card] and closes the one that was open; the open one again closes it. */
+    fun toggle(card: Int) { active = if (active == card) null else card }
+    fun isOpen(card: Int) = active == card
     /** For tests: back to the start. */
-    fun reset() { open = DEFAULT }
-    const val CARD_DNS = DNS
-    const val CARD_CONNECT = CONNECT
-    const val CARD_ZCORE = ZCORE
-    const val CARD_ANTI = ANTI
-    const val CARD_ACCOUNT = ACCOUNT
+    fun reset() { active = null }
 }
 
 internal fun mtuTitle(m: Int): String = if (m == 0) "خودکار هوشمند" else fa(m)
@@ -167,6 +170,7 @@ internal fun antiDefaults(o: Options): Options {
 }
 
 private fun antiSummary(o: Options): String = listOfNotNull(
+    o.junk.title,
     if (o.fragment || o.iran) "Fragment" else null,
     o.noize.title,
     if (o.ech) "ECH" else null,
@@ -175,12 +179,55 @@ private fun antiSummary(o: Options): String = listOfNotNull(
 ).joinToString(" · ")
 
 @Composable
-private fun AccountCard(locked: Boolean, expanded: Boolean, onToggle: () -> Unit, onForget: () -> Unit) {
+private fun Divider() {
+    Spacer(Modifier.height(12.dp))
+    Box(Modifier.fillMaxWidth().height(1.dp).background(K.wineLine))
+    Spacer(Modifier.height(12.dp))
+}
+
+/** The WARP account: its state and «ساخت اکانت تازه»; the device's details under «جزئیات فنی». */
+@Composable
+private fun AccountPart(locked: Boolean, onForget: () -> Unit) {
     val ctx = LocalContext.current
     val account by Engine.account.collectAsState()
     val busy by Engine.accountBusy.collectAsState()
     val info = remember(account, busy) { Engine.accountInfo(ctx) }
     val endpoint = remember(account) { Kanki.account(ctx, Kanki.WG)?.endpoint.orEmpty() }
+    var details by remember { mutableStateOf(false) }
+    var ask by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("اکانت WARP", style = T.strong, color = K.champagne, modifier = Modifier.weight(1f))
+        Badge(if (info.device.isNotBlank()) "فعال" else "ساخته نشده", if (info.device.isNotBlank()) K.ok else K.rose)
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        SmallButton(if (busy) "…" else "ساخت اکانت تازه", if (busy) K.rose else K.ember, !locked && !busy) { ask = true }
+        Spacer(Modifier.weight(1f))
+        Row(Modifier.clip(RowShape).clickable { details = !details }.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("جزئیات فنی", style = T.small.copy(fontSize = 12.sp), color = K.gold)
+            Icon(if (details) Ic.up else Ic.down, null, tint = K.gold, modifier = Modifier.size(16.dp))
+        }
+    }
+    account?.let {
+        Spacer(Modifier.height(6.dp))
+        Text(it, style = T.small.copy(textDirection = TextDirection.Content), color = if (it.startsWith("ساخته نشد")) K.ember else K.ok)
+    }
+    AnimatedVisibility(details) {
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp).glass(RowShape, fill = K.night).padding(10.dp)) {
+            KeyLine("Device", info.device.take(8).ifBlank { "—" } + if (info.device.length > 8) "…" else "")
+            KeyLine("IPv4", info.ipv4.ifBlank { "—" })
+            KeyLine("Endpoint", endpoint.ifBlank { "—" })
+            KeyLine("WG / AWG", if (info.wireguard) "✓" else "—")
+            KeyLine("MASQUE", if (info.masque) "✓" else "—")
+        }
+    }
+    if (ask) Confirm(Ask.ACCOUNT, { ask = false }) { onForget() }
+}
+
+/** «اتصال و حافظه»: Iran mode, the fallback protocol, MTU, then the reserve and the backups and their clearing. */
+@Composable
+private fun MemoryFold(options: Options, onOptions: (Options) -> Unit, on: Boolean, expanded: Boolean) {
+    val ctx = LocalContext.current
     val lists by IpTest.state.collectAsState()
     val store = remember { EndpointStore.of(ctx) }
     // every list of every network is read and parsed: off the main thread
@@ -190,26 +237,20 @@ private fun AccountCard(locked: Boolean, expanded: Boolean, onToggle: () -> Unit
     val (reserve, backupKb) = sizes
     var ask by remember { mutableStateOf<Ask?>(null) }
     val scope = rememberCoroutineScope()
-    Fold("اکانت و پشتیبان", Ic.inbox, K.ok, "${fa(reserve)} مخزن · ${fa(backupKb)} KB", expanded, onToggle) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("اکانت WARP", style = T.strong, color = K.champagne, modifier = Modifier.weight(1f))
-            Badge(if (info.device.isNotBlank()) "فعال" else "ساخته نشده", if (info.device.isNotBlank()) K.ok else K.rose)
+    Fold("اتصال و حافظه", Ic.bolt, K.ok,
+        listOfNotNull(if (options.iran) "Iran" else null, if (options.autoFallback) "Fallback" else null, rtl("MTU " + mtuTitle(options.mtu)),
+            ltr("$reserve") + " مخزن").joinToString(" · "),
+        expanded, { SettingsFolds.toggle(SettingsFolds.CARD_CONNECT) }) {
+        Toggle("حالت ایران", options.iran, on) { onOptions(options.copy(iran = it)) }
+        Toggle("پروتکل جایگزین", options.autoFallback, on && !options.iran) { onOptions(options.copy(autoFallback = it)) }
+        Section("MTU") {
+            Choice(Options.MTU_CHOICES, options.mtu.takeIf { it in Options.MTU_CHOICES } ?: 0, { mtuTitle(it) }, on) { onOptions(options.copy(mtu = it)) }
         }
-        Spacer(Modifier.height(8.dp))
-        KeyLine("Device", info.device.take(8).ifBlank { "—" } + if (info.device.length > 8) "…" else "")
-        KeyLine("IPv4", info.ipv4.ifBlank { "—" })
-        KeyLine("Endpoint", endpoint.ifBlank { "—" })
-        KeyLine("WG / AWG", if (info.wireguard) "✓" else "—")
-        KeyLine("MASQUE", if (info.masque) "✓" else "—")
-        Spacer(Modifier.height(10.dp))
-        SmallButton(if (busy) "…" else "اکانت تازه", if (busy) K.rose else K.ember, !locked && !busy) { ask = Ask.ACCOUNT }
-        account?.let {
-            Spacer(Modifier.height(6.dp))
-            Text(it, style = T.small, color = if (it.startsWith("ساخته نشد")) K.ember else K.ok)
-        }
-        Spacer(Modifier.height(12.dp))
-        KeyLine("مخزن", fa(reserve))
-        KeyLine("بکاپ", "${fa(backupKb)} KB")
+        Divider()
+        Text("حافظه و پشتیبان", style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
+        Spacer(Modifier.height(6.dp))
+        KeyLine("مخزن", "$reserve")
+        KeyLine("بکاپ", "$backupKb KB")
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SmallButton("پاک کردن مخزن", K.ember, reserve > 0) { ask = Ask.RESERVE }
@@ -217,29 +258,31 @@ private fun AccountCard(locked: Boolean, expanded: Boolean, onToggle: () -> Unit
         }
     }
     ask?.let { a ->
-        AlertDialog(
-            onDismissRequest = { ask = null },
-            containerColor = K.wine,
-            title = { Text(a.title, style = T.strong, color = K.champagne) },
-            text = { Text(a.body, style = T.body, color = K.rose) },
-            confirmButton = {
-                TextButton({
-                    ask = null
-                    when (a) {
-                        Ask.ACCOUNT -> onForget()
-                        Ask.RESERVE -> scope.launch(Dispatchers.IO) { store.clearAllReserves(); IpTest.load(ctx) }
-                        Ask.BACKUP -> scope.launch(Dispatchers.IO) { store.clearAllBackups(); IpTest.load(ctx) }
-                    }
-                }) { Text(a.yes, style = T.strong, color = K.ember) }
-            },
-            dismissButton = { TextButton({ ask = null }) { Text("نه", style = T.strong, color = K.champagne) } },
-        )
+        Confirm(a, { ask = null }) {
+            when (a) {
+                Ask.RESERVE -> scope.launch(Dispatchers.IO) { store.clearAllReserves(); IpTest.load(ctx) }
+                Ask.BACKUP -> scope.launch(Dispatchers.IO) { store.clearAllBackups(); IpTest.load(ctx) }
+                Ask.ACCOUNT -> Unit
+            }
+        }
     }
+}
+
+@Composable
+private fun Confirm(a: Ask, onClose: () -> Unit, onYes: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        containerColor = K.wine,
+        title = { Text(a.title, style = T.strong, color = K.champagne) },
+        text = { Text(a.body, style = T.body, color = K.rose) },
+        confirmButton = { TextButton({ onClose(); onYes() }) { Text(a.yes, style = T.strong, color = K.ember) } },
+        dismissButton = { TextButton(onClose) { Text("نه", style = T.strong, color = K.champagne) } },
+    )
 }
 
 private enum class Ask(val title: String, val body: String, val yes: String) {
     ACCOUNT("اکانت تازه؟", "اکانت فعلی حذف می‌شود.", "بساز"),
-    RESERVE("پاک کردن مخزن؟", "همه‌ی دسته‌ها و شبکه‌ها؛ ۵۰ برتر می‌ماند.", "پاک کن"),
+    RESERVE("پاک کردن مخزن؟", "همه‌ی دسته‌ها و شبکه‌ها؛ 50 برتر می‌ماند.", "پاک کن"),
     BACKUP("پاک کردن بکاپ؟", "بکاپ اسکن‌های قبلی برنمی‌گردد.", "پاک کن"),
 }
 
@@ -247,8 +290,8 @@ private enum class Ask(val title: String, val body: String, val yes: String) {
 @Composable
 private fun Fold(title: String, icon: ImageVector, color: Color, summary: String, expanded: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(18.dp)).background(K.wine)
-            .border(1.dp, if (expanded) color.copy(alpha = 0.45f) else K.wineLine, RoundedCornerShape(18.dp)),
+        Modifier.fillMaxWidth().padding(bottom = 12.dp)
+            .glass(CardShape, edge = if (expanded) Brush.verticalGradient(listOf(color.copy(alpha = 0.6f), color.copy(alpha = 0.12f))) else K.edge),
     ) {
         Row(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(34.dp).clip(CircleShape).background(color.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
@@ -257,7 +300,8 @@ private fun Fold(title: String, icon: ImageVector, color: Color, summary: String
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = T.strong, color = K.champagne)
-                Text(summary, style = T.small.copy(fontSize = 11.sp), color = K.rose)
+                Text(summary, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Content), color = K.rose,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
             Icon(if (expanded) Ic.up else Ic.down, null, tint = K.rose, modifier = Modifier.size(20.dp))
         }
@@ -274,7 +318,7 @@ private fun KeyLine(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = T.small, color = K.rose, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
-        Text(value, style = T.small.copy(textDirection = TextDirection.Ltr), color = K.champagne, maxLines = 1)
+        Text(value, style = T.mono.copy(fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = K.champagne, maxLines = 1)
     }
 }
 
@@ -301,11 +345,10 @@ private fun <E> Choice(items: List<E>, selected: E, name: (E) -> String, enabled
         items.forEach { e ->
             val sel = e == selected
             Box(
-                Modifier.heightIn(min = 34.dp).clip(RoundedCornerShape(17.dp))
-                    .background(if (sel) K.gold else K.night)
+                Modifier.heightIn(min = 34.dp).glass(RowShape, fill = if (sel) K.gold else K.night)
                     .clickable(enabled = enabled) { onPick(e) }.padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(name(e), style = T.small.copy(fontSize = 12.sp), color = if (sel) K.night else K.champagne, maxLines = 1, softWrap = false) }
+            ) { Text(name(e), style = T.small.copy(fontSize = 12.sp, textDirection = TextDirection.Content), color = if (sel) K.night else K.champagne, maxLines = 1, softWrap = false) }
         }
     }
 }
@@ -334,7 +377,9 @@ private fun TextOption(label: String, value: String, hint: String, enabled: Bool
                 text, { text = it; onSave(it) }, singleLine = true, enabled = enabled,
                 placeholder = { Text(hint, color = K.rose.copy(alpha = 0.6f)) },
                 textStyle = T.strong.copy(textDirection = TextDirection.Ltr, color = K.champagne),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold),
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold,
+                    focusedContainerColor = K.night, unfocusedContainerColor = K.night),
+                shape = RowShape,
                 modifier = Modifier.fillMaxWidth(),
             )
         }

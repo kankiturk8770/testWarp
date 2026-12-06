@@ -31,7 +31,7 @@ class DialogProbeTest {
 
     @Test fun import() {
         rule.setContent { KankiTheme { ImportSheet(Category.WG, true, {}, { _, _ -> }, { _, _ -> }) } }
-        rule.onNodeWithText("فایل .txt").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("فایل " + ltr(".txt")).performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("تست و ذخیره").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("افزودن و اتصال").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("چسباندن").assertIsDisplayed()
@@ -40,7 +40,7 @@ class DialogProbeTest {
     @Test fun txtExport() {
         val top = listOf(cafe.kankipro.warp.core.WgScan.Hit("162.159.192.7:2408", 70, 2, 0, "FRA", true, "AWG"))
         rule.setContent { KankiTheme { TxtExportSheet(Category.WG, cafe.kankipro.warp.core.NetKind.WIFI, top, emptyList(), {}) } }
-        rule.onNodeWithText("خروجی لیست (.txt)").assertIsDisplayed()
+        rule.onNodeWithText("خروجی لیست (" + ltr(".txt") + ")").assertIsDisplayed()
         rule.onNodeWithText("ذخیره و اشتراک").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("کپی").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("همه‌ی آی‌پی‌های سالم").assertIsDisplayed()
@@ -81,17 +81,17 @@ class DialogProbeTest {
     @Test fun export() {
         val hits = (1..12).map { cafe.kankipro.warp.core.WgScan.Hit("162.159.192.$it:2408", 80 + it, 3, 0, "FRA", true, "AWG") }
         rule.setContent { KankiTheme { ExportSheet(cafe.kankipro.warp.core.Options(), Category.WG, hits) {} } }
-        rule.onNodeWithText("۰/۱۰").assertExists()
+        rule.onNodeWithText("0/10").assertExists()
         // the sheet slides in, so a touch may land outside it in the test: the click action itself
-        rule.onNodeWithText("۱۰ تای اول").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        rule.onNodeWithText("10 تای اول").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         rule.waitForIdle()
-        rule.onNodeWithText("۱۰/۱۰").assertExists()
+        rule.onNodeWithText("10/10").assertExists()
         // the two quick choices: the format (AmneziaVPN / plain WireGuard) and the DNS inside the files
         rule.onNodeWithText("فرمت").assertExists()
         rule.onNodeWithText("AmneziaVPN").assertExists()
         rule.onNodeWithText("WireGuard ساده").assertExists()
-        rule.onNodeWithText("1.1.1.1 (استاندارد)").assertExists()
-        rule.onNodeWithText("DNS فعلی برنامه").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        rule.onNodeWithText(rtl("1.1.1.1 (استاندارد)")).assertExists()
+        rule.onNodeWithText(rtl("DNS برنامه")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         rule.waitForIdle()
         rule.onNodeWithText("1.1.1.1, 1.0.0.1", substring = true).assertExists()
     }
@@ -99,7 +99,7 @@ class DialogProbeTest {
     /** The settings cards start closed, and one opened stays open across tabs (the state lives with the app). */
     @Test fun settingsCardsKeepTheirState() {
         SettingsFolds.reset()
-        assertEquals(0, SettingsFolds.open)
+        assertEquals(null, SettingsFolds.active)
         var tab by mutableStateOf(Tab.SETTINGS)
         rule.setContent {
             KankiTheme {
@@ -109,7 +109,7 @@ class DialogProbeTest {
             }
         }
         rule.onNodeWithText("نوع آی‌پی").assertDoesNotExist()
-        rule.onNodeWithText("DNS").performClick()
+        rule.onNodeWithText("DNS و شبکه").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("نوع آی‌پی").assertExists()
         tab = Tab.LOG
@@ -119,5 +119,39 @@ class DialogProbeTest {
         rule.onNodeWithText("نوع آی‌پی").assertExists()
         assertTrue(SettingsFolds.isOpen(SettingsFolds.CARD_DNS))
         SettingsFolds.reset()
+    }
+
+    /** 0.20.0: the settings are an accordion: one card open at a time, a second tap closes it. */
+    @Test fun settingsOpenOneCardAtATime() {
+        SettingsFolds.reset()
+        rule.setContent { KankiTheme { SettingsScreen(cafe.kankipro.warp.core.Options(), {}, {}) } }
+        rule.onNodeWithText("DNS و شبکه").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("نوع آی‌پی").assertExists()
+        rule.onNodeWithText("اتصال و حافظه").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(SettingsFolds.CARD_CONNECT, SettingsFolds.active)
+        rule.onNodeWithText("نوع آی‌پی").assertDoesNotExist()
+        rule.onNodeWithText("حالت ایران").assertExists()
+        rule.onNodeWithText("اتصال و حافظه").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(null, SettingsFolds.active)
+        rule.onNodeWithText("حالت ایران").assertDoesNotExist()
+        // every setting is still somewhere: AWG Junk moved under anti-filtering
+        rule.onNodeWithText("ضد فیلترینگ (پیشرفته)").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("AWG Junk").assertExists()
+        SettingsFolds.reset()
+    }
+
+    @Test fun anAccordionHasOneOpenCard() {
+        SettingsFolds.reset()
+        assertEquals(null, SettingsFolds.active)
+        SettingsFolds.toggle(SettingsFolds.CARD_DNS)
+        SettingsFolds.toggle(SettingsFolds.CARD_ANTI)
+        assertTrue(SettingsFolds.isOpen(SettingsFolds.CARD_ANTI) && !SettingsFolds.isOpen(SettingsFolds.CARD_DNS))
+        SettingsFolds.toggle(SettingsFolds.CARD_ANTI)
+        assertEquals(null, SettingsFolds.active)
+        assertEquals(SettingsFolds.CARD_ACCOUNT, SettingsFolds.CARD_ZCORE)
     }
 }

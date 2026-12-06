@@ -90,9 +90,9 @@ class ShotsTest {
             stage = 2, done = 150, total = 360, tested = 1778, answered = 412, healthy = 63, openPorts = listOf(443, 500, 1701, 4500, 4443, 8443, 8095),
             resultFor = c, plan = plan, progress = cafe.kankipro.warp.core.ScanEta.progress(plan, 2, 150, 360), etaS = 100)
         part("9a-scan-progress") { ScanProgress(st, K.z, c) }
-        rule.onNodeWithText("مرحله ۲: پایداری").assertExists()
-        rule.onNodeWithText("۰۱:۴۰", substring = true).assertExists()
-        rule.onNodeWithText("۶۳ سالم پیدا شد").assertExists()
+        rule.onNodeWithText("مرحله 2: پایداری").assertExists()
+        rule.onNodeWithText("01:40", substring = true).assertExists()
+        rule.onNodeWithText("63 سالم پیدا شد").assertExists()
         rule.onNodeWithText("توقف").assertExists()
     }
 
@@ -104,7 +104,7 @@ class ShotsTest {
         part("9b-import") {
             ImportBody(c, text, {}, "KankiWarp-Z-H3-20261203-1830.txt", found.size, inside.size, cafe.kankipro.warp.core.IpTest.foreign(c, outside), true, {}, {}, {}, {})
         }
-        rule.onNodeWithText("فایل .txt").assertExists()
+        rule.onNodeWithText("فایل " + ltr(".txt")).assertExists()
         rule.onNodeWithText("تست و ذخیره").assertExists()
         rule.onNodeWithText("افزودن و اتصال").assertExists()
         
@@ -117,7 +117,7 @@ class ShotsTest {
         part("9c-txt-export") { TxtExportBody(c, cafe.kankipro.warp.core.ListShare.Amount.TOP_50, {}, rows, null, true, {}, {}) }
         rule.onNodeWithText("ذخیره و اشتراک").assertExists()
         rule.onNodeWithText("کپی").assertExists()
-        rule.onNodeWithText("۵۰ برتر").assertExists()
+        rule.onNodeWithText("50 برتر").assertExists()
     }
 
     @Test fun idle() = shot("1-idle", ConnState())
@@ -134,6 +134,32 @@ class ShotsTest {
             egress = Probe.Egress("104.28.212.71", "FRA", "DE", "on", 86), gateway = "162.159.198.2:443",
             startedAt = 0),
     )
+
+    /** Connected on AWG: one row of «متصل», the timer and «AWG · Full»; the ping card, traffic and the two addresses. */
+    @Test fun runningAwg() {
+        shot(
+            "3c-running-awg",
+            ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.AMNEZIA, actual = "AWG · Full",
+                egress = Probe.Egress("104.28.212.71", "FRA", "DE", "on", 92), gateway = "162.159.192.7:2408", startedAt = 0),
+            options = Options(transport = Transport.AMNEZIA),
+        )
+        rule.onNodeWithText("متصل").assertExists()
+        rule.onNodeWithText("AWG · Full").assertExists()
+        rule.onNodeWithText("92").assertExists()
+        rule.onNodeWithText("آی‌پی خروجی").assertExists()
+    }
+
+    /** «تست پینگ» while it runs: the counter, a spinner, a tap stops it. */
+    @Test fun pingRunning() {
+        val c = cafe.kankipro.warp.core.Category.WG
+        part("7f-ping-running") {
+            PingButton(cafe.kankipro.warp.core.LivePing.State(running = true, category = c, done = 12, total = 50), c, K.gold) {}
+            androidx.compose.foundation.layout.Spacer(Modifier.padding(6.dp))
+            PingButton(cafe.kankipro.warp.core.LivePing.State(), c, K.gold) {}
+        }
+        rule.onNodeWithText("12/50").assertExists()
+        rule.onNodeWithText("تست پینگ").assertExists()
+    }
 
     @Test fun zRunning() = shot(
         "3b-z-running",
@@ -225,7 +251,7 @@ class ShotsTest {
     @Test fun ipTest() {
         wgSample()
         shot("8-iptest-awg", ConnState(), Tab.IPTEST, Options(transport = Transport.AMNEZIA))
-        for (k in listOf("ورود", "ZIP", "کپی کانفیگ", "بازگردانی", "حذف", "رنج‌ها")) rule.onNodeWithText(k).assertExists()
+        for (k in listOf("ورود", "ZIP", "کانفیگ", "رنج‌ها", "خروجی " + ltr(".txt"), "بازگردانی", "حذف")) rule.onNodeWithText(k).assertExists()
     }
 
     @Test fun ipTestH3() {
@@ -259,7 +285,7 @@ class ShotsTest {
     @Test fun settings() = shot("5-settings", ConnState(), Tab.SETTINGS)
 
     @Test fun settingsDns() = shot("5a-settings-dns", ConnState(), Tab.SETTINGS) {
-        rule.onNodeWithText("DNS").performClick()
+        rule.onNodeWithText("DNS و شبکه").performClick()
         rule.mainClock.advanceTimeBy(600)
         rule.onNodeWithText("خروج DNS از تونل").assertExists()
     }
@@ -287,18 +313,18 @@ class ShotsTest {
     }
 
     @Test fun settingsAntiFilter() = shot("5c-settings-filter", ConnState(), Tab.SETTINGS, Options(fragment = true, frag = cafe.kankipro.warp.core.Frag.TINY)) {
-        rule.onNodeWithText("ضد فیلترینگ").performClick()
+        rule.onNodeWithText("ضد فیلترینگ (پیشرفته)").performClick()
         rule.mainClock.advanceTimeBy(600)
         rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top, durationMillis = 300) }
     }
 
     @Test fun settingsConnect() = shot("5b-settings-connect", ConnState(), Tab.SETTINGS) {
-        rule.onAllNodesWithText("اتصال")[0].performClick()
+        rule.onNodeWithText("اتصال و حافظه").performClick()
         rule.mainClock.advanceTimeBy(600)
     }
 
     @Test fun settingsAccount() = shot("5d-settings-account", ConnState(), Tab.SETTINGS) {
-        rule.onNodeWithText("اکانت و پشتیبان").performClick()
+        rule.onNodeWithText("اکانت و Z-Core").performClick()
     }
 
     @Test fun log() {
@@ -307,7 +333,7 @@ class ShotsTest {
             "17:20:03 [+] using cloudflare edge 162.159.198.2:443", "verified via MASQUE · HTTP/2: 104.28.212.71 FRA warp=on")
             .forEach { Engine.note(it) }
         shot("6-log", ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H2, gateway = "162.159.198.2:443", startedAt = 0), Tab.LOG)
-        rule.onNodeWithText("فایل .txt").assertExists()
+        rule.onNodeWithText("فایل " + ltr(".txt")).assertExists()
         rule.onNodeWithText("کپی").assertExists()
     }
 }

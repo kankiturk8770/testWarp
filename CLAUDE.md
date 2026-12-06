@@ -42,6 +42,9 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-06 — نسخه‌ی 0.20.0 (همان برنچ `ccr-e5ed97ee-a03gy4`، روی بازسازی ریشه‌ای): «تست پینگ» (`LivePing`: `plan`/`needsReserve`/`pace`، `EndpointStore.refreshPings`، `LivePing.tunnel`؛ `IpTest.start` اول `LivePing.cancel`)
+  و ظاهر Kanki Glass (`K.edge`، `glass()`، `GlassCard`، `Ambient`، `Capsule`، `PingButton`، `GlassChip`، `SettingsFolds.active` تک‌باز، چهار کارت تنظیمات). **قانون:** ارقام UI انگلیسی (`fa` فقط `toString`)؛ متن فارسی+لاتین با `ltr`/`rtl` یا `TextDirection.Content`؛
+  برچسب‌ها فنی (`Kanki.persian` ← `AWG · Full`/`AWG · Lite`/`WG`). تست: ۱۹۰ سبز + Go `-race`. روی گوشی هنوز نه.
 - 2026-12-06 — بازسازی ریشه‌ای روی 0.19.0 (برنچ `ccr-e5ed97ee-a03gy4`، **بی bump نسخه، به main نرفته، ریلیز نشده**، به خواست صاحب پروژه):
   اسکن کامل در Go (`Kanki.batch` یک تماس برای هر دسته، `kanki_scan_progress`، `Scanner.rounds`)، کشف پورت (`EndpointPools.discoveryTargets`) و بودجه‌ی `FULL_WG_BUDGET`/`QUICK_WG_BUDGET`،
   `Category.Z_H2`، `Kanki.instantTargets`، `SecretBox` (Keystore؛ در تست `SecretBox.key`)، `JoinDialog`، `WarpService.startOf` (Always-on)، `CrashLog.flush` (نوشتن در نخ جدا).

@@ -129,8 +129,15 @@ class CoreTest {
         assertTrue(!wg.has("i"))
     }
 
-    @Test fun kankiDetailIsPersian() {
-        assertEquals("Gool · MASQUE HTTP/3 → WireGuard ساده (بی‌پوشش)", Kanki.persian("Gool · MASQUE HTTP/3 → WireGuard plain"))
+    /** 0.20.0: short technical tags, no «آشغال» / «بی‌پوشش». */
+    @Test fun kankiDetailIsAShortTechnicalTag() {
+        assertEquals("Gool · MASQUE HTTP/3 → WG", Kanki.persian("Gool · MASQUE HTTP/3 → WireGuard plain"))
+        assertEquals("AWG · Full", Kanki.persian("Amnezia · full disguise"))
+        assertEquals("AWG · Lite", Kanki.persian("Amnezia · junk only"))
+        for (d in listOf("Amnezia · full disguise", "Amnezia · junk only", "WireGuard + junk", "WireGuard plain")) {
+            val p = Kanki.persian(d)
+            assertTrue(p, listOf("آشغال", "بی‌پوشش", "پوشش کامل", "I1–I4").none { it in p })
+        }
     }
 
     @Test fun kankiAccountsPerTransport() {

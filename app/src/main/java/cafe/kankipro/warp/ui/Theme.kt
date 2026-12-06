@@ -1,5 +1,22 @@
 package cafe.kankipro.warp.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -13,13 +30,14 @@ import androidx.compose.ui.unit.sp
 import cafe.kankipro.warp.R
 
 /**
- * Deep night (#0B0F17) with matte cards (#131A26) and fine borders (#1F2937); emerald for connected
- * and good ping, purple for Z-Core (light while off, solid while on), amber for a middling ping,
- * red for errors; one electric blue carries every action. (gold is the accent, wine the surface.)
+ * «Kanki Glass» (0.20.0): deep night (#080C14) under a soft halo at the top, glass cards (#111827)
+ * with a light top edge; emerald for connected and good ping, purple for Z-Core (light while off,
+ * neon while on), amber for a middling ping, red for errors; one electric blue carries every action.
+ * (gold is the accent, wine the glass surface: the old names stay, every screen uses them.)
  */
 object K {
-    val night = Color(0xFF0B0F17)     // background: deep night
-    val wine = Color(0xFF131A26)      // cards: matte surface
+    val night = Color(0xFF080C14)     // background: deep night
+    val wine = Color(0xFF111827)      // glass cards
     val wineLine = Color(0xFF1F2937)  // fine card borders, idle ring segments
     val gold = Color(0xFF4D9FFF)      // the accent: actions, proven stages
     val champagne = Color(0xFFE6EEFF) // primary text
@@ -30,7 +48,40 @@ object K {
     val z = Color(0xFF8B5CF6)         // purple: Z-Core (the Zero Trust route) when on
     val zLight = Color(0xFFC4B5FD)    // light purple: Z-Core when off
     val ash = Color(0xFF5B6B86)       // timestamps in the log
-    val glass = Color(0x66131A26)     // tile fill over the background
+    val glass = Color(0x99111827)     // a key or chip over the background
+    /** The specular top edge of every glass surface: light above, almost nothing below. */
+    val edge = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.03f)))
+}
+
+/** Corners: 16 for cards and sheets, 12 for rows and keys. */
+val CardShape = RoundedCornerShape(16.dp)
+val RowShape = RoundedCornerShape(12.dp)
+
+/** A glass surface: [K.wine] (or [fill]) with the light top edge, clipped to [shape]. */
+fun Modifier.glass(shape: Shape = CardShape, fill: Color = K.wine, edge: Brush = K.edge): Modifier =
+    clip(shape).background(fill, shape).border(1.dp, edge, shape)
+
+/** A glass card: 16dp corners, the light top edge, 14dp of room inside. */
+@Composable
+fun GlassCard(
+    modifier: Modifier = Modifier,
+    padding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+    edge: Brush = K.edge,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier.glass(CardShape, edge = edge).padding(padding), content = content)
+}
+
+/** The halo at the top of every screen: blue idle, purple on Z-Core, emerald connected (it fades between them). */
+@Composable
+fun Ambient(color: Color, modifier: Modifier = Modifier) {
+    val c by animateColorAsState(color, tween(700), label = "ambient")
+    Canvas(modifier) {
+        val center = Offset(size.width / 2, -size.width * 0.15f)
+        drawRect(K.night)
+        drawCircle(Brush.radialGradient(listOf(c.copy(alpha = 0.20f), c.copy(alpha = 0.06f), Color.Transparent), center, size.width * 0.95f),
+            size.width * 0.95f, center)
+    }
 }
 
 val Vazir = FontFamily(
@@ -48,7 +99,8 @@ object T {
     val big = TextStyle(fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 28.sp, textDirection = rtl)
     val body = TextStyle(fontFamily = Vazir, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 22.sp, textDirection = rtl)
     val strong = TextStyle(fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 16.sp, textDirection = rtl)
-    val mono = TextStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 20.sp, textDirection = TextDirection.Ltr)
+    /** Numbers, addresses, timers: Vazirmatn with English digits, always left to right. */
+    val mono = TextStyle(fontFamily = Vazir, fontWeight = FontWeight.Bold, fontSize = 20.sp, textDirection = TextDirection.Ltr)
     val small = TextStyle(fontFamily = Vazir, fontWeight = FontWeight.Medium, fontSize = 12.sp, textDirection = rtl)
 }
 

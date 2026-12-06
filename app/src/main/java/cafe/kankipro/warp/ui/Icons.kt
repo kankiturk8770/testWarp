@@ -58,4 +58,14 @@ object Ic {
     val plus = icon("plus", "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")
     /** A small filled circle with a check, for a server our core carried a request through. */
     val verified = icon("verified", "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z")
+    /** A heartbeat line, for «تست پینگ». */
+    val pulse = icon("pulse", "M3.5 13h3.62l1.88-4.7 3.07 9.2 2.36-5.9 1.13 1.4H20.5v-2h-3.98L14.07 8.1l-2.15 5.38L8.86 4.3 5.77 11H3.5v2z")
+    /** A turning arrow, for «refresh». */
+    val refresh = icon("refresh", "M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z")
+    /** Sliders, for the settings tab. */
+    val tune = icon("tune", "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z")
+    /** A terminal prompt, for the log tab. */
+    val terminal = icon("terminal", "M20 4H4c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.89-2-2-2zm0 14H4V8h16v10zm-2-1h-6v-2h6v2zM7.5 17l-1.41-1.41L8.67 13l-2.59-2.59L7.5 9l4 4-4 4z")
+    /** A stopwatch-like square, for «stop». */
+    val stop = icon("stop", "M6 6h12v12H6z")
 }

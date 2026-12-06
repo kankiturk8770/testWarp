@@ -108,7 +108,7 @@ class DnsStore(private val kv: Kv) {
         /** Why [primary]/[secondary]/[name] cannot be saved, or null when they can. */
         fun problem(name: String, primary: String, secondary: String): String? = when {
             name.isBlank() -> "اسم خالی است"
-            name.trim().length > 32 -> "اسم بیشتر از ۳۲ حرف است"
+            name.trim().length > 32 -> "اسم بیشتر از 32 حرف است"
             !IpCheck.isUsableDns(primary.trim()) -> "آدرس اول آی‌پی درست نیست (IPv4 یا IPv6)"
             secondary.isNotBlank() && !IpCheck.isUsableDns(secondary.trim()) -> "آدرس دوم آی‌پی درست نیست (IPv4 یا IPv6)"
             secondary.isNotBlank() && primary.trim() == secondary.trim() -> "دو آدرس یکی‌اند"

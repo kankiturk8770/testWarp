@@ -10,11 +10,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,7 +53,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // first: a crash from here on is on disk, and the last one (if any) is on the «گزارش» screen
         CrashLog.install(applicationContext)
-        enableEdgeToEdge()
+        // edge to edge: the halo runs under both bars, both transparent with light icons
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         var options by mutableStateOf(Prefs.options(this))
         // opened from Cloudflare's Zero Trust enrolment link: the settings tab, and a yes before joining
@@ -62,7 +66,8 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) { Engine.prepareAll(applicationContext) }
         setContent {
             KankiTheme {
-                Box(Modifier.fillMaxSize().background(K.night).safeDrawingPadding()) {
+                // the screens keep clear of the bars themselves (App), so the background reaches the edges
+                Box(Modifier.fillMaxSize().background(K.night)) {
                     App(
                         options = options,
                         onOptions = {

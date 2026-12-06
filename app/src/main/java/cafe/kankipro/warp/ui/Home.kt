@@ -20,6 +20,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import cafe.kankipro.warp.core.EndpointStore
+import cafe.kankipro.warp.core.LivePing
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -59,9 +71,9 @@ import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.ZeroTrust
 
 /**
- * The connect screen (0.19.0): the logo and a ⋮ menu (Gool, Masque-in-Masque) on top, the connect
- * button in the middle, the five protocol keys (AWG, WG, M-H3, M-H2, Z-Core) under it, then the best
- * countries of the active list and «انتخاب کشور / سرورها».
+ * The connect screen (0.20.0, «Kanki Glass»): the logo and a glass ⋮ menu (Gool, Masque-in-Masque) on
+ * top, the crystal connect button, the state in one line, the five protocol keys on one rail, then the
+ * best countries of the active list with «تست پینگ» and «انتخاب کشور / سرورها».
  */
 @Composable
 internal fun Home(
@@ -77,15 +89,16 @@ internal fun Home(
     val free = s.phase == Phase.IDLE || s.phase == Phase.ERROR
     var sheet by remember { mutableStateOf(false) }
     val cat = Category.of(options)
+    val portal by animateDpAsState(if (s.phase == Phase.RUNNING) 152.dp else 188.dp, tween(450), label = "portal")
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             TopBar(options, free, onOptions)
-            Spacer(Modifier.height(10.dp))
-            Portal(s.copy(z = if (free) options.zRoute else s.z), 200.dp, onToggle)
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
+            Portal(s.copy(z = if (free) options.zRoute else s.z), portal, onToggle)
+            Spacer(Modifier.height(8.dp))
             Status(s, options, lists)
             if (s.phase == Phase.CONNECTING || s.phase == Phase.ERROR) {
                 Spacer(Modifier.height(12.dp))
@@ -93,13 +106,13 @@ internal fun Home(
             }
             Spacer(Modifier.height(16.dp))
             if (s.phase == Phase.RUNNING) {
-                InfoGrid(s)
+                InfoGrid(s, options.port)
                 Spacer(Modifier.height(14.dp))
             }
             ProtoBar(options, free, onOptions)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(18.dp))
             // a country can be picked while connected too (it switches at once), only not while stopping
-            Countries(cat, lists, options.zRoute, s.phase != Phase.STOPPING, onPick = { ep ->
+            Countries(cat, lists, options.zRoute, s.phase != Phase.STOPPING, s.phase == Phase.RUNNING, onPick = { ep ->
                 IpTest.pick(ctx, cat, ep)
                 if (!free) onConnectNow()
             }) { sheet = true }
@@ -107,7 +120,7 @@ internal fun Home(
         }
         if (sheet) {
             ServerSheet(
-                cat = cat, lists = lists, z = options.zRoute, enabled = true,
+                cat = cat, lists = lists, z = options.zRoute, enabled = true, connected = s.phase == Phase.RUNNING,
                 onClose = { sheet = false },
                 onPick = { ep -> IpTest.pick(ctx, cat, ep); sheet = false; if (ep != null) onConnectNow() },
                 onAdd = { c -> IpTest.addCustom(ctx, cat, c); sheet = false; onConnectNow() },
@@ -119,35 +132,61 @@ internal fun Home(
     }
 }
 
-/** «KankiWarp» and the ⋮ menu with the two-layer tunnels (Gool, Masque-in-Masque). */
+/** What each two-layer tunnel is, under its name in the ⋮ menu. */
+private val Transport.subtitle get() = when (this) { Transport.GOOL -> "WG داخل MASQUE"; Transport.MIM -> "MASQUE دولایه"; else -> "" }
+
+/**
+ * The logo on the right; on the left a glass round ⋮ with the two-layer tunnels (Gool, Masque-in-Masque),
+ * a dot on it only while one of them or Iran mode is on. Picking one leaves Z-Core (they have no Zero Trust route).
+ */
 @Composable
 private fun TopBar(options: Options, enabled: Boolean, onOptions: (Options) -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    val accent = if (options.zRoute) K.z else K.gold
+    val marked = options.transport in Options.ADVANCED || options.iran
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(if (options.zRoute) K.z else K.gold), contentAlignment = Alignment.Center) {
-                    Icon(Ic.shield, null, tint = K.night, modifier = Modifier.size(16.dp))
-                }
+                Box(
+                    Modifier.size(30.dp).clip(RoundedCornerShape(9.dp))
+                        .background(Brush.linearGradient(listOf(accent, accent.copy(alpha = 0.6f)))),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Ic.shield, null, tint = K.night, modifier = Modifier.size(18.dp)) }
                 Spacer(Modifier.width(8.dp))
-                Text("Kanki", style = T.title.copy(fontSize = 18.sp, textDirection = TextDirection.Ltr), color = K.champagne)
-                Text("Warp", style = T.title.copy(fontSize = 18.sp, textDirection = TextDirection.Ltr), color = if (options.zRoute) K.z else K.gold)
+                Text("Kanki", style = T.title.copy(fontSize = 19.sp, textDirection = TextDirection.Ltr), color = K.champagne)
+                Text("Warp", style = T.title.copy(fontSize = 19.sp, textDirection = TextDirection.Ltr), color = accent)
             }
         }
         Spacer(Modifier.weight(1f))
         if (options.transport in Options.ADVANCED) Badge(options.transport.short, K.gold)
         if (options.iran) { Spacer(Modifier.width(6.dp)); Badge("Iran", K.ok) }
+        Spacer(Modifier.width(8.dp))
         Box {
-            Box(Modifier.size(40.dp).clip(CircleShape).clickable(enabled = enabled) { menu = true }, contentAlignment = Alignment.Center) {
-                Icon(Ic.more, "منو", tint = K.champagne, modifier = Modifier.size(22.dp))
+            Box(
+                Modifier.size(42.dp).glass(CircleShape).clickable(enabled = enabled) { menu = true }.semantics { contentDescription = "منو" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Ic.more, null, tint = K.champagne, modifier = Modifier.size(22.dp))
+                if (marked) Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(8.dp).clip(CircleShape).background(K.ok))
             }
-            DropdownMenu(menu, { menu = false }, containerColor = K.wine) {
-                Options.ADVANCED.forEach { t ->
-                    DropdownMenuItem(
-                        text = { Text(t.title, style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = if (options.transport == t) K.gold else K.champagne) },
-                        trailingIcon = { if (options.transport == t) Icon(Ic.check, null, tint = K.gold, modifier = Modifier.size(16.dp)) },
-                        onClick = { menu = false; onOptions(options.copy(transport = t)) },
-                    )
+            MaterialTheme(shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(14.dp))) {
+                DropdownMenu(
+                    menu, { menu = false }, containerColor = K.wine,
+                    modifier = Modifier.border(1.dp, K.edge, RoundedCornerShape(14.dp)),
+                ) {
+                    Options.ADVANCED.forEach { t ->
+                        val on = options.transport == t
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(t.title, style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = if (on) K.gold else K.champagne)
+                                    Text(t.subtitle, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Content), color = K.rose)
+                                }
+                            },
+                            trailingIcon = { if (on) Icon(Ic.check, null, tint = K.gold, modifier = Modifier.size(16.dp)) },
+                            onClick = { menu = false; onOptions(options.copy(transport = t, z = false)) },
+                        )
+                    }
                 }
             }
         }
@@ -155,9 +194,9 @@ private fun TopBar(options: Options, enabled: Boolean, onOptions: (Options) -> U
 }
 
 /**
- * The five protocol keys, equal, no check marks: AWG, WG, M-H3, M-H2 and Z-Core. Z-Core is light
- * purple while off; a tap opens «فعال‌سازی Z-Core» until a team is active, then turns it solid purple
- * and every list and country switches to the Zero Trust route (M-H2 has none there).
+ * The five protocol keys, equal, on one glass rail: AWG, WG, M-H3, M-H2 and Z-Core. Z-Core is
+ * translucent purple while off and neon purple while on; a tap opens «فعال‌سازی Z-Core» until a team is
+ * active. All four protocols run on the Zero Trust route too.
  */
 @Composable
 internal fun ProtoBar(options: Options, enabled: Boolean, onOptions: (Options) -> Unit) {
@@ -167,18 +206,25 @@ internal fun ProtoBar(options: Options, enabled: Boolean, onOptions: (Options) -
     val team by produceState<String?>(null, zt.step) { value = withContext(Dispatchers.IO) { ZeroTrust.team(ctx) } }
     val zOn = options.z && team != null
     var asking by rememberSaveable { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+        Modifier.fillMaxWidth().glass(RoundedCornerShape(16.dp)).padding(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
         Options.MAIN.forEach { t ->
             val on = options.transport == t
             val blocked = zOn && t !in Options.Z_TRANSPORTS
             val accent = if (zOn) K.z else K.gold
-            ProtoKey(Modifier.weight(1f), t.short, on, if (on) accent else K.champagne, if (on) accent else K.wineLine,
-                if (on) accent.copy(alpha = 0.16f) else K.wine, enabled && !blocked) {
+            ProtoKey(Modifier.weight(1f), t.short, on, if (on) accent else K.champagne, if (on) accent.copy(alpha = 0.7f) else Color.Transparent,
+                if (on) accent.copy(alpha = 0.16f) else Color.Transparent, enabled && !blocked) {
                 onOptions(options.copy(transport = t))
             }
         }
-        ProtoKey(Modifier.weight(1f), "Z-Core", zOn, if (zOn) K.night else K.zLight, if (zOn) K.z else K.zLight.copy(alpha = 0.5f),
-            if (zOn) K.z else K.zLight.copy(alpha = 0.10f), enabled) {
+        ProtoKey(
+            Modifier.weight(1f), "Z-Core", zOn, if (zOn) Color.White else K.zLight,
+            if (zOn) K.zLight else K.z.copy(alpha = 0.35f),
+            if (zOn) K.z.copy(alpha = 0.85f) else K.z.copy(alpha = 0.10f), enabled,
+            glow = zOn,
+        ) {
             when {
                 team == null -> asking = true
                 zOn -> onOptions(options.copy(z = false))
@@ -193,10 +239,18 @@ internal fun ProtoBar(options: Options, enabled: Boolean, onOptions: (Options) -
 }
 
 @Composable
-private fun ProtoKey(modifier: Modifier, name: String, on: Boolean, text: Color, edge: Color, fill: Color, enabled: Boolean, onClick: () -> Unit) {
+private fun ProtoKey(
+    modifier: Modifier, name: String, on: Boolean, text: Color, edge: Color, fill: Color, enabled: Boolean,
+    glow: Boolean = false, onClick: () -> Unit,
+) {
     Box(
-        modifier.height(44.dp).alpha(if (enabled) 1f else 0.4f).clip(RoundedCornerShape(12.dp)).background(fill)
-            .border(if (on) 1.5.dp else 1.dp, edge, RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick),
+        modifier.height(42.dp).alpha(if (enabled) 1f else 0.4f)
+            .then(if (glow) Modifier.drawBehind {
+                drawRoundRect(Brush.radialGradient(listOf(K.z.copy(alpha = 0.55f), Color.Transparent), center, size.maxDimension * 0.8f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
+            } else Modifier)
+            .clip(RowShape).background(fill)
+            .border(if (on) 1.5.dp else 1.dp, edge, RowShape).clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Text(name, style = T.strong.copy(fontSize = 12.sp, textDirection = TextDirection.Ltr), color = text, maxLines = 1, textAlign = TextAlign.Center)
@@ -204,54 +258,100 @@ private fun ProtoKey(modifier: Modifier, name: String, on: Boolean, text: Color,
 }
 
 /**
- * The 2–4 best countries of the active list as round chips (flag, ping under it): a tap makes that
- * country's best server the one connect goes to. Under them «انتخاب کشور / سرورها» opens the list.
+ * The 2–4 best countries of the active list as compact glass chips (flag, name, ping): a tap makes that
+ * country's best server the one connect goes to. Over them «تست پینگ» measures the list again (a
+ * counter and a spinner while it runs, a tap stops it); under them «انتخاب کشور / سرورها».
  */
 @Composable
-private fun Countries(cat: Category, lists: IpTest.State, z: Boolean, enabled: Boolean, onPick: (String) -> Unit, onOpen: () -> Unit) {
+private fun Countries(
+    cat: Category, lists: IpTest.State, z: Boolean, enabled: Boolean, connected: Boolean,
+    onPick: (String) -> Unit, onOpen: () -> Unit,
+) {
+    val ctx = LocalContext.current
     val accent = if (z) K.z else K.gold
     val top = remember(lists.lists, cat) { IpTest.topCountries(lists.of(cat)) }
     val chosen = lists.selected[cat]
+    val ping by LivePing.state.collectAsState()
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("کشورها", style = T.small.copy(fontSize = 12.sp), color = K.rose, modifier = Modifier.weight(1f))
-            Text(listName(cat), style = T.small.copy(fontSize = 11.sp), color = accent)
+            Text("کشورها", style = T.strong.copy(fontSize = 14.sp), color = K.champagne, modifier = Modifier.weight(1f))
+            PingButton(ping, cat, accent, enabled = !lists.running) {
+                if (ping.running) LivePing.cancel()
+                else if (!LivePing.start(ctx, cat, null, connected)) LivePing.state.value.note.ifBlank { null }?.let {
+                    android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
         if (top.isEmpty()) {
             Text("—", style = T.small, color = K.rose, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
         } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 top.forEach { c ->
                     val on = chosen == c.endpoint
-                    Column(
-                        Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled) { onPick(c.endpoint) }.padding(4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    Row(
+                        Modifier.weight(1f).height(44.dp)
+                            .glass(RowShape, fill = if (on) accent.copy(alpha = 0.16f) else K.wine,
+                                edge = if (on) Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.5f))) else K.edge)
+                            .clickable(enabled = enabled) { onPick(c.endpoint) }.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
                     ) {
-                        Box(
-                            Modifier.size(54.dp).clip(CircleShape).background(if (on) accent.copy(alpha = 0.18f) else K.wine)
-                                .border(if (on) 2.dp else 1.dp, if (on) accent else K.wineLine, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) { Text(flag(c.cc) ?: c.cc, style = T.title.copy(fontSize = 24.sp)) }
-                        Spacer(Modifier.height(4.dp))
-                        Text(Colos.countryName(c.cc), style = T.small.copy(fontSize = 11.sp), color = K.champagne, maxLines = 1)
-                        Text("${c.pingMs} ms", style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = pingColor(c.pingMs))
+                        Text(flag(c.cc) ?: c.cc, style = T.strong.copy(fontSize = 16.sp))
+                        Spacer(Modifier.width(5.dp))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(Colos.countryName(c.cc), style = T.small.copy(fontSize = 11.sp), color = K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (c.pingMs < EndpointStore.UNMEASURED_RTT) "${c.pingMs} ms" else "—",
+                                style = T.mono.copy(fontSize = 11.sp), color = pingColor(c.pingMs.takeIf { it < EndpointStore.UNMEASURED_RTT }))
+                        }
                     }
                 }
             }
         }
         Spacer(Modifier.height(10.dp))
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(14.dp)).background(K.wine)
-                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp)).clickable(onClick = onOpen).padding(horizontal = 14.dp),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .glass(CardShape, edge = Brush.verticalGradient(listOf(accent.copy(alpha = 0.55f), accent.copy(alpha = 0.12f))))
+                .clickable(onClick = onOpen).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Ic.globe, null, tint = accent, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text("انتخاب کشور / سرورها", style = T.strong.copy(fontSize = 14.sp), color = K.champagne, modifier = Modifier.weight(1f))
-            Text(fa(lists.of(cat).size + lists.customOf(cat).size), style = T.small, color = K.rose)
+            Badge("${lists.of(cat).size + lists.customOf(cat).size}", accent)
             Spacer(Modifier.width(6.dp))
             Icon(Ic.chevronDown, null, tint = K.rose, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+/**
+ * «تست پینگ»: a glass capsule with a pulse; while [ping] runs for [cat] it shows «12/50» and a spinner,
+ * and a tap stops it.
+ */
+@Composable
+internal fun PingButton(ping: LivePing.State, cat: Category, accent: Color, enabled: Boolean = true, onClick: () -> Unit) {
+    val mine = ping.running && ping.category == cat
+    val other = ping.running && !mine
+    Row(
+        Modifier.height(34.dp).alpha(if (enabled && !other) 1f else 0.45f)
+            .glass(RoundedCornerShape(50), fill = accent.copy(alpha = if (mine) 0.18f else 0.10f),
+                edge = Brush.verticalGradient(listOf(accent.copy(alpha = 0.6f), accent.copy(alpha = 0.2f))))
+            .clickable(enabled = (enabled && !other) || mine, onClick = onClick)
+            .semantics { contentDescription = if (mine) "توقف تست پینگ" else "تست پینگ" }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (mine) {
+            CircularProgressIndicator(Modifier.size(14.dp), color = accent, strokeWidth = 2.dp, trackColor = accent.copy(alpha = 0.2f))
+            Spacer(Modifier.width(7.dp))
+            Text("${ping.done}/${ping.total}", style = T.mono.copy(fontSize = 12.sp), color = K.champagne)
+            Spacer(Modifier.width(6.dp))
+            Icon(Ic.stop, null, tint = accent, modifier = Modifier.size(12.dp))
+        } else {
+            Icon(Ic.pulse, null, tint = accent, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("تست پینگ", style = T.small.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold), color = accent)
         }
     }
 }

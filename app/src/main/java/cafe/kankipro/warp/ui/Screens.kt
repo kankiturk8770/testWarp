@@ -25,6 +25,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -79,6 +93,8 @@ import kotlinx.coroutines.delay
 
 enum class Tab(val title: String) { HOME("اتصال"), IPTEST("تست آی‌پی"), SETTINGS("تنظیمات"), LOG("گزارش") }
 
+private val Tab.icon get() = when (this) { Tab.HOME -> Ic.power; Tab.IPTEST -> Ic.radar; Tab.SETTINGS -> Ic.tune; Tab.LOG -> Ic.terminal }
+
 @Composable
 fun App(
     options: Options,
@@ -96,83 +112,127 @@ fun App(
 ) {
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     LaunchedEffect(settingsAsked) { if (settingsAsked > 0) tab = Tab.SETTINGS }
+    val s by Engine.state.collectAsState()
+    val accent = if (options.zRoute) K.z else K.gold
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        Column(Modifier.fillMaxSize().background(K.night)) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                when (tab) {
-                    Tab.HOME -> Home(options, onOptions, onToggle, onReserve, onConnectNow) { tab = Tab.IPTEST }
-                    Tab.IPTEST -> IpTestScreen(options, onOptions, onScan, onReserve, onConnectNow)
-                    Tab.SETTINGS -> SettingsScreen(options, onOptions, onForget)
-                    Tab.LOG -> LogScreen(options)
+        Box(Modifier.fillMaxSize().background(K.night)) {
+            // the halo sits under the status bar too (edge to edge): emerald connected, purple on Z-Core, blue idle
+            Ambient(when { s.phase == Phase.RUNNING -> K.ok; options.zRoute -> K.z; else -> K.gold }, Modifier.fillMaxWidth().height(360.dp))
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    when (tab) {
+                        Tab.HOME -> Home(options, onOptions, onToggle, onReserve, onConnectNow) { tab = Tab.IPTEST }
+                        Tab.IPTEST -> IpTestScreen(options, onOptions, onScan, onReserve, onConnectNow)
+                        Tab.SETTINGS -> SettingsScreen(options, onOptions, onForget)
+                        Tab.LOG -> LogScreen(options)
+                    }
                 }
+                // an error belongs to the screen it happened on: another tab clears it
+                NavBar(tab, accent) { if (it != tab) Engine.clearError(); tab = it }
             }
-            // an error belongs to the screen it happened on: another tab clears it
-            NavBar(tab, if (options.zRoute) K.z else K.gold) { if (it != tab) Engine.clearError(); tab = it }
         }
     }
 }
 
+/** Four tabs, an icon and a title each; the open one sits in a capsule of the accent. */
 @Composable
 private fun NavBar(tab: Tab, accent: Color, onTab: (Tab) -> Unit) {
-    Column {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(K.wineLine))
-        Row(
-            Modifier.fillMaxWidth().background(K.night).padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-        ) {
-            Tab.entries.forEach { t ->
-                val on = t == tab
-                Column(
-                    Modifier.clip(RoundedCornerShape(10.dp)).clickable { onTab(t) }
-                        .heightIn(min = 40.dp).padding(horizontal = 10.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(t.title, style = T.small.copy(fontSize = 13.sp), color = if (on) accent else K.rose)
-                    Spacer(Modifier.height(3.dp))
-                    Box(Modifier.size(width = 14.dp, height = 2.dp).clip(CircleShape).background(if (on) accent else Color.Transparent))
-                }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+            .glass(RoundedCornerShape(18.dp), fill = K.wine.copy(alpha = 0.92f)).padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceAround,
+    ) {
+        Tab.entries.forEach { t ->
+            val on = t == tab
+            val bg by androidx.compose.animation.animateColorAsState(if (on) accent.copy(alpha = 0.14f) else Color.Transparent, label = "tab")
+            Column(
+                Modifier.weight(1f).height(58.dp).clip(RoundedCornerShape(14.dp)).background(bg).clickable { onTab(t) }
+                    .semantics { contentDescription = t.title },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(t.icon, null, tint = if (on) accent else K.rose, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.height(3.dp))
+                Text(t.title, style = T.small.copy(fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium),
+                    color = if (on) accent else K.rose, maxLines = 1)
             }
         }
     }
 }
 
-/** Under the button: the state in one word, then where the connection goes (or is going): city, ping. */
+/**
+ * Under the button. Idle: «آماده» and a capsule with where connect goes («AWG · خودکار», «🇩🇪 فرانکفورت ·
+ * 92 ms»). Connected: one row, a green «متصل», the timer and a short tag («AWG · Full», «M-H3 · Z-Core»);
+ * the city and the ping are in the cards under it, not here again.
+ */
 @Composable
 internal fun Status(s: ConnState, options: Options, lists: IpTest.State) {
-    val title = when (s.phase) {
-        Phase.RUNNING -> "وصل"
-        Phase.CONNECTING -> "در حال اتصال"
-        Phase.STOPPING -> "قطع…"
-        Phase.ERROR -> "وصل نشد"
-        Phase.IDLE -> "آماده"
-    }
-    Text(title, style = T.big.copy(fontSize = 24.sp), color = when (s.phase) { Phase.ERROR -> K.ember; Phase.RUNNING -> K.ok; else -> K.champagne })
     when (s.phase) {
         Phase.RUNNING -> {
             var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
             LaunchedEffect(s.startedAt) { while (true) { now = SystemClock.elapsedRealtime(); delay(1000) } }
-            Text(clock(((now - s.startedAt) / 1000).coerceAtLeast(0)), style = T.mono.copy(fontSize = 18.sp), color = K.ok)
-            Spacer(Modifier.height(2.dp))
-            Text(destination(s.egress?.colo, s.egress?.pingMs?.toInt()) + "  ·  " + s.actual.ifBlank { s.transport?.title.orEmpty() },
-                style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                Badge("متصل", K.ok, big = true)
+                Spacer(Modifier.width(10.dp))
+                Text(clock(((now - s.startedAt) / 1000).coerceAtLeast(0)), style = T.mono.copy(fontSize = 18.sp), color = K.champagne)
+                Spacer(Modifier.width(10.dp))
+                Capsule(shortTag(s), if (s.z) K.z else K.gold)
+            }
         }
-        Phase.CONNECTING -> Text(s.message, style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Phase.ERROR -> Text(s.error.orEmpty(), style = T.strong.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr), color = K.ember,
-            textAlign = TextAlign.Center, maxLines = 1)
-        else -> {
+        Phase.CONNECTING, Phase.STOPPING -> {
+            Text(if (s.phase == Phase.STOPPING) "در حال قطع" else "در حال اتصال", style = T.big.copy(fontSize = 22.sp), color = K.champagne)
+            if (s.message.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(s.message, style = T.small.copy(textDirection = TextDirection.Content), color = K.rose, textAlign = TextAlign.Center,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Phase.ERROR -> {
+            Text("وصل نشد", style = T.big.copy(fontSize = 22.sp), color = K.ember)
+            Text(s.error.orEmpty(), style = T.strong.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr), color = K.ember,
+                textAlign = TextAlign.Center, maxLines = 1)
+        }
+        Phase.IDLE -> {
+            Text("آماده", style = T.big.copy(fontSize = 22.sp), color = K.champagne)
+            Spacer(Modifier.height(6.dp))
             val cat = Category.of(options)
             val ep = lists.chosen(cat)
             val top = lists.of(cat).firstOrNull { it.endpoint == ep }
             val custom = lists.customOf(cat).firstOrNull { it.endpoint == ep }
             val line = when {
-                options.iran && !options.zRoute -> "Iran · M-H2 → AWG → Gool"
+                options.iran && !options.zRoute -> ltr("Iran · M-H2 → AWG → Gool")
                 custom != null -> custom.name.ifBlank { ltr(custom.endpoint) } + "  ·  " + ltr(custom.endpoint)
                 lists.selected[cat] != null && top != null -> destination(top.colo, top.pingMs.takeIf { !top.unmeasured })
                 lists.selected[cat] != null -> ltr(ep.orEmpty())
-                else -> options.transport.short + (if (options.zRoute) " · Z-Core" else "") + "  ·  خودکار"
+                else -> ltr(options.transport.short + if (options.zRoute) " · Z-Core" else "") + " · خودکار"
             }
-            Text(line, style = T.small, color = K.rose, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Capsule(line, if (options.zRoute) K.z else K.gold)
         }
+    }
+}
+
+/** What carries the traffic, as a short technical tag: «AWG · Full», «WG», «M-H3 · Z-Core». */
+internal fun shortTag(s: ConnState): String {
+    val a = s.actual
+    val base = when {
+        "AWG · Full" in a -> "AWG · Full"
+        "AWG · Lite" in a -> "AWG · Lite"
+        "Gool" in a || s.transport == cafe.kankipro.warp.core.Transport.GOOL -> "Gool"
+        "MASQUE در MASQUE" in a || s.transport == cafe.kankipro.warp.core.Transport.MIM -> "MiM"
+        else -> s.transport?.short ?: "—"
+    }
+    return base + if (s.z) " · Z-Core" else ""
+}
+
+/** A glass capsule with one line in it (Persian and Latin each kept in one piece). */
+@Composable
+internal fun Capsule(text: String, color: Color) {
+    Box(
+        Modifier.glass(RoundedCornerShape(50), fill = color.copy(alpha = 0.10f)).padding(horizontal = 14.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = T.small.copy(fontSize = 12.sp, textDirection = TextDirection.Content), color = K.champagne,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
     }
 }
 
@@ -224,54 +284,85 @@ internal fun Pipeline(s: ConnState) {
     }
 }
 
-/** Connected: ping and city, speed and total, and the two addresses (tap to copy). */
+/**
+ * Connected: two cards of one height (the ping, which a tap measures again through the tunnel, with
+ * the city; the traffic), then one slim card with the exit address and the gateway, each copied on tap.
+ */
 @Composable
-internal fun InfoGrid(s: ConnState) {
+internal fun InfoGrid(s: ConnState, port: Int = Options().port) {
     val t by Engine.traffic.collectAsState()
     val ctx = LocalContext.current
     val e = s.egress
+    val scope = rememberCoroutineScope()
+    var measuring by remember { mutableStateOf(false) }
+    val spin by rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "r")
+    val ping = e?.pingMs?.toInt()
+    val shown by androidx.compose.animation.core.animateFloatAsState(if (measuring) 0.35f else 1f, tween(300), label = "fade")
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Tile(Modifier.weight(1f), "پینگ") {
-                val ping = e?.pingMs?.toInt()
-                Text(ping?.let { "$it ms" } ?: "—", style = T.title.copy(textDirection = TextDirection.Ltr), color = pingColor(ping))
-                Text(destination(e?.colo, null).ifBlank { "—" }, style = T.small, color = K.champagne, maxLines = 1)
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassCard(Modifier.weight(1f).fillMaxHeight().clip(CardShape).clickable(enabled = !measuring) {
+                measuring = true
+                scope.launch { try { cafe.kankipro.warp.core.LivePing.tunnel(port) } finally { measuring = false } }
+            }.semantics { contentDescription = "پینگ" }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("پینگ", style = T.small.copy(fontSize = 11.sp), color = K.rose, modifier = Modifier.weight(1f))
+                    Icon(Ic.refresh, "سنجش دوباره", tint = K.rose, modifier = Modifier.size(15.dp).rotate(if (measuring) spin else 0f))
+                }
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.alpha(shown)) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(ping?.toString() ?: "—", style = T.mono.copy(fontSize = 26.sp), color = pingColor(ping))
+                            if (ping != null) Text(" ms", style = T.small.copy(textDirection = TextDirection.Ltr), color = K.rose, modifier = Modifier.padding(bottom = 4.dp))
+                        }
+                    }
+                }
+                Text(destination(e?.colo, null).ifBlank { "—" }, style = T.small, color = K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Tile(Modifier.weight(1f), "سرعت") {
-                Text("↓ ${bytes(t.downRate)}/s", style = T.strong.copy(textDirection = TextDirection.Ltr, fontSize = 15.sp), color = K.champagne)
-                Text("↑ ${bytes(t.upRate)}/s  ·  " + bytes(t.down + t.up), style = T.small.copy(textDirection = TextDirection.Ltr), color = K.rose)
+            GlassCard(Modifier.weight(1f).fillMaxHeight()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("ترافیک", style = T.small.copy(fontSize = 11.sp), color = K.rose, modifier = Modifier.weight(1f))
+                    Text(bytes(t.down + t.up), style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose)
+                }
+                Spacer(Modifier.height(4.dp))
+                Rate("↓", t.downRate, K.ok)
+                Rate("↑", t.upRate, K.gold)
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Tile(Modifier.fillMaxWidth(), null) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Spacer(Modifier.height(10.dp))
+        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
                 Copyable(Modifier.weight(1f), "آی‌پی خروجی", e?.ip, ctx)
-                Copyable(Modifier.weight(1f), "گره ورود", s.gateway.ifBlank { null }, ctx)
+                Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 8.dp).background(K.wineLine))
+                Copyable(Modifier.weight(1f), "دروازه", s.gateway.ifBlank { null }, ctx)
             }
         }
     }
 }
 
 @Composable
-private fun Tile(modifier: Modifier, label: String?, content: @Composable () -> Unit) {
-    Column(
-        modifier.clip(RoundedCornerShape(14.dp)).background(K.wine).border(1.dp, K.wineLine, RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        if (label != null) {
-            Text(label, style = T.small.copy(fontSize = 11.sp), color = K.rose)
-            Spacer(Modifier.height(2.dp))
+private fun Rate(arrow: String, rate: Long, color: Color) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(arrow, style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = color)
+            Spacer(Modifier.width(6.dp))
+            Text("${bytes(rate)}/s", style = T.mono.copy(fontSize = 14.sp), color = K.champagne, maxLines = 1)
         }
-        content()
     }
 }
 
 @Composable
 private fun Copyable(modifier: Modifier, label: String, value: String?, ctx: Context) {
-    Column(modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = value != null) { copy(ctx, value.orEmpty()) }.padding(vertical = 2.dp)) {
-        Text(label, style = T.small.copy(fontSize = 11.sp), color = K.rose)
-        Text(value ?: "—", style = T.strong.copy(textDirection = TextDirection.Ltr, fontSize = 13.sp), color = K.champagne,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Row(
+        modifier.clip(RowShape).clickable(enabled = value != null) { copy(ctx, value.orEmpty()) }.padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = T.small.copy(fontSize = 11.sp), color = K.rose)
+            Text(value ?: "—", style = T.mono.copy(fontSize = 13.sp), color = K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth())
+        }
+        if (value != null) { Spacer(Modifier.width(8.dp)); Icon(Ic.copy, "کپی", tint = K.rose, modifier = Modifier.size(15.dp)) }
     }
 }
 
@@ -288,38 +379,44 @@ internal fun pingColor(ms: Int?) = when {
     else -> K.ember
 }
 
-
 @Composable
-internal fun Badge(text: String, color: Color) {
+internal fun Badge(text: String, color: Color, big: Boolean = false) {
     Box(
-        Modifier.clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 1.dp)
-    ) { Text(text, style = T.small.copy(textDirection = TextDirection.Content, fontSize = 11.sp), color = color, maxLines = 1) }
+        Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.14f)).border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(50))
+            .padding(horizontal = if (big) 12.dp else 7.dp, vertical = if (big) 3.dp else 1.dp)
+    ) { Text(text, style = T.small.copy(textDirection = TextDirection.Content, fontSize = if (big) 13.sp else 11.sp, fontWeight = FontWeight.Bold), color = color, maxLines = 1) }
 }
 
+/** A glass key: the colour shows on its edge and text while it can be pressed. */
 @Composable
-internal fun SmallButton(text: String, color: Color, enabled: Boolean, onClick: () -> Unit) {
+internal fun SmallButton(text: String, color: Color, enabled: Boolean, height: Dp = 34.dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        Modifier.clip(RoundedCornerShape(16.dp)).border(1.dp, if (enabled) color else K.wineLine, RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick).heightIn(min = 32.dp).padding(horizontal = 12.dp),
+        modifier.glass(RowShape, fill = if (enabled) color.copy(alpha = 0.10f) else K.wine,
+            edge = if (enabled) Brush.verticalGradient(listOf(color.copy(alpha = 0.55f), color.copy(alpha = 0.20f))) else K.edge)
+            .clickable(enabled = enabled, onClick = onClick).heightIn(min = height).padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, style = T.small, color = if (enabled) color else K.rose, maxLines = 1) }
+    ) { Text(text, style = T.small.copy(textDirection = TextDirection.Content), color = if (enabled) color else K.rose, maxLines = 1) }
 }
 
-/** «افت ۰٪ · لرزش ۳» for a measured row; a gateway known only from a real connection says so instead. */
+/** «Loss 0% · 8ms» for a measured row; a gateway known only from a real connection says so instead. */
 internal fun lossLine(h: WgScan.Hit): String = when {
     h.unmeasured -> "بدون سنجش"
-    h.lossMeasured -> "افت ${fa(h.lossPct)}٪ · لرزش ${fa(h.jitterMs)}"
+    h.lossMeasured -> ltr("Loss ${h.lossPct}% · ${h.jitterMs}ms")
     h.verified -> "اتصال واقعی"
-    else -> "مخزن"
+    else -> "زنده"
 }
 
-/** The round trip, coloured; a row added without measuring ([EndpointStore.UNMEASURED_RTT]) shows «—», never a number. */
+/** The round trip, coloured, at least 64dp wide and centred; a row not measured shows «—», never a number. */
 @Composable
 internal fun PingChip(ms: Int) {
     val known = ms < cafe.kankipro.warp.core.EndpointStore.UNMEASURED_RTT
     val c = if (known) pingColor(ms) else K.rose
-    Box(Modifier.clip(RoundedCornerShape(8.dp)).background(c.copy(alpha = 0.16f)).padding(horizontal = 8.dp, vertical = 3.dp)) {
-        Text(if (known) "$ms ms" else "—", style = T.strong.copy(fontSize = 12.sp, textDirection = TextDirection.Ltr), color = c, maxLines = 1)
+    Box(
+        Modifier.widthIn(min = 64.dp).clip(RowShape).background(c.copy(alpha = 0.14f)).border(1.dp, c.copy(alpha = 0.30f), RowShape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(if (known) "$ms ms" else "—", style = T.mono.copy(fontSize = 12.sp), color = c, maxLines = 1, textAlign = TextAlign.Center)
     }
 }
 
@@ -351,7 +448,7 @@ private fun LogScreen(options: Options) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("گزارش", style = T.title, color = K.champagne)
             Spacer(Modifier.weight(1f))
-            SmallButton("فایل .txt", K.gold, lines.isNotEmpty()) {
+            SmallButton("فایل " + ltr(".txt"), K.gold, lines.isNotEmpty(), height = 36.dp) {
                 val at = java.time.LocalDateTime.now()
                 val header = cafe.kankipro.warp.core.LogFile.Header(
                     version = cafe.kankipro.warp.BuildConfig.VERSION_NAME,
@@ -365,14 +462,13 @@ private fun LogScreen(options: Options) {
                 scope.launch { saveLog(ctx, cafe.kankipro.warp.core.LogFile.fileName(at), text) }
             }
             Spacer(Modifier.width(6.dp))
-            SmallButton("کپی", K.gold, lines.isNotEmpty()) { copy(ctx, lines.joinToString("\n")) }
+            SmallButton("کپی", K.gold, lines.isNotEmpty(), height = 36.dp) { copy(ctx, lines.joinToString("\n")) }
             Spacer(Modifier.width(6.dp))
-            SmallButton("پاک", K.rose, lines.isNotEmpty()) { Engine.clearLog() }
+            SmallButton("پاک", K.ember, lines.isNotEmpty(), height = 36.dp) { Engine.clearLog() }
         }
         Spacer(Modifier.height(10.dp))
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(K.wine).border(1.dp, K.wineLine, RoundedCornerShape(14.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().glass().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -381,23 +477,24 @@ private fun LogScreen(options: Options) {
                 if (options.zRoute) Badge("Z-Core", K.z)
                 Spacer(Modifier.weight(1f))
             }
-            EngLine("پروتکل", (s.transport ?: options.transport).short + if (options.zRoute) " · Z" else "")
+            EngLine("پروتکل", (s.transport ?: options.transport).short + if (options.zRoute) " · Z-Core" else "", ltr = true)
             EngLine("دروازه", s.gateway.ifBlank { "—" }, ltr = true)
-            EngLine("مخزن", "${fa(reserve)} · " + listName(active))
-            EngLine("DNS", "${dns.name} · ${dns.servers.joinToString(" ")}", ltr = false)
+            EngLine("مخزن", ltr("$reserve") + " · " + listName(active))
+            EngLine("DNS", dns.name + " · " + ltr(dns.servers.joinToString(" ")), ltr = false)
         }
         Spacer(Modifier.height(10.dp))
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             LazyColumn(
-                Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)).background(Color(0xFF00030A))
-                    .border(1.dp, K.wineLine, RoundedCornerShape(14.dp)).padding(12.dp),
+                Modifier.fillMaxSize().glass(fill = Color(0xFF04070D)).padding(12.dp),
                 state = list,
             ) {
                 if (lines.isEmpty()) item {
                     Text("—", style = T.body, color = K.rose)
                 }
                 items(lines) { l ->
-                    Text(highlight(l), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp)
+                    // a Persian line reads right to left, an English one left to right: each by its own first letter
+                    Text(highlight(l), style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp,
+                        textDirection = TextDirection.Content), modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -420,7 +517,8 @@ private suspend fun saveLog(ctx: Context, name: String, body: String) {
 private fun EngLine(label: String, value: String, ltr: Boolean = false) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = T.small.copy(fontSize = 11.sp), color = K.rose, modifier = Modifier.width(78.dp), maxLines = 1)
-        Text(value, style = T.small.copy(fontSize = 11.sp, textDirection = if (ltr) TextDirection.Ltr else TextDirection.Rtl), color = K.champagne,
+        // an address or version left to right; a Persian value by its own first letter, never reversed
+        Text(value, style = T.small.copy(fontSize = 11.sp, textDirection = if (ltr) TextDirection.Ltr else TextDirection.Content), color = K.champagne,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
     }
 }
@@ -454,8 +552,8 @@ fun highlight(line: String): AnnotatedString = buildAnnotatedString {
 
 // ----------------------------------------------------------------- text
 
-private val FA = "۰۱۲۳۴۵۶۷۸۹"
-fun fa(n: Int): String = n.toString().map { if (it in '0'..'9') FA[it - '0'] else it }.joinToString("")
+/** A number as the UI shows it: English digits everywhere (0.20.0), in Vazirmatn. */
+fun fa(n: Int): String = n.toString()
 
 fun bytes(b: Long): String = when {
     b < 1024 -> "$b B"

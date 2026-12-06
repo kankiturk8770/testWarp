@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -103,7 +104,7 @@ internal fun ImportSheet(c0: Category, enabled: Boolean, onClose: () -> Unit, on
             }.onFailure { Toast.makeText(ctx, "فایل خوانده نشد: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.night, shape = SheetShape, dragHandle = { SheetHandle() }, modifier = Modifier.border(1.dp, K.edge, SheetShape)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             ImportBody(c, text, { text = it; fileName = null }, fileName, found.size, inside.size, foreign, enabled, friend = shared.isNotEmpty(),
                 onFile = { pick.launch(arrayOf("text/plain", "text/*", "application/octet-stream")) },
@@ -128,7 +129,7 @@ internal fun ImportBody(
     Text(listName(c), style = T.small.copy(fontSize = 11.sp), color = K.rose)
     if (friend) Text("کانفیگ بدون کلید · با کلید همین گوشی", style = T.small.copy(fontSize = 11.sp), color = K.ok)
     Spacer(Modifier.height(10.dp))
-    ActionButton("فایل .txt", Ic.file, K.gold, filled = true, enabled = enabled, modifier = Modifier.fillMaxWidth(), onClick = onFile)
+    ActionButton("فایل " + ltr(".txt"), Ic.file, K.gold, filled = true, enabled = enabled, modifier = Modifier.fillMaxWidth(), onClick = onFile)
     fileName?.let {
         Spacer(Modifier.height(4.dp))
         Text("فایل: " + ltr(it), style = T.small.copy(fontSize = 11.sp), color = K.ok, maxLines = 1)
@@ -136,7 +137,7 @@ internal fun ImportBody(
     Spacer(Modifier.height(8.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("متن", style = T.small.copy(fontSize = 12.sp), color = K.rose, modifier = Modifier.weight(1f))
-        SmallButton("چسباندن", K.gold, enabled, onPaste)
+        SmallButton("چسباندن", K.gold, enabled, onClick = onPaste)
     }
     Spacer(Modifier.height(6.dp))
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -186,7 +187,7 @@ internal fun TxtExportSheet(c: Category, net: NetKind, top: List<WgScan.Hit>, re
     var busy by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf<String?>(null) }
     val rows = remember(top, reserve, amount) { ListShare.rows(top, reserve, amount) }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.night, shape = SheetShape, dragHandle = { SheetHandle() }, modifier = Modifier.border(1.dp, K.edge, SheetShape)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             TxtExportBody(c, amount, { amount = it }, rows, saved, !busy,
                 onSave = {
@@ -214,7 +215,7 @@ internal fun TxtExportBody(
     c: Category, amount: ListShare.Amount, onAmount: (ListShare.Amount) -> Unit, rows: List<ListShare.Row>, saved: String?, enabled: Boolean,
     onSave: () -> Unit, onCopy: () -> Unit,
 ) {
-    Text("خروجی لیست (.txt)", style = T.strong, color = K.champagne)
+    Text("خروجی لیست (" + ltr(".txt") + ")", style = T.strong, color = K.champagne)
     Text(listName(c), style = T.small.copy(fontSize = 11.sp), color = K.rose)
     Spacer(Modifier.height(10.dp))
     PillRow(ListShare.Amount.entries.map { it to it.title }, amount, K.gold, enabled, onAmount)
@@ -255,16 +256,10 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
     var format by remember(c) { mutableStateOf(ConfExport.defaultFormat(o)) }
     var dns by remember(c) { mutableStateOf(ConfExport.DnsChoice.STANDARD) }
     val appDns = remember(o.dnsId) { Kanki.dnsFor(ctx, o) }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.night, shape = SheetShape, dragHandle = { SheetHandle() }, modifier = Modifier.border(1.dp, K.edge, SheetShape)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("خروجی ZIP", style = T.strong, color = K.champagne)
-                    Text(listName(c), style = T.small.copy(fontSize = 11.sp), color = K.rose)
-                }
-                Text("${fa(picked.size)}/${fa(ConfExport.MAX)}", style = T.strong.copy(fontSize = 15.sp),
-                    color = if (picked.size == ConfExport.MAX) K.warn else K.gold)
-            }
+            Text("خروجی ZIP", style = T.strong, color = K.champagne)
+            Text(listName(c), style = T.small.copy(fontSize = 11.sp), color = K.rose)
             Spacer(Modifier.height(8.dp))
             Text("فرمت", style = T.small.copy(fontSize = 11.sp), color = K.rose)
             Spacer(Modifier.height(4.dp))
@@ -272,19 +267,27 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
             Spacer(Modifier.height(8.dp))
             Text("DNS", style = T.small.copy(fontSize = 11.sp), color = K.rose)
             Spacer(Modifier.height(4.dp))
-            PillRow(ConfExport.DnsChoice.entries.map { it to it.title }, dns, K.gold, !busy) { dns = it; saved = null }
+            // «DNS برنامه» is a Persian label with a Latin word in it: isolated right to left
+            PillRow(ConfExport.DnsChoice.entries.map { it to rtl(it.title) }, dns, K.gold, !busy) { dns = it; saved = null }
             Text(ltr((if (dns == ConfExport.DnsChoice.STANDARD) ConfExport.STANDARD_DNS else appDns).joinToString(", ")),
                 style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose)
-            Spacer(Modifier.height(8.dp))
-            SmallButton("۱۰ تای اول", K.gold, hits.isNotEmpty()) { picked = hits.take(ConfExport.MAX).map { it.endpoint } }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                SmallButton("10 تای اول", K.gold, hits.isNotEmpty()) { picked = hits.take(ConfExport.MAX).map { it.endpoint } }
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.heightIn(min = 34.dp), contentAlignment = Alignment.Center) {
+                    Text("${picked.size}/${ConfExport.MAX}", style = T.mono.copy(fontSize = 15.sp),
+                        color = if (picked.size == ConfExport.MAX) K.warn else K.gold)
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
                 hits.forEach { h ->
                     val on = h.endpoint in picked
                     val full = !on && picked.size >= ConfExport.MAX
                     Row(
-                        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(12.dp))
-                            .background(if (on) K.gold.copy(alpha = 0.10f) else K.glass)
+                        Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                            .glass(RowShape, fill = if (on) K.gold.copy(alpha = 0.10f) else K.glass)
                             .clickable(enabled = !full) { picked = if (on) picked - h.endpoint else picked + h.endpoint }
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -296,7 +299,8 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
                         Spacer(Modifier.width(10.dp))
                         Text(placeOf(h), style = T.small.copy(fontSize = 12.sp), color = if (full) K.rose else K.champagne, modifier = Modifier.weight(1f), maxLines = 1)
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Text(h.endpoint, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose, maxLines = 1)
+                            Text(h.endpoint, style = T.mono.copy(fontSize = 11.sp), color = K.rose, maxLines = 1,
+                                modifier = Modifier.widthIn(min = 128.dp))
                         }
                     }
                 }
@@ -345,7 +349,7 @@ internal fun MasqueConfigSheet(o: Options, c: Category, endpoint: String, onClos
     val dns = remember(o.dnsId) { Kanki.dnsFor(ctx, o) }
     val keys = remember(c) { MasqueShare.accountFile(ctx, c)?.let { MasqueShare.keys(it) } }
     val z = c.route == Route.ZERO_TRUST
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.night, shape = SheetShape, dragHandle = { SheetHandle() }, modifier = Modifier.border(1.dp, K.edge, SheetShape)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             MasqueConfigBody(c, endpoint, dns.ifEmpty { MasqueShare.DEFAULT_DNS }, keys != null,
                 onV2ray = {
@@ -380,4 +384,12 @@ internal fun MasqueConfigBody(c: Category, endpoint: String, dns: List<String>, 
     Text("شامل کلید خصوصی", style = T.small.copy(fontSize = 11.sp), color = K.warn)
     Spacer(Modifier.height(12.dp))
     ActionButton("بدون کلید (KankiWarp)", Ic.share, K.gold, filled = false, enabled = true, modifier = Modifier.fillMaxWidth(), onClick = onFriend)
+}
+
+/** Every bottom sheet: 24dp top corners, the light glass edge. */
+internal val SheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+
+@Composable
+internal fun SheetHandle() {
+    Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(50)).background(K.wineLine))
 }

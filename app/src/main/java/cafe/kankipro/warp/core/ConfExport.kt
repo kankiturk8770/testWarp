@@ -45,7 +45,7 @@ object ConfExport {
     const val UNKNOWN_CC = "CF"
 
     enum class Format(val title: String) { AMNEZIA("AmneziaVPN"), WIREGUARD("WireGuard ساده") }
-    enum class DnsChoice(val title: String) { STANDARD("1.1.1.1 (استاندارد)"), APP("DNS فعلی برنامه") }
+    enum class DnsChoice(val title: String) { STANDARD("1.1.1.1 (استاندارد)"), APP("DNS برنامه") }
 
     /** What one export needs: the list, its account, the file format and the DNS inside the files. */
     data class Spec(val category: Category, val wg: WarpWg, val format: Format, val dns: List<String>)

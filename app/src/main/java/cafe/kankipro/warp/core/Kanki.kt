@@ -210,9 +210,10 @@ object Kanki {
     /** The core's «what carries the traffic» line, said in Persian. */
     fun persian(detail: String): String = detail
         .replace("MASQUE in MASQUE", "MASQUE در MASQUE")
-        .replace("Amnezia · full disguise", "Amnezia · پوشش کامل (امضای I1–I4 + آشغال)")
-        .replace("Amnezia · junk only", "Amnezia · فقط بسته‌ی آشغال")
-        .replace("WireGuard plain", "WireGuard ساده (بی‌پوشش)")
+        .replace("Amnezia · full disguise", "AWG · Full")
+        .replace("Amnezia · junk only", "AWG · Lite")
+        .replace("WireGuard + junk", "WG · Lite")
+        .replace("WireGuard plain", "WG")
 
     fun version(): String? = runCatching {
         if (!available()) null else Native.kankiVersion()?.let { JSONObject(it).optString("version").ifBlank { null } }

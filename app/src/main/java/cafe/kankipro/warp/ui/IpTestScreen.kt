@@ -45,6 +45,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextAlign
@@ -164,7 +167,8 @@ private fun copyWgConf(ctx: android.content.Context, o: Options, c: Category, en
 @Composable
 private fun RangeSheet(c: Category, on: List<String>, accent: Color, enabled: Boolean, onClose: () -> Unit, onSave: (List<String>) -> Unit) {
     androidx.compose.material3.ModalBottomSheet(onDismissRequest = onClose,
-        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.night,
+        shape = SheetShape, dragHandle = { SheetHandle() }, modifier = Modifier.border(1.dp, K.edge, SheetShape)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             RangeBody(c, on, accent, enabled, onSave)
         }
@@ -180,14 +184,14 @@ internal fun RangeBody(c: Category, on: List<String>, accent: Color, enabled: Bo
         Icon(Ic.crown, null, tint = accent, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text("رنج‌های اسکن", style = T.strong, color = K.champagne, modifier = Modifier.weight(1f))
-        Text("${fa(picked.size)}/${fa(pools.size)}", style = T.strong.copy(fontSize = 14.sp), color = accent)
+        Text("${picked.size}/${pools.size}", style = T.mono.copy(fontSize = 14.sp), color = accent)
     }
     Text(listName(c) + " · " + ltr("${pools.firstOrNull()?.ports?.size ?: 0} ports"), style = T.small.copy(fontSize = 11.sp), color = K.rose)
     Spacer(Modifier.height(8.dp))
     pools.forEach { p ->
         val sel = p.cidr in picked
         Row(
-            Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(10.dp)).background(if (sel) accent.copy(alpha = 0.10f) else K.glass)
+            Modifier.fillMaxWidth().padding(vertical = 2.dp).glass(RowShape, fill = if (sel) accent.copy(alpha = 0.10f) else K.glass)
                 .clickable(enabled = enabled && !(sel && picked.size == 1)) { picked = if (sel) picked - p.cidr else picked + p.cidr }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -240,9 +244,9 @@ internal fun <E> PillRow(items: List<Pair<E, String>>, selected: E, accent: Colo
         items.forEach { (v, name) ->
             val on = v == selected
             Box(
-                Modifier.weight(1f).heightIn(min = 38.dp).clip(RoundedCornerShape(19.dp))
-                    .background(if (on) accent.copy(alpha = 0.16f) else K.wine)
-                    .border(1.dp, if (on) accent else K.wineLine, RoundedCornerShape(19.dp))
+                Modifier.weight(1f).heightIn(min = 38.dp)
+                    .glass(RowShape, fill = if (on) accent.copy(alpha = 0.16f) else K.wine,
+                        edge = if (on) Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.45f))) else K.edge)
                     .clickable(enabled = enabled) { onPick(v) }.padding(horizontal = 4.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -255,33 +259,35 @@ internal fun <E> PillRow(items: List<Pair<E, String>>, selected: E, accent: Colo
 }
 
 @Composable
-internal fun ActionButton(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color, filled: Boolean, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val c = if (enabled) color else K.wineLine
+internal fun ActionButton(
+    text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, color: Color, filled: Boolean, enabled: Boolean,
+    modifier: Modifier = Modifier, height: androidx.compose.ui.unit.Dp = 44.dp, onClick: () -> Unit,
+) {
+    val fill = when { filled && enabled -> color; filled -> K.wine; enabled -> color.copy(alpha = 0.08f); else -> K.wine }
+    val edge = if (enabled) Brush.verticalGradient(listOf(color.copy(alpha = if (filled) 0.9f else 0.6f), color.copy(alpha = 0.25f))) else K.edge
     Row(
-        modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(14.dp))
-            .background(if (filled && enabled) color else if (filled) K.wine else Color.Transparent)
-            .border(1.dp, c, RoundedCornerShape(14.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp),
+        modifier.heightIn(min = height).glass(RowShape, fill = fill, edge = edge).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
     ) {
         val fg = when { !enabled -> K.rose; filled -> K.night; else -> color }
         Icon(icon, null, tint = fg, modifier = Modifier.size(17.dp))
         Spacer(Modifier.width(6.dp))
-        Text(text, style = T.strong.copy(fontSize = 14.sp), color = fg)
+        Text(text, style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Content), color = fg, maxLines = 1)
     }
 }
 
 /** The three stages of every scan, as the bar names them. */
 internal val STAGES = mapOf(1 to "کشف", 2 to "پایداری", 3 to "تایید هسته")
 
-/** «مرحله ۲: پایداری». */
+/** «مرحله 2: پایداری». */
 internal fun stageTitle(stage: Int): String = "مرحله ${fa(stage.coerceIn(1, 3))}: ${STAGES[stage.coerceIn(1, 3)]}"
 
-/** «۰۱:۴۰ مانده», or «…» before the scan knows. */
+/** «01:40 مانده», or «…» before the scan knows. */
 internal fun etaText(seconds: Int): String =
     if (seconds < 0) "…" else ltr(faDigits(cafe.kankipro.warp.core.ScanEta.clock(seconds))) + " مانده"
 
-/** Every ASCII digit of [s] as a Persian one. */
-internal fun faDigits(s: String): String = s.map { if (it in '0'..'9') "۰۱۲۳۴۵۶۷۸۹"[it - '0'] else it }.joinToString("")
+/** English digits everywhere since 0.20.0: kept as a no-op for the callers. */
+internal fun faDigits(s: String): String = s
 
 /**
  * The scan under way: the stage by name, one bar over all three stages with its percent, the time
@@ -301,8 +307,7 @@ internal fun ScanProgress(st: IpTest.State, accent: Color, category: Category) {
     }
     val job = st.job
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(K.wine)
-            .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(16.dp)).padding(12.dp),
+        Modifier.fillMaxWidth().glass(edge = Brush.verticalGradient(listOf(accent.copy(alpha = 0.6f), accent.copy(alpha = 0.15f)))).padding(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -319,7 +324,7 @@ internal fun ScanProgress(st: IpTest.State, accent: Color, category: Category) {
         }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(fa((st.progress * 100).toInt().coerceIn(0, 100)) + "٪", style = T.strong.copy(fontSize = 13.sp), color = accent)
+            Text(ltr("${(st.progress * 100).toInt().coerceIn(0, 100)}%"), style = T.mono.copy(fontSize = 13.sp), color = accent)
             Spacer(Modifier.width(8.dp))
             Text("${fa(st.foundSoFar)} ${if (st.stage >= 2) "سالم" else "زنده"} پیدا شد", style = T.small.copy(fontSize = 12.sp), color = K.ok,
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -343,7 +348,7 @@ internal fun ScanProgress(st: IpTest.State, accent: Color, category: Category) {
 @Composable
 private fun Stat(modifier: Modifier, label: String, value: String) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, style = T.strong.copy(fontSize = 15.sp), color = K.champagne)
+        Text(value, style = T.mono.copy(fontSize = 15.sp), color = K.champagne)
         Text(label, style = T.small.copy(fontSize = 10.sp), color = K.rose)
     }
 }
@@ -369,19 +374,25 @@ internal fun ServerList(
     if (cc.isNotEmpty() && countries.none { it.first == cc }) cc = ""
     val any = hits.isNotEmpty() || reserve.isNotEmpty()
     val allRanges = cafe.kankipro.warp.core.EndpointPools.pools(category.route, category.proto).size
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        ToolIcon(Modifier.weight(1f), Ic.inbox, "ورود", accent, enabled, onImport)
-        ToolIcon(Modifier.weight(1f), Ic.download, "ZIP", K.champagne, enabled && hits.isNotEmpty() && cafe.kankipro.warp.core.ConfExport.exportable(category), onExport)
-        ToolIcon(Modifier.weight(1f), Ic.copy, "کپی کانفیگ", K.champagne, enabled && chosen != null, onConfig)
-        ToolIcon(Modifier.weight(1f), Ic.file, ".txt", K.champagne, enabled && any, onTxt)
-        ToolIcon(Modifier.weight(1f), Ic.restore, "بازگردانی", K.champagne, enabled && hasBackup, onRestore)
-        ToolIcon(Modifier.weight(1f), Ic.trash, "حذف", K.ember, enabled && any) { asking = true }
-        ToolIcon(Modifier.weight(1f), Ic.crown, "رنج‌ها", if (rangesOn in 1 until allRanges) K.warn else accent, enabled, onRanges)
+    // two glass rows of short keys at 11sp (never cut at 320dp): what comes in and goes out, then the list itself
+    val filtered = rangesOn in 1 until allRanges
+    Column(Modifier.fillMaxWidth().glass().padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ToolKey(Modifier.weight(1f), Ic.inbox, "ورود", accent, enabled, onClick = onImport)
+            ToolKey(Modifier.weight(1f), Ic.download, "ZIP", K.champagne, enabled && hits.isNotEmpty() && cafe.kankipro.warp.core.ConfExport.exportable(category), onClick = onExport)
+            ToolKey(Modifier.weight(1f), Ic.copy, "کانفیگ", K.champagne, enabled && chosen != null, onClick = onConfig)
+            ToolKey(Modifier.weight(1f), Ic.crown, "رنج‌ها", if (filtered) K.warn else accent, enabled, lit = filtered, onClick = onRanges)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ToolKey(Modifier.weight(1f), Ic.file, "خروجی " + ltr(".txt"), K.champagne, enabled && any, onClick = onTxt)
+            ToolKey(Modifier.weight(1f), Ic.restore, "بازگردانی", K.champagne, enabled && hasBackup, onClick = onRestore)
+            ToolKey(Modifier.weight(1f), Ic.trash, "حذف", K.ember, enabled && any) { asking = true }
+        }
     }
     Spacer(Modifier.height(8.dp))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("${fa(hits.size)} برتر · ${fa(reserve.size)} مخزن", style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1, modifier = Modifier.weight(1f))
-        if (reserve.isNotEmpty()) SmallButton("اتصال از مخزن", K.ok, enabled, onReserve)
+        Text("${hits.size} برتر · ${reserve.size} مخزن", style = T.small.copy(fontSize = 11.sp), color = K.rose, maxLines = 1, modifier = Modifier.weight(1f))
+        if (reserve.isNotEmpty()) SmallButton("اتصال از مخزن", K.ok, enabled, onClick = onReserve)
     }
     Spacer(Modifier.height(6.dp))
     LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 2.dp)) {
@@ -396,20 +407,20 @@ internal fun ServerList(
         Text("مخزن · سریع‌ترین اول", style = T.small.copy(fontSize = 11.sp), color = K.ok, modifier = Modifier.padding(bottom = 4.dp))
     } else if (shown.isEmpty()) {
         Text("—", style = T.small.copy(fontSize = 12.sp), color = K.rose, textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).border(1.dp, K.wineLine, RoundedCornerShape(14.dp)).padding(16.dp))
+            modifier = Modifier.fillMaxWidth().glass(RowShape).padding(16.dp))
     }
     // the server connect goes to first sits on top of the list
     shown.sortedBy { it.endpoint != chosen }.forEach { h -> ServerRow(h, h.endpoint == chosen, accent, enabled) { onPick(h) } }
     if (reserve.isNotEmpty() && !fromReserve) {
         Spacer(Modifier.height(10.dp))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(K.wine).border(1.dp, K.wineLine, RoundedCornerShape(12.dp))
+            Modifier.fillMaxWidth().glass(RowShape)
                 .clickable { showReserve = !showReserve }.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Ic.inbox, null, tint = K.ok, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
-            Text("مخزن · ${fa(reserve.size)}", style = T.strong.copy(fontSize = 13.sp), color = K.champagne, modifier = Modifier.weight(1f))
+            Text("مخزن · ${reserve.size}", style = T.strong.copy(fontSize = 13.sp), color = K.champagne, modifier = Modifier.weight(1f))
             Icon(if (showReserve) Ic.up else Ic.down, null, tint = K.rose, modifier = Modifier.size(18.dp))
         }
         if (showReserve) {
@@ -424,7 +435,7 @@ internal fun ServerList(
             onDismissRequest = { asking = false },
             containerColor = K.wine,
             title = { Text("حذف لیست و مخزن؟", style = T.strong, color = K.champagne) },
-            text = { Text("${fa(hits.size)} برتر · ${fa(reserve.size)} مخزن", style = T.small, color = K.rose) },
+            text = { Text("${hits.size} برتر · ${reserve.size} مخزن", style = T.small, color = K.rose) },
             confirmButton = { TextButton({ asking = false; onClear() }) { Text("حذف", style = T.strong, color = K.ember) } },
             dismissButton = { TextButton({ asking = false }) { Text("بستن", style = T.strong, color = K.champagne) } },
         )
@@ -433,52 +444,98 @@ internal fun ServerList(
 
 private const val RESERVE_SHOWN = 30
 
-/** One reserve gateway: the round trip of its scan, its city when known, ip:port; long press copies. */
+/**
+ * One reserve gateway, laid out as a server row: place (or its range) over ip:port and «زنده», the
+ * scan's round trip on the left; long press copies. «مخزن» is the section's title, not every row's.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ReserveRow(r: ReserveHit, onCopy: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(10.dp)).background(K.glass)
-            .combinedClickable(onClick = {}, onLongClick = onCopy).padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(if (r.colo.isNotBlank()) listOfNotNull(flag(r.country), Colos.NAMES[r.colo] ?: r.colo).joinToString(" ") else "رنج ${ltr(IpTest.range(r.endpoint) + ".x")}",
-            style = T.small.copy(fontSize = 11.sp), color = K.champagne, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Text(r.endpoint, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose, maxLines = 1)
-        }
+    val place = if (r.colo.isNotBlank()) listOfNotNull(flag(r.country), Colos.NAMES[r.colo] ?: r.colo).joinToString(" ")
+        else "رنج " + ltr(IpTest.range(r.endpoint) + ".x")
+    val known = r.rttMs < cafe.kankipro.warp.core.EndpointStore.UNMEASURED_RTT
+    RowFrame(Modifier.combinedClickable(onClick = {}, onLongClick = onCopy), chosen = false, accent = K.ok, fill = K.glass) {
+        RowText(place, r.endpoint, if (known) "زنده" else "بدون سنجش", K.champagne, K.ok.copy(alpha = 0.8f), verified = false, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
-        val known = r.rttMs < cafe.kankipro.warp.core.EndpointStore.UNMEASURED_RTT
-        Text(if (known) "${r.rttMs} ms" else "—", style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr),
-            color = if (known) pingColor(r.rttMs) else K.rose, maxLines = 1)
+        PingChip(r.rttMs)
     }
 }
 
-/** One key of the toolbar: equal width, an icon and a one-word label under it. */
+/** A row's glass: 12dp corners, the chosen one lit with the accent. */
 @Composable
-private fun ToolIcon(modifier: Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, color: Color, enabled: Boolean, onClick: () -> Unit) {
-    Column(
-        modifier.clip(RoundedCornerShape(12.dp)).background(K.wine).border(1.dp, if (enabled) color.copy(alpha = 0.5f) else K.wineLine, RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled, onClick = onClick).padding(vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+private fun RowFrame(modifier: Modifier, chosen: Boolean, accent: Color, fill: Color = K.wine, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp).then(Modifier.glass(RowShape, fill = if (chosen) accent.copy(alpha = 0.12f) else fill,
+            edge = if (chosen) Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.45f))) else K.edge)).then(modifier)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+/**
+ * The right side of a server row: flag, city and a green check on the first line; ip:port (kept
+ * left-to-right in its own box), a dot and the metric on the second.
+ */
+@Composable
+private fun RowText(place: String, endpoint: String, metric: String, placeColor: Color, metricColor: Color, verified: Boolean, modifier: Modifier) {
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(place, style = T.strong.copy(fontSize = 13.sp), color = placeColor, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            if (verified) {
+                Spacer(Modifier.width(4.dp))
+                Icon(Ic.verified, "تایید", tint = K.ok, modifier = Modifier.size(13.dp))
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(endpoint, style = T.mono.copy(fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = K.rose, maxLines = 1)
+            }
+            Text("  ·  ", style = T.small.copy(fontSize = 10.sp), color = K.wineLine)
+            Text(metric, style = T.small.copy(fontSize = 10.sp, textDirection = TextDirection.Content), color = metricColor,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** One key of the toolbar: an icon and a short label side by side, 11sp; [lit] when it filters something. */
+@Composable
+private fun ToolKey(
+    modifier: Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, color: Color, enabled: Boolean,
+    lit: Boolean = false, onClick: () -> Unit,
+) {
+    Row(
+        modifier.height(36.dp).clip(RowShape).background(if (lit) color.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.03f))
+            .border(1.dp, if (lit) color.copy(alpha = 0.7f) else if (enabled) Color.White.copy(alpha = 0.07f) else Color.Transparent, RowShape)
+            .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 4.dp).semantics { contentDescription = label },
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, label, tint = if (enabled) color else K.rose.copy(alpha = 0.5f), modifier = Modifier.size(20.dp))
-        Spacer(Modifier.height(2.dp))
-        Text(label, style = T.small.copy(fontSize = 9.sp), color = if (enabled) K.champagne else K.rose.copy(alpha = 0.6f), maxLines = 1)
+        Icon(icon, null, tint = if (enabled) color else K.rose.copy(alpha = 0.5f), modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(label, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Content), color = if (enabled) K.champagne else K.rose.copy(alpha = 0.6f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun Chip(text: String, n: Int, on: Boolean, accent: Color, onClick: () -> Unit) {
+    GlassChip(text, n, on, accent, onClick)
+}
+
+/** A filter chip: glass, the accent when it is the one on screen, its count beside it. */
+@Composable
+internal fun GlassChip(text: String, n: Int, on: Boolean, accent: Color, onClick: () -> Unit) {
     Row(
-        Modifier.clip(RoundedCornerShape(18.dp)).background(if (on) accent else K.wine)
-            .border(1.dp, if (on) accent else K.wineLine, RoundedCornerShape(18.dp))
+        Modifier.glass(RoundedCornerShape(50), fill = if (on) accent else K.wine,
+            edge = if (on) Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.35f), accent)) else K.edge)
             .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, style = T.small.copy(fontSize = 12.sp), color = if (on) K.night else K.champagne, maxLines = 1)
+        Text(text, style = T.small.copy(fontSize = 12.sp, textDirection = TextDirection.Content), color = if (on) K.night else K.champagne,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.width(6.dp))
-        Text(fa(n), style = T.small.copy(fontSize = 11.sp), color = if (on) K.night.copy(alpha = 0.7f) else K.rose)
+        Text("$n", style = T.mono.copy(fontSize = 11.sp), color = if (on) K.night.copy(alpha = 0.7f) else K.rose)
     }
 }
 
@@ -495,32 +552,12 @@ internal fun placeOf(h: WgScan.Hit): String =
 @Composable
 internal fun ServerRow(h: WgScan.Hit, chosen: Boolean, accent: Color, enabled: Boolean, onPick: () -> Unit) {
     val ctx = LocalContext.current
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(12.dp))
-            .background(if (chosen) accent.copy(alpha = 0.10f) else K.wine)
-            .border(if (chosen) 1.5.dp else 1.dp, if (chosen) accent else K.wineLine, RoundedCornerShape(12.dp))
-            .combinedClickable(enabled = enabled, onClick = onPick, onLongClick = { copy(ctx, h.endpoint) })
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    RowFrame(
+        Modifier.combinedClickable(enabled = enabled, onClick = onPick, onLongClick = { copy(ctx, h.endpoint) }),
+        chosen = chosen, accent = accent,
     ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(placeOf(h), style = T.strong.copy(fontSize = 13.sp), color = if (chosen) accent else K.champagne, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (h.verified) {
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Ic.verified, "تایید", tint = K.ok, modifier = Modifier.size(13.dp))
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Text(h.endpoint, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose, maxLines = 1)
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(lossLine(h), style = T.small.copy(fontSize = 10.sp), color = if (h.lossPct == 0) K.ok.copy(alpha = 0.8f) else K.warn,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
+        RowText(placeOf(h), h.endpoint, lossLine(h), if (chosen) accent else K.champagne,
+            when { h.unmeasured -> K.rose; h.lossPct == 0 -> K.ok.copy(alpha = 0.85f); else -> K.warn }, h.verified, Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
         PingChip(h.pingMs)
     }
