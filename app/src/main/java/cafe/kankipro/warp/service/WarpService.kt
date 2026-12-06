@@ -40,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -51,7 +52,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *  2. for each transport of the chain: its WARP account, the saved gateways (top 50, then the
  *     reserve), and our core (libkanki.so) takes the TUN itself and opens WireGuard/MASQUE
  *  3. an HTTPS request through the tunnel must come back; only then «متصل»
- *  4. while running: traffic every second, core health, ping every 30 s
+ *  4. while running: traffic every second, the core's health and its checks' round trip
  */
 class WarpService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -65,23 +66,29 @@ class WarpService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         CrashLog.install(applicationContext)
-        when (intent?.action) {
-            ACTION_STOP -> shutdown(null as Err?)
-            ACTION_START -> {
-                foreground("در حال اتصال…")
-                val restart = intent.getBooleanExtra(EXTRA_RESTART, false)
-                if (restart || worker?.isActive != true) {
-                    val options = Prefs.options(this)
-                    val reserve = intent.getBooleanExtra(EXTRA_RESERVE, false)
-                    val old = worker
-                    worker = scope.launch {
-                        if (restart) { old?.cancel(); watch?.cancel(); Kanki.stop() }
-                        bringUp(options, reserve)
-                    }
+        when (startOf(intent?.action, intent != null)) {
+            Start.STOP -> { shutdown(null as Err?); return START_NOT_STICKY }
+            Start.IGNORE -> return START_NOT_STICKY
+            Start.CONNECT -> Unit
+        }
+        foreground("در حال اتصال…")
+        val restart = intent?.getBooleanExtra(EXTRA_RESTART, false) == true
+        if (restart || worker?.isActive != true) {
+            val options = Prefs.options(this)
+            val reserve = intent?.getBooleanExtra(EXTRA_RESERVE, false) == true
+            val old = worker
+            val oldWatch = watch
+            worker = scope.launch {
+                if (restart) {
+                    // the old connect and its watch are really over before the new one takes the core
+                    old?.cancelAndJoin()
+                    oldWatch?.cancelAndJoin()
+                    Kanki.stop()
                 }
+                bringUp(options, reserve)
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     /**
@@ -103,8 +110,7 @@ class WarpService : VpnService() {
                     fail(Err.Z_MASQUE_NO_CERT, "Z-Core over M-H3: team $team has no MASQUE certificate (team-$team-masque.json)")
             }
             val chain = Options.chain(options, Prefs.lastGood(this))
-            Engine.chainText = chain.joinToString(" → ") { it.transport.short }
-            Engine.note("chain: " + Engine.chainText + if (options.zRoute) " (Z-Core)" else "")
+            Engine.note("chain: " + chain.joinToString(" → ") { it.transport.short } + if (options.zRoute) " (Z-Core)" else "")
             var lastError: Err? = null
             for ((i, c) in chain.withIndex()) {
                 if (!alive()) return
@@ -138,8 +144,11 @@ class WarpService : VpnService() {
             Kanki.ensure(this, t)?.let { return Err(Err.NO_ACCOUNT, "${t.title}: the WARP account was not made: $it") }
             Engine.note("${t.title}: account ready")
         }
-        val file = Kanki.accountFile(this, c) ?: return Err(Err.Z_NOT_ACTIVE, "${t.title}: no Zero Trust account")
-        val acc = Kanki.account(this, file) ?: return Err(Err.NO_ACCOUNT, "${t.title}: the account file $file could not be read")
+        val file = Kanki.outerAccountFile(this, c) ?: return Err(Err.Z_NOT_ACTIVE, "${t.title}: no Zero Trust account")
+        if (Kanki.account(this, file) == null) return Err(Err.NO_ACCOUNT, "${t.title}: the account file $file could not be read")
+        // the TUN gets the addresses of the tunnel that carries the phone's packets (Gool, MiM: the inner one)
+        val tunFile = Kanki.tunAccountFile(this, c) ?: file
+        val acc = Kanki.account(this, tunFile) ?: return Err(Err.NO_ACCOUNT, "${t.title}: the account file $tunFile could not be read")
         if (!alive()) return null
         Engine.update { it.copy(message = if (fromReserve) "مخزن…" else "دروازه‌های ذخیره…") }
         val peers = Kanki.peers(this, c, file, fromReserve) { Engine.update { it.copy(message = "اسکن سریع…") } }
@@ -172,11 +181,12 @@ class WarpService : VpnService() {
             if (!st.ready) { delay(150); continue }
             tries++
             Engine.update { it.copy(proven = 3, message = if (tries > 1) "trace · $tries" else "trace…") }
-            val egress = Probe.traceOnce(c.port, 2500, tries - 1)
+            // «ready» comes only after the core's own real request through the tunnel: its answer is the
+            // exit; one trace of ours (through the core's SOCKS port) only when the core could not tell the place
+            val egress = Probe.fromStatus(st) ?: Probe.traceOnce(c.port, 2500, tries - 1)
             if (egress == null) { delay(300); continue }
             if (!alive()) return null
-            // the app itself is outside the VPN, so the ping is measured through the core's SOCKS port
-            val ping = Probe.traceOnce(c.port, 2500, 0)?.pingMs?.let { minOf(it, egress.pingMs) } ?: egress.pingMs
+            val ping = egress.pingMs
             if (!c.zRoute) Prefs.rememberGood(this, t)
             Kanki.remember(this, Category.of(c), st.gateway)
             Kanki.settle(this, st.gateway, ping.toInt(), egress.colo)
@@ -240,12 +250,12 @@ class WarpService : VpnService() {
         return fd
     }
 
-    private fun startKankiWatch(mine: Int, o: Options) {
-        watch?.cancel()
+    private suspend fun startKankiWatch(mine: Int, o: Options) {
+        watch?.cancelAndJoin()
         netWatch?.close()
         val nw = NetWatch(this).also { netWatch = it }
         watch = scope.launch {
-            var tick = 0
+            var lastChecks = -1
             var lastUp = 0L
             var lastDown = 0L
             var lastState = "ready"
@@ -276,14 +286,11 @@ class WarpService : VpnService() {
                         actual = Kanki.persian(st.detail).ifBlank { it.actual }) }
                     if (st.ready) Kanki.remember(this@WarpService, Category.of(o), st.gateway)
                 }
-                // the ping every 5 s: a small real request through the core's SOCKS port (the app itself is outside the VPN)
-                if (tick > 0 && tick % 5 == 0 && st.ready) Probe.traceOnce(o.port, 2500, 0)?.let { e ->
-                    Engine.update { s -> s.copy(egress = s.egress?.copy(pingMs = e.pingMs) ?: e) }
+                // the core's own health checks are real requests through the tunnel: their answer is the ping
+                if (st.ready && st.checks != lastChecks) {
+                    lastChecks = st.checks
+                    Probe.fromStatus(st)?.let { e -> Engine.update { s -> s.copy(egress = e) } }
                 }
-                if (tick > 0 && tick % 30 == 0 && st.ready) {
-                    Probe.trace(o.port, 5000)?.let { e -> Engine.update { it.copy(egress = e) } }
-                }
-                tick++
                 delay(1000)
             }
         }
@@ -295,7 +302,7 @@ class WarpService : VpnService() {
      * core winds down after that in the background (a new connect waits for it in startCore).
      */
     fun shutdown(error: Err?) {
-        session.incrementAndGet()
+        val myGen = session.incrementAndGet()
         val owner = errScope
         Engine.update { it.copy(phase = if (error != null) Phase.ERROR else Phase.STOPPING, proven = 0,
             error = error?.short, errCode = error?.code, errScope = if (error != null) owner else null, message = "") }
@@ -306,7 +313,9 @@ class WarpService : VpnService() {
         val w = worker
         worker = null
         scope.launch {
-            w?.cancel()
+            w?.cancelAndJoin()
+            // a connect that began after this stop owns the core and the TUN now: leave them to it
+            if (session.get() != myGen) return@launch
             Kanki.stop()
             runCatching { tun?.close() }
             tun = null
@@ -348,7 +357,20 @@ class WarpService : VpnService() {
         }
     }
 
+    enum class Start { CONNECT, STOP, IGNORE }
+
     companion object {
+        /**
+         * What a start of the service asks (pure, tested): ours, Always-on VPN (the system starts the service
+         * with VpnService.SERVICE_INTERFACE), or the system bringing a sticky service back (no intent) each
+         * connect with the saved options; anything else is ignored.
+         */
+        fun startOf(action: String?, hasIntent: Boolean): Start = when {
+            action == ACTION_STOP -> Start.STOP
+            !hasIntent || action == ACTION_START || action == SERVICE_INTERFACE -> Start.CONNECT
+            else -> Start.IGNORE
+        }
+
         private const val CHANNEL = "conn"
         // The account is made before these start; they cover the gateway search and the tunnel.
         private const val FIRST_PROBE_MS = 60_000L

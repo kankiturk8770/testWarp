@@ -15,7 +15,8 @@ enum class Category(val key: String, val route: Route, val proto: Proto, val leg
     H3("normal_h3", Route.PERSONAL, Proto.H3, listOf("game_normal_h3", "game_h3")),
     H2("normal_h2", Route.PERSONAL, Proto.H2, emptyList()),
     Z_WG("game_z_wg", Route.ZERO_TRUST, Proto.WG, listOf("game_z")),
-    Z_H3("game_z_h3", Route.ZERO_TRUST, Proto.H3, emptyList());
+    Z_H3("game_z_h3", Route.ZERO_TRUST, Proto.H3, emptyList()),
+    Z_H2("game_z_h2", Route.ZERO_TRUST, Proto.H2, emptyList());
 
     /** Whether [endpoint] belongs in this list (its pool's ranges and ports). */
     fun allows(endpoint: String): Boolean = EndpointPools.allows(route, proto, endpoint)
@@ -23,12 +24,12 @@ enum class Category(val key: String, val route: Route, val proto: Proto, val leg
     val z: Boolean get() = route == Route.ZERO_TRUST
 
     companion object {
-        /** The list of [route] and [proto]; none for MASQUE over HTTP/2 on the Zero Trust route. */
-        fun of(route: Route, proto: Proto): Category? = entries.firstOrNull { it.route == route && it.proto == proto }
+        /** The list of [route] and [proto]. */
+        fun of(route: Route, proto: Proto): Category = entries.first { it.route == route && it.proto == proto }
 
         /** The list a connection with [o] reads: its (outer) tunnel, on the Zero Trust route when Z-Core takes it. */
         fun of(o: Options): Category =
-            of(if (o.zRoute) Route.ZERO_TRUST else Route.PERSONAL, Kanki.protoOf(o)) ?: H2
+            of(if (o.zRoute) Route.ZERO_TRUST else Route.PERSONAL, Kanki.protoOf(o))
     }
 }
 
@@ -84,6 +85,8 @@ class EndpointStore(private val kv: Kv) {
         const val UNMEASURED_RTT = 9999
         const val CUSTOM_MAX = 30
         private const val LEGACY = "game:"
+        /** Every read-modify-write of the lists: the scan, connect and the screens all change them, each with its own store. */
+        private val LOCK = Any()
 
         fun of(ctx: Context) = EndpointStore(SharedPrefsKv.of(ctx))
 
@@ -157,34 +160,34 @@ class EndpointStore(private val kv: Kv) {
      * A new scan of [c]: [measured] (stage 2) and [alive] (everything else that answered) become the
      * top and the reserve ([split]); the lists they replace become the backup. An empty scan changes nothing.
      */
-    fun save(c: Category, n: NetKind, measured: List<WgScan.Hit>, alive: List<ReserveHit> = emptyList()): List<WgScan.Hit> {
-        val (top, reserve) = split(measured, alive, c::allows, tagOf(measured))
-        if (top.isEmpty() && reserve.isEmpty()) return list(c, n)
-        val oldTop = kv.get(key(c, n))?.takeIf { it.isNotBlank() }
-        val oldReserve = kv.get(reserveKey(c, n))?.takeIf { it.isNotBlank() }
-        if (oldTop != null || oldReserve != null) {
-            kv.put(backupKey(c, n), oldTop)
-            kv.put(backupReserveKey(c, n), oldReserve)
-        }
-        kv.put(key(c, n), encode(top).ifBlank { null })
-        kv.put(reserveKey(c, n), encodeReserve(reserve).ifBlank { null })
-        return top
-    }
+    fun save(c: Category, n: NetKind, measured: List<WgScan.Hit>, alive: List<ReserveHit> = emptyList()): List<WgScan.Hit> { return synchronized(LOCK) {
+            val (top, reserve) = split(measured, alive, c::allows, tagOf(measured))
+            if (top.isEmpty() && reserve.isEmpty()) return list(c, n)
+            val oldTop = kv.get(key(c, n))?.takeIf { it.isNotBlank() }
+            val oldReserve = kv.get(reserveKey(c, n))?.takeIf { it.isNotBlank() }
+            if (oldTop != null || oldReserve != null) {
+                kv.put(backupKey(c, n), oldTop)
+                kv.put(backupReserveKey(c, n), oldReserve)
+            }
+            kv.put(key(c, n), encode(top).ifBlank { null })
+            kv.put(reserveKey(c, n), encodeReserve(reserve).ifBlank { null })
+            return top
+    } }
 
     /**
      * New gateways joining [c] without replacing it (a pasted list tested):
      * the healthy ones of [measured] are ranked in with the top list (the first [TOP] stay, the rest go
      * to the reserve), [alive] joins the reserve; the backup is not touched. Only [c]'s pool gets in.
      */
-    fun merge(c: Category, n: NetKind, measured: List<WgScan.Hit>, alive: List<ReserveHit> = emptyList()): List<WgScan.Hit> {
-        val fresh = measured.filter { c.allows(it.endpoint) }
-        val freshEps = fresh.map { it.endpoint }.toSet()
-        val old = list(c, n).filter { it.endpoint !in freshEps }
-        val (top, reserve) = split(fresh + old, alive + reserve(c, n), c::allows, tagOf(fresh + old))
-        kv.put(key(c, n), encode(top).ifBlank { null })
-        kv.put(reserveKey(c, n), encodeReserve(reserve).ifBlank { null })
-        return top
-    }
+    fun merge(c: Category, n: NetKind, measured: List<WgScan.Hit>, alive: List<ReserveHit> = emptyList()): List<WgScan.Hit> { return synchronized(LOCK) {
+            val fresh = measured.filter { c.allows(it.endpoint) }
+            val freshEps = fresh.map { it.endpoint }.toSet()
+            val old = list(c, n).filter { it.endpoint !in freshEps }
+            val (top, reserve) = split(fresh + old, alive + reserve(c, n), c::allows, tagOf(fresh + old))
+            kv.put(key(c, n), encode(top).ifBlank { null })
+            kv.put(reserveKey(c, n), encodeReserve(reserve).ifBlank { null })
+            return top
+    } }
 
     /**
      * «افزودن مستقیم به لیست» / «افزودن فوری و اتصال»: [endpoints] join [c]'s top list as they are, never
@@ -193,83 +196,87 @@ class EndpointStore(private val kv: Kv) {
      * moves to the reserve's front). Those outside [c]'s pool are skipped; with [front] ones already
      * there move up, otherwise they are skipped. The number added or moved.
      */
-    fun addUnmeasured(c: Category, n: NetKind, endpoints: List<String>, front: Boolean = false): Int {
-        val top = list(c, n)
-        val res = reserve(c, n)
-        val have = top.map { it.endpoint }.toSet() + res.map { it.endpoint }
-        val add = endpoints.filter { c.allows(it) && (front || it !in have) }.distinct()
-        if (add.isEmpty()) return 0
-        if (front) {
-            val known = top.associateBy { it.endpoint }
-            val fromRes = res.associateBy { it.endpoint }
-            val head = add.map { ep -> known[ep] ?: fromRes[ep]?.asHit() ?: WgScan.Hit(ep, UNMEASURED_RTT, 0, 0, samples = 0) }
-            val all = head + top.filter { it.endpoint !in add }
-            kv.put(key(c, n), encode(all.take(TOP)))
-            val spill = all.drop(TOP).map { ReserveHit(it.endpoint, it.pingMs, it.colo) }
-            kv.put(reserveKey(c, n), encodeReserve((spill + res.filter { it.endpoint !in add }).distinctBy { it.endpoint }.take(RESERVE_MAX)).ifBlank { null })
+    fun addUnmeasured(c: Category, n: NetKind, endpoints: List<String>, front: Boolean = false): Int { return synchronized(LOCK) {
+            val top = list(c, n)
+            val res = reserve(c, n)
+            val have = top.map { it.endpoint }.toSet() + res.map { it.endpoint }
+            val add = endpoints.filter { c.allows(it) && (front || it !in have) }.distinct()
+            if (add.isEmpty()) return 0
+            if (front) {
+                val known = top.associateBy { it.endpoint }
+                val fromRes = res.associateBy { it.endpoint }
+                val head = add.map { ep -> known[ep] ?: fromRes[ep]?.asHit() ?: WgScan.Hit(ep, UNMEASURED_RTT, 0, 0, samples = 0) }
+                val all = head + top.filter { it.endpoint !in add }
+                kv.put(key(c, n), encode(all.take(TOP)))
+                val spill = all.drop(TOP).map { ReserveHit(it.endpoint, it.pingMs, it.colo) }
+                kv.put(reserveKey(c, n), encodeReserve((spill + res.filter { it.endpoint !in add }).distinctBy { it.endpoint }.take(RESERVE_MAX)).ifBlank { null })
+                return add.size
+            }
+            val room = (TOP - top.size).coerceAtLeast(0)
+            val toTop = add.take(room).map { WgScan.Hit(it, UNMEASURED_RTT, 0, 0, samples = 0) }
+            val toReserve = add.drop(room).map { ReserveHit(it, UNMEASURED_RTT) }
+            kv.put(key(c, n), encode(top + toTop))
+            if (toReserve.isNotEmpty()) kv.put(reserveKey(c, n), encodeReserve((res + toReserve).take(RESERVE_MAX)))
             return add.size
-        }
-        val room = (TOP - top.size).coerceAtLeast(0)
-        val toTop = add.take(room).map { WgScan.Hit(it, UNMEASURED_RTT, 0, 0, samples = 0) }
-        val toReserve = add.drop(room).map { ReserveHit(it, UNMEASURED_RTT) }
-        kv.put(key(c, n), encode(top + toTop))
-        if (toReserve.isNotEmpty()) kv.put(reserveKey(c, n), encodeReserve((res + toReserve).take(RESERVE_MAX)))
-        return add.size
-    }
+    } }
 
     /**
      * [endpoint] carried a real connection: to the front of the top list. From the reserve it comes
      * with what is known of it: the round trip the connection measured ([pingMs]), one sample, so no
      * loss is claimed for it (WgScan.Hit.samples = 1). The top keeps at most [TOP]; the last one
-     * moves to the reserve's front.
+     * moves to the reserve's front. One already in the top but never measured (added by hand) takes
+     * the connection's round trip the same way.
      */
-    fun promote(c: Category, n: NetKind, endpoint: String, pingMs: Int? = null, colo: String = ""): List<WgScan.Hit> {
-        if (!c.allows(endpoint)) return list(c, n)
-        val top = list(c, n)
-        val res = reserve(c, n)
-        val hit = top.firstOrNull { it.endpoint == endpoint }
-            ?: res.firstOrNull { it.endpoint == endpoint }?.let { r ->
-                WgScan.Hit(endpoint, pingMs ?: r.rttMs, 0, 0, colo.ifBlank { r.colo }, verified = true, tag = "", samples = 1)
+    fun promote(c: Category, n: NetKind, endpoint: String, pingMs: Int? = null, colo: String = ""): List<WgScan.Hit> { return synchronized(LOCK) {
+            if (!c.allows(endpoint)) return list(c, n)
+            val top = list(c, n)
+            val res = reserve(c, n)
+            val hit = top.firstOrNull { it.endpoint == endpoint }?.let { t ->
+                // one added by hand carries what this connection measured now (the rest stays as it was)
+                if (t.samples > 0) t else t.copy(pingMs = pingMs ?: t.pingMs, colo = colo.ifBlank { t.colo }, verified = true, samples = 1)
             }
-            ?: WgScan.Hit(endpoint, pingMs ?: 0, 0, 0, colo, verified = true, samples = 1)
-        val newTop = listOf(hit) + top.filter { it.endpoint != endpoint }
-        val keep = newTop.take(TOP)
-        val spill = newTop.drop(TOP).map { ReserveHit(it.endpoint, it.pingMs, it.colo) }
-        kv.put(key(c, n), encode(keep))
-        kv.put(reserveKey(c, n), encodeReserve((spill + res.filter { it.endpoint != endpoint }).distinctBy { it.endpoint }.take(RESERVE_MAX)).ifBlank { null })
-        return keep
-    }
+                ?: res.firstOrNull { it.endpoint == endpoint }?.let { r ->
+                    WgScan.Hit(endpoint, pingMs ?: r.rttMs, 0, 0, colo.ifBlank { r.colo }, verified = true, tag = "", samples = 1)
+                }
+                ?: WgScan.Hit(endpoint, pingMs ?: 0, 0, 0, colo, verified = true, samples = 1)
+            val newTop = listOf(hit) + top.filter { it.endpoint != endpoint }
+            val keep = newTop.take(TOP)
+            val spill = newTop.drop(TOP).map { ReserveHit(it.endpoint, it.pingMs, it.colo) }
+            kv.put(key(c, n), encode(keep))
+            kv.put(reserveKey(c, n), encodeReserve((spill + res.filter { it.endpoint != endpoint }).distinctBy { it.endpoint }.take(RESERVE_MAX)).ifBlank { null })
+            return keep
+    } }
 
     /**
      * [endpoints] were tried and did not carry a connection: out of the top, to the very end of the
      * reserve (still alive in the last scan, maybe only blocked now), so the next walk tries them last.
      */
-    fun demote(c: Category, n: NetKind, endpoints: Collection<String>) {
-        if (endpoints.isEmpty()) return
-        val bad = endpoints.toSet()
-        val top = list(c, n)
-        val res = reserve(c, n)
-        val moved = top.filter { it.endpoint in bad }.map { ReserveHit(it.endpoint, it.pingMs, it.colo) } +
-            res.filter { it.endpoint in bad }
-        kv.put(key(c, n), encode(top.filter { it.endpoint !in bad }).ifBlank { null })
-        kv.put(reserveKey(c, n), encodeReserve((res.filter { it.endpoint !in bad } + moved).distinctBy { it.endpoint }.take(RESERVE_MAX)).ifBlank { null })
-        if (selected(c, n) in bad) select(c, n, null)
-    }
+    fun demote(c: Category, n: NetKind, endpoints: Collection<String>) { synchronized(LOCK) {
+            if (endpoints.isEmpty()) return
+            val bad = endpoints.toSet()
+            val top = list(c, n)
+            val res = reserve(c, n)
+            val moved = top.filter { it.endpoint in bad }.map { ReserveHit(it.endpoint, it.pingMs, it.colo) } +
+                res.filter { it.endpoint in bad }
+            kv.put(key(c, n), encode(top.filter { it.endpoint !in bad }).ifBlank { null })
+            kv.put(reserveKey(c, n), encodeReserve((res.filter { it.endpoint !in bad } + moved).distinctBy { it.endpoint }.take(RESERVE_MAX)).ifBlank { null })
+            if (selected(c, n) in bad) select(c, n, null)
+    } }
 
     /** Takes [endpoints] out of both layers for good (a gateway the core refused: wrong key, no request through it). */
-    fun drop(c: Category, n: NetKind, endpoints: Collection<String>) {
-        val bad = endpoints.toSet()
-        kv.put(key(c, n), encode(list(c, n).filter { it.endpoint !in bad }).ifBlank { null })
-        kv.put(reserveKey(c, n), encodeReserve(reserve(c, n).filter { it.endpoint !in bad }).ifBlank { null })
-    }
+    fun drop(c: Category, n: NetKind, endpoints: Collection<String>) { synchronized(LOCK) {
+            val bad = endpoints.toSet()
+            kv.put(key(c, n), encode(list(c, n).filter { it.endpoint !in bad }).ifBlank { null })
+            kv.put(reserveKey(c, n), encodeReserve(reserve(c, n).filter { it.endpoint !in bad }).ifBlank { null })
+    } }
 
     /** The server the user picked for [c] (from its list or its own servers): connect tries that one first. */
     fun selected(c: Category, n: NetKind): String? =
         kv.get(selKey(c, n))?.takeIf { it.isNotBlank() && (c.allows(it) || custom(c).any { s -> s.endpoint == it }) }
 
-    fun select(c: Category, n: NetKind, endpoint: String?) {
-        kv.put(selKey(c, n), endpoint?.takeIf { c.allows(it) || custom(c).any { s -> s.endpoint == it } })
-    }
+    fun select(c: Category, n: NetKind, endpoint: String?) { synchronized(LOCK) {
+            kv.put(selKey(c, n), endpoint?.takeIf { c.allows(it) || custom(c).any { s -> s.endpoint == it } })
+    } }
 
     // ---------------------------------------------------------------- the user's own servers
 
@@ -279,15 +286,15 @@ class EndpointStore(private val kv: Kv) {
     fun custom(c: Category): List<CustomServer> = kv.get(customKey(c)).orEmpty().lines().mapNotNull { CustomServer.decode(it) }
 
     /** Adds (or renames) [s] at the head of [c]'s own servers; at most [CUSTOM_MAX]. */
-    fun addCustom(c: Category, s: CustomServer) {
-        val all = listOf(s) + custom(c).filter { it.endpoint != s.endpoint }
-        kv.put(customKey(c), all.take(CUSTOM_MAX).joinToString("\n") { it.encode() })
-    }
+    fun addCustom(c: Category, s: CustomServer) { synchronized(LOCK) {
+            val all = listOf(s) + custom(c).filter { it.endpoint != s.endpoint }
+            kv.put(customKey(c), all.take(CUSTOM_MAX).joinToString("\n") { it.encode() })
+    } }
 
-    fun removeCustom(c: Category, n: NetKind, endpoint: String) {
-        kv.put(customKey(c), custom(c).filter { it.endpoint != endpoint }.joinToString("\n") { it.encode() }.ifBlank { null })
-        if (kv.get(selKey(c, n)) == endpoint) kv.put(selKey(c, n), null)
-    }
+    fun removeCustom(c: Category, n: NetKind, endpoint: String) { synchronized(LOCK) {
+            kv.put(customKey(c), custom(c).filter { it.endpoint != endpoint }.joinToString("\n") { it.encode() }.ifBlank { null })
+            if (kv.get(selKey(c, n)) == endpoint) kv.put(selKey(c, n), null)
+    } }
 
     // ---------------------------------------------------------------- the ranges a scan covers
 
@@ -301,31 +308,31 @@ class EndpointStore(private val kv: Kv) {
     }
 
     /** Keeps [on] (at least one of [c]'s ranges; none means all). */
-    fun setRanges(c: Category, on: Collection<String>) {
-        val all = EndpointPools.pools(c.route, c.proto).map { it.cidr }
-        val off = all.filter { it !in on }
-        kv.put(rangesKey(c), if (off.size == all.size) null else off.joinToString(",").ifBlank { null })
-    }
+    fun setRanges(c: Category, on: Collection<String>) { synchronized(LOCK) {
+            val all = EndpointPools.pools(c.route, c.proto).map { it.cidr }
+            val off = all.filter { it !in on }
+            kv.put(rangesKey(c), if (off.size == all.size) null else off.joinToString(",").ifBlank { null })
+    } }
 
     /** Swaps the lists and their backup, so a restore can itself be undone. False when there is no backup. */
-    fun restoreBackup(c: Category, n: NetKind): Boolean {
-        if (!hasBackup(c, n)) return false
-        val top = kv.get(key(c, n)); val res = kv.get(reserveKey(c, n))
-        kv.put(key(c, n), kv.get(backupKey(c, n)))
-        kv.put(reserveKey(c, n), kv.get(backupReserveKey(c, n)))
-        kv.put(backupKey(c, n), top?.takeIf { it.isNotBlank() })
-        kv.put(backupReserveKey(c, n), res?.takeIf { it.isNotBlank() })
-        return true
-    }
+    fun restoreBackup(c: Category, n: NetKind): Boolean { return synchronized(LOCK) {
+            if (!hasBackup(c, n)) return false
+            val top = kv.get(key(c, n)); val res = kv.get(reserveKey(c, n))
+            kv.put(key(c, n), kv.get(backupKey(c, n)))
+            kv.put(reserveKey(c, n), kv.get(backupReserveKey(c, n)))
+            kv.put(backupKey(c, n), top?.takeIf { it.isNotBlank() })
+            kv.put(backupReserveKey(c, n), res?.takeIf { it.isNotBlank() })
+            return true
+    } }
 
     /** Empties the top list and the reserve of [c] (the backup stays). */
-    fun clearCategory(c: Category, n: NetKind) {
-        kv.put(key(c, n), null); kv.put(reserveKey(c, n), null); kv.put(selKey(c, n), null)
-    }
+    fun clearCategory(c: Category, n: NetKind) { synchronized(LOCK) {
+            kv.put(key(c, n), null); kv.put(reserveKey(c, n), null); kv.put(selKey(c, n), null)
+    } }
 
-    fun clearBackup(c: Category, n: NetKind) {
-        kv.put(backupKey(c, n), null); kv.put(backupReserveKey(c, n), null)
-    }
+    fun clearBackup(c: Category, n: NetKind) { synchronized(LOCK) {
+            kv.put(backupKey(c, n), null); kv.put(backupReserveKey(c, n), null)
+    } }
 
     /** Every reserve gateway saved, all lists and both kinds of network. */
     fun reserveCount(): Int = Category.entries.sumOf { c -> NetKind.entries.sumOf { n -> reserve(c, n).size } }
@@ -333,34 +340,34 @@ class EndpointStore(private val kv: Kv) {
     /** The size of every backup, in bytes as stored. */
     fun backupBytes(): Int = kv.keys().filter { it.startsWith("backup_") }.sumOf { kv.get(it)?.toByteArray()?.size ?: 0 }
 
-    fun clearAllReserves() = kv.keys().filter { it.startsWith("reserve_") }.forEach { kv.put(it, null) }
-    fun clearAllBackups() = kv.keys().filter { it.startsWith("backup_") }.forEach { kv.put(it, null) }
+    fun clearAllReserves() = synchronized(LOCK) { kv.keys().filter { it.startsWith("reserve_") }.forEach { kv.put(it, null) } }
+    fun clearAllBackups() = synchronized(LOCK) { kv.keys().filter { it.startsWith("backup_") }.forEach { kv.put(it, null) } }
 
     /**
      * Once: the lists that fed one pool in older versions (the gamer's own lists of 0.16–0.18, and the
      * «game:<network>» lists before them) are ranked into the pool's single list; only what belongs to
      * its pool goes in. The old keys, their backups and their picked server are removed.
      */
-    fun migrateLegacy() {
-        for (c in Category.entries) for (old in c.legacy) for (n in NetKind.entries) {
-            val top = kv.get("$old@${n.key}")
-            val res = kv.get("reserve_$old@${n.key}")
-            if (top != null || res != null) {
-                val hits = decode(top).filter { c.allows(it.endpoint) && it.lossPct <= MAX_LOSS }
-                merge(c, n, hits, decodeReserve(res).filter { c.allows(it.endpoint) })
+    fun migrateLegacy() { synchronized(LOCK) {
+            for (c in Category.entries) for (old in c.legacy) for (n in NetKind.entries) {
+                val top = kv.get("$old@${n.key}")
+                val res = kv.get("reserve_$old@${n.key}")
+                if (top != null || res != null) {
+                    val hits = decode(top).filter { c.allows(it.endpoint) && it.lossPct <= MAX_LOSS }
+                    merge(c, n, hits, decodeReserve(res).filter { c.allows(it.endpoint) })
+                }
+                listOf("$old@${n.key}", "reserve_$old@${n.key}", "backup_$old@${n.key}", "backup_reserve_$old@${n.key}", "sel_$old@${n.key}")
+                    .forEach { if (kv.get(it) != null) kv.put(it, null) }
             }
-            listOf("$old@${n.key}", "reserve_$old@${n.key}", "backup_$old@${n.key}", "backup_reserve_$old@${n.key}", "sel_$old@${n.key}")
-                .forEach { if (kv.get(it) != null) kv.put(it, null) }
-        }
-        val old = kv.keys().filter { it.startsWith(LEGACY) }
-        if (old.isEmpty()) return
-        for (n in NetKind.entries) {
-            val mine = old.filter { (it.removePrefix(LEGACY).startsWith("cell")) == (n == NetKind.MOBILE) }
-            val hits = mine.flatMap { decode(kv.get(it)) }.filter { Category.WG.allows(it.endpoint) && it.lossPct <= MAX_LOSS }
-            if (hits.isNotEmpty()) merge(Category.WG, n, hits)
-        }
-        old.forEach { kv.put(it, null) }
-    }
+            val old = kv.keys().filter { it.startsWith(LEGACY) }
+            if (old.isEmpty()) return
+            for (n in NetKind.entries) {
+                val mine = old.filter { (it.removePrefix(LEGACY).startsWith("cell")) == (n == NetKind.MOBILE) }
+                val hits = mine.flatMap { decode(kv.get(it)) }.filter { Category.WG.allows(it.endpoint) && it.lossPct <= MAX_LOSS }
+                if (hits.isNotEmpty()) merge(Category.WG, n, hits)
+            }
+            old.forEach { kv.put(it, null) }
+    } }
 }
 
 /** A server the user typed for a list: «ip:port» and an optional name or country code. */
@@ -384,8 +391,9 @@ data class CustomServer(val endpoint: String, val name: String = "") {
             val p = port.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
             val a = ip.trim().removePrefix("[").removeSuffix("]")
             return when {
-                IpCheck.isIpv4(a) -> "$a:$p"
-                IpCheck.isIpv6(a) -> "[${a.lowercase()}]:$p"
+                // a server is never 0.x, loopback, multicast or broadcast
+                IpCheck.isUsableIpv4(a) -> "$a:$p"
+                IpCheck.isUsableIpv6(a) -> "[${a.lowercase()}]:$p"
                 else -> null
             }
         }

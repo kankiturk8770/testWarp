@@ -45,7 +45,7 @@ data class Cidr(val addr: Long, val prefix: Int) {
  * or DoH question leaves past the server the user chose.
  *
  * «خروج DNS از تونل» ([bypass]): only the chosen DNS's own subnets leave by the phone's network
- * (Shecan 178.22.122.0/24 and 185.51.200.0/24, Electro 78.157.42.0/24, a DNS of the user's its /24,
+ * (Shecan 178.22.122.0/24 and 185.51.200.0/24, Electro 78.157.42.0/24, a DNS of the user's only its own address /32 (its neighbours stay in the tunnel),
  * 10.202.0.0/16 for in-network ones, Cloudflare's and AdGuard's addresses as /32); everything else
  * stays in the tunnel. IPv4 only then, DoH off.
  */
@@ -99,7 +99,7 @@ object DnsRouting {
     fun excludesFor(mode: Mode, v4: List<String>): List<Cidr> = normalize(when (mode) {
         Mode.SHECAN -> SHECAN
         Mode.ELECTRO -> ELECTRO
-        Mode.CUSTOM -> v4.filter { IpCheck.isUsableIpv4(it) }.mapNotNull { if (it.startsWith("10.202.")) RANGE_10_202 else Cidr.around(it, 24) }
+        Mode.CUSTOM -> v4.filter { IpCheck.isUsableIpv4(it) }.mapNotNull { if (it.startsWith("10.202.")) RANGE_10_202 else Cidr.around(it, 32) }
         Mode.CLOUDFLARE, Mode.ADGUARD -> v4.mapNotNull { Cidr.around(it, 32) }
     })
 

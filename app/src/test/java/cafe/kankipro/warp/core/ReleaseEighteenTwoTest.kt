@@ -21,16 +21,19 @@ class ReleaseEighteenTwoTest {
 
     // ------------------------------------------------ 1. every official port, full and quick
 
-    @Test fun aFullZWireGuardScanIsEveryAddressOnEveryPort() {
+    @Test fun aFullZWireGuardScanIsEveryAddressOnEveryPortWithinTheBudget() {
         val t = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.WG, fast = false, seedIp = "162.159.193.10", rnd = Random(1))
-        assertEquals(254 * 54, t.size)
-        assertEquals(254 * 54, t.toSet().size)
-        for (p in EndpointPools.WG_PORTS) assertEquals("port $p", 254, t.count { it.endsWith(":$p") })
+        assertEquals(EndpointPools.FULL_WG_BUDGET, t.size)
+        assertEquals(t.size, t.toSet().size)
         // the team's own gateway first, on all 54 ports (the priority seven first)
         assertEquals(EndpointPools.WG_PORTS.map { "162.159.193.10:$it" }, t.take(54))
-        // then every address on the priority seven before any other port
-        val head = t.drop(54).take(253 * 7)
-        assertTrue(head.all { it.substringAfterLast(':').toInt() in EndpointPools.WG_PRIORITY })
+        // then every address once before any address twice, the ports in turn
+        // (the gateway's own address is already in the head)
+        val pass0 = t.drop(54).take(253)
+        assertEquals(254, ips(t.take(54 + 253)).size)
+        assertEquals(EndpointPools.WG_PORTS.toSet(), ports(pass0))
+        // and over the whole budget every port of the 54
+        assertEquals(EndpointPools.WG_PORTS.toSet(), ports(t))
         assertTrue(t.all { Category.Z_WG.allows(it) })
     }
 
@@ -73,12 +76,11 @@ class ReleaseEighteenTwoTest {
 
     @Test fun aQuickScanKeepsEveryOfficialPort() {
         val z = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.WG, fast = true, seedIp = "162.159.193.10", rnd = Random(6))
-        assertTrue(z.size >= 40)
-        assertTrue(ips(z).size >= 10)
-        // each of those addresses on every one of the four quick ports
+        assertEquals(EndpointPools.QUICK_WG_BUDGET, z.size)
+        // every address of the /24 once, the four quick ports in turn, the team's gateway on all four first
+        assertEquals(254, ips(z).size)
         assertEquals(EndpointPools.ZT_QUICK_PORTS.toSet(), ports(z))
-        for (ip in ips(z)) for (p in EndpointPools.ZT_QUICK_PORTS) assertTrue("$ip:$p", "$ip:$p" in z)
-        assertTrue("162.159.193.10" in ips(z))
+        assertEquals(EndpointPools.ZT_QUICK_PORTS.map { "162.159.193.10:$it" }, z.take(4))
 
         val zh3 = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.H3, fast = true, seedIp = null, rnd = Random(7))
         assertEquals(36 * 7, zh3.size) // 252 probes: .1 to .36 on all seven ports
@@ -108,51 +110,24 @@ class ReleaseEighteenTwoTest {
 
     // ------------------------------------------------ 2. pacing, round-robin, the top 50 filled
 
-    @Test fun thePacerSendsEvenlyAndNeverInABurst() = runTest {
-        val pacer = Scanner.Pacer(28.0) { testScheduler.currentTime }
-        val times = ArrayList<Long>()
-        repeat(57) { pacer.acquire(); times += testScheduler.currentTime }
-        assertEquals(36L, pacer.intervalMs)
-        assertTrue(times.zipWithNext().all { (a, b) -> b - a >= pacer.intervalMs })
-        assertEquals(56 * 36L, times.last() - times.first())
-    }
-
-    @Test fun stageOneHoldsAtMostTwentyFourAndThePace() = runTest {
-        val live = AtomicInteger()
-        val peak = AtomicInteger()
-        val sends = ArrayList<Long>()
-        val pacer = Scanner.Pacer(Scanner.RATE_PER_S) { testScheduler.currentTime }
-        val eps = (1..300).map { "162.159.193.${it % 254 + 1}:${listOf(2408, 500, 1701, 4500)[it % 4]}" }.distinct()
-        val got = Scanner.stage1(eps, Scanner.SCAN_WORKERS, pacer = pacer, context = EmptyCoroutineContext) { ep ->
-            synchronized(sends) { sends += testScheduler.currentTime }
-            peak.accumulateAndGet(live.incrementAndGet(), ::maxOf)
-            // silent addresses wait the whole timeout, the others answer after 80 ms
-            val silent = ep.hashCode() % 3 == 0
-            delay(if (silent) Scanner.PROBE_TIMEOUT_MS.toLong() else 80)
-            live.decrementAndGet()
-            if (silent) null else 80
-        }
-        assertTrue("peak ${peak.get()}", peak.get() <= 24)
-        assertEquals(eps.count { it.hashCode() % 3 != 0 }, got.size)
-        val sorted = sends.sorted()
-        assertTrue(sorted.zipWithNext().all { (a, b) -> b - a >= 35 })
-    }
+    // the pace of stage 1 (even sends, at most so many at once) is the core's now: core/fix_test.go
 
     @Test fun stageTwoIsRoundRobinWithTwoSecondsPerEndpoint() = runTest {
         val sent = ArrayList<Scanner.Sent>()
         val eps = (1..40).map { "162.159.197.$it:443" }
-        val answers = HashMap<String, Int>()
-        val hits = Scanner.roundRobin(eps, pacer = Scanner.Pacer(Scanner.RATE_PER_S) { testScheduler.currentTime },
-            now = { testScheduler.currentTime }, sent = sent, context = EmptyCoroutineContext) { ep ->
+        val asked = HashMap<String, Int>()
+        val hits = Scanner.rounds(eps, now = { testScheduler.currentTime }, sent = sent) { _, batch ->
             delay(60)
-            val k = synchronized(answers) { answers.merge(ep, 1, Int::plus)!! }
-            val n = ep.substringAfterLast('.').substringBefore(':').toInt()
-            when {
-                n % 10 == 0 -> null // never answers: loss 100
-                n % 5 == 0 && k == 2 -> null // one lost of three: 33 %, still healthy
-                n % 7 == 0 && k != 1 -> null // two lost of three: 66 %, dropped
-                else -> 60 + n
-            }
+            batch.mapNotNull { ep ->
+                val k = asked.merge(ep, 1, Int::plus)!!
+                val n = ep.substringAfterLast('.').substringBefore(':').toInt()
+                when {
+                    n % 10 == 0 -> null // never answers: loss 100
+                    n % 5 == 0 && k == 2 -> null // one lost of three: 33 %, still healthy
+                    n % 7 == 0 && k != 1 -> null // two lost of three: 66 %, dropped
+                    else -> ep to 60 + n
+                }
+            }.toMap()
         }
         // three rounds, one probe per endpoint per round, in order
         assertEquals(eps.size * 3, sent.size)
@@ -176,8 +151,9 @@ class ReleaseEighteenTwoTest {
     @Test fun aStoppedRoundRobinSummarizesOnlyWhatWasSent() = runTest {
         var rounds = 0
         val sent = ArrayList<Scanner.Sent>()
-        val hits = Scanner.roundRobin(listOf("a:1", "b:1"), now = { testScheduler.currentTime }, stop = { rounds >= 2 }, sent = sent,
-            context = EmptyCoroutineContext, onEach = { d, _, _ -> rounds = d / 2 }) { 50 }
+        val hits = Scanner.rounds(listOf("a:1", "b:1"), now = { testScheduler.currentTime }, stop = { rounds >= 2 }, sent = sent) { _, eps ->
+            rounds++; eps.associateWith { 50 }
+        }
         assertEquals(4, sent.size)
         assertTrue(hits.all { it.samples == 2 && it.lossPct == 0 })
     }
@@ -319,7 +295,9 @@ class ReleaseEighteenTwoTest {
         val p = ScanEta.Plan(probes = 1016, candidates = 120, rounds = 3, verify = 15)
         val s = ScanEta.stageSeconds(p)
         assertEquals(1016 / 28.0 + 2.5, s[0], 0.01)
-        assertEquals(2 * (120 / 28.0) + 120 / 28.0 + 2.5, s[1], 0.01)
+        // WireGuard's stage 2: three rounds at its own pace, each never shorter than the gap
+        val round = maxOf(120 / Scanner.WG_STAGE2_RATE + 2.5, Scanner.ROUND_GAP_MS / 1000.0)
+        assertEquals(3 * round, s[1], 0.01)
         assertEquals(15 * ScanEta.VERIFY_S, s[2], 0.01)
         assertEquals(0f, ScanEta.progress(p, 1, 0, 1016), 0.0001f)
         assertEquals(1f, ScanEta.progress(p, 3, 15, 15), 0.0001f)

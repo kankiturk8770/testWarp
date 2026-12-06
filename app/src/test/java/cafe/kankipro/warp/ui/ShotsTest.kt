@@ -166,7 +166,7 @@ class ShotsTest {
         val port = hits.first().endpoint.substringAfterLast(':')
         val alive = (100..140).map { cafe.kankipro.warp.core.ReserveHit("$pool.$it:$port", 90 + it % 37, "") }
         st.save(c, n, hits.toList(), alive)
-        cafe.kankipro.warp.core.IpTest.load(ctx)
+        kotlinx.coroutines.runBlocking { cafe.kankipro.warp.core.IpTest.reload(ctx) }
     }
 
     private fun h(ep: String, ping: Int, j: Int, loss: Int, colo: String, tag: String, ok: Boolean = false) =
@@ -214,7 +214,7 @@ class ShotsTest {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val st = cafe.kankipro.warp.core.EndpointStore.of(ctx)
         st.clearCategory(cafe.kankipro.warp.core.Category.WG, cafe.kankipro.warp.core.NetKind.of(ctx))
-        cafe.kankipro.warp.core.IpTest.load(ctx)
+        kotlinx.coroutines.runBlocking { cafe.kankipro.warp.core.IpTest.reload(ctx) }
         shot("7e-home-empty", ConnState(), options = Options(transport = Transport.WIREGUARD))
     }
 

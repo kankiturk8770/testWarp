@@ -117,7 +117,7 @@ class ReleaseEighteenFourTest {
         assertEquals(listOf("162.159.198.0/24" to masquePorts), of(Route.PERSONAL, Proto.H2))
         assertEquals(listOf("162.159.193.0/24" to wgPorts), of(Route.ZERO_TRUST, Proto.WG))
         assertEquals(listOf("162.159.197.0/24" to masquePorts), of(Route.ZERO_TRUST, Proto.H3))
-        assertTrue(of(Route.ZERO_TRUST, Proto.H2).isEmpty())
+        assertEquals(listOf("162.159.197.0/24" to masquePorts), of(Route.ZERO_TRUST, Proto.H2))
     }
 
     @Test fun noAddressBelongsToTwoPools() {
@@ -171,7 +171,7 @@ class ReleaseEighteenFourTest {
     // ------------------------------------------------ 3. .conf files and the ZIP
 
     private fun wg() = WarpWg("yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=", "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
-        "172.16.0.2", "2606:4700:110:8a36::2", ByteArray(0))
+        "172.16.0.2", "2606:4700:110:8a36::2")
 
     @Test fun amneziaFileHasS1S2AndNoSignatures() {
         val text = ConfExport.render(wg(), "162.159.192.1:2408", ConfExport.Format.AMNEZIA, listOf("185.51.200.1", "178.22.122.101"))

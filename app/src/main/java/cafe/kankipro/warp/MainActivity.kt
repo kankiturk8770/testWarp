@@ -16,23 +16,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import cafe.kankipro.warp.core.ScanJob
 import cafe.kankipro.warp.core.CrashLog
 import cafe.kankipro.warp.core.Engine
-import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.IpTest
-import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.Phase
 import cafe.kankipro.warp.core.Prefs
 import cafe.kankipro.warp.service.WarpService
 import cafe.kankipro.warp.ui.App
+import cafe.kankipro.warp.ui.JoinDialog
 import cafe.kankipro.warp.ui.K
 import cafe.kankipro.warp.ui.KankiTheme
 
@@ -43,6 +44,10 @@ class MainActivity : ComponentActivity() {
         if (VpnService.prepare(this) == null) afterVpn()
     }
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    /** A Zero Trust enrolment link waiting for the user's yes (never joined without it). */
+    private var pendingLink by mutableStateOf<ZeroTrust.Link?>(null)
+    /** Grows each time a link asks for the settings tab (a link may come while the app is open). */
+    private var settingsAsked by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,10 +56,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         var options by mutableStateOf(Prefs.options(this))
-        // opened from Cloudflare's Zero Trust enrolment link: join, on the settings tab
+        // opened from Cloudflare's Zero Trust enrolment link: the settings tab, and a yes before joining
         val fromLink = zeroTrustLink(intent)
-        // every protocol's WARP account now, not when connecting
-        lifecycleScope.launch { Engine.prepareAll(applicationContext) }
+        // every protocol's WARP account now, not when connecting (files and the network: off the main thread)
+        lifecycleScope.launch(Dispatchers.IO) { Engine.prepareAll(applicationContext) }
         setContent {
             KankiTheme {
                 Box(Modifier.fillMaxSize().background(K.night).safeDrawingPadding()) {
@@ -70,11 +75,21 @@ class MainActivity : ComponentActivity() {
                         // every scan: our core checks the best ones in the app itself, no VPN needed
                         onScan = { job, list -> scan(job, list) },
                         onForget = {
-                            lifecycleScope.launch { Engine.remakeAccount(applicationContext, options.transport) }
+                            lifecycleScope.launch(Dispatchers.IO) { Engine.remakeAccount(applicationContext, options.transport) }
                         },
                         onReserve = { fromReserve() },
                         onConnectNow = { connectNow() },
+                        settingsAsked = settingsAsked,
                     )
+                    pendingLink?.let { link ->
+                        JoinDialog(link.team, onJoin = {
+                            pendingLink = null
+                            ZeroTrust.join(applicationContext, link.raw)
+                        }, onCancel = {
+                            pendingLink = null
+                            Engine.note("zero trust: joining team ${link.team} was cancelled")
+                        })
+                    }
                 }
             }
         }
@@ -82,13 +97,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        zeroTrustLink(intent)
+        if (zeroTrustLink(intent)) settingsAsked++
     }
 
-    /** True when [intent] is the com.cloudflare.warp:// link of a Zero Trust enrolment; joins with it. */
+    /**
+     * True when [intent] is the com.cloudflare.warp:// link of a Zero Trust enrolment. Any app or page
+     * can open such a link, so it only asks: the user confirms the team before this phone joins it.
+     */
     private fun zeroTrustLink(intent: Intent?): Boolean {
-        val link = intent?.data?.takeIf { it.scheme == "com.cloudflare.warp" } ?: return false
-        ZeroTrust.join(applicationContext, link.toString())
+        val link = ZeroTrust.link(intent?.data?.toString()) ?: return false
+        pendingLink = link
         return true
     }
 
@@ -126,9 +144,9 @@ class MainActivity : ComponentActivity() {
      * running connection goes down first).
      */
     private fun fromReserve() {
-        val s = Engine.state.value
-        if (s.phase == Phase.RUNNING || s.phase == Phase.CONNECTING || s.phase == Phase.STOPPING) return
-        withVpn { WarpService.start(this, reserve = true) }
+        if (Engine.state.value.phase == Phase.STOPPING) return
+        if (Engine.state.value.phase == Phase.ERROR) Engine.clearError()
+        withVpn { WarpService.start(this, reserve = true, restart = true) }
     }
 
     /** A server picked or added by hand: connect to it now (a running connection is dropped first). */

@@ -4,43 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.security.SecureRandom
 import kotlin.random.Random
 
 class PhaseTwoTest {
     // 0.18.2: stage 0 (port discovery and narrowing) is gone; ReleaseEighteenTwoTest covers the targets now.
 
-    // ------------------------------------------------------------ probes
-
-    @Test fun quicProbeIs1200BytesWithAReservedVersion() {
-        repeat(20) {
-            val (p, dcid, scid) = Scanner.quicProbePacket(SecureRandom())
-            assertEquals(1200, p.size)
-            assertEquals(0x80, p[0].toInt() and 0x80) // Header Form: long
-            assertEquals(0x40, p[0].toInt() and 0x40) // Fixed Bit
-            assertEquals(listOf(0x0a, 0x0a, 0x0a, 0x0a), (1..4).map { i -> p[i].toInt() })
-            assertEquals(8, p[5].toInt()); assertEquals(8, p[14].toInt())
-            assertTrue(p.copyOfRange(6, 14).contentEquals(dcid) && p.copyOfRange(15, 23).contentEquals(scid))
-        }
-        assertEquals(0x0a0a0a0a, Scanner.PROBE_VERSION)
-    }
-
-    private val id = WarpWg.parse("wg_private_key = \"yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\"\n" +
-        "wg_peer_public_key = \"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=\"\nipv4 = \"172.16.0.2\"\n")!!
-
-    @Test fun anAmneziaProbeSendsJunkBeforeTheHandshake() {
-        for (k in Junk.entries) {
-            val sent = WgHello.of(id.config("162.159.192.1:2408", disguise = true, junk = k))!!.hello(WgHello.stamp())
-            val wire = sent.junk + listOf(sent.packet)
-            assertEquals(k.jc + 1, wire.size)
-            assertTrue(wire.dropLast(1).all { it.size in k.jmin..k.jmax })
-            // the handshake goes last, unchanged: plain WireGuard type 1, 148 bytes
-            assertEquals(WgHello.INIT_LEN, wire.last().size)
-            assertEquals(1, wire.last()[0].toInt())
-        }
-        val plain = WgHello.of(id.config("162.159.192.1:2408", disguise = false))!!.hello(WgHello.stamp())
-        assertTrue(plain.junk.isEmpty())
-    }
+    // the probes themselves (QUIC, WireGuard with Amnezia junk) are the core's now: core/fix_test.go
 
     // ------------------------------------------------------------ stage 2 and the lists
 
@@ -93,9 +62,9 @@ class PhaseTwoTest {
         val pt = EndpointPools.stratified(p.route, p.proto, 2000, rnd = Random(6))
         assertTrue(pt.none { it.startsWith("162.159.193.") })
         assertEquals("AWG", p.tag)
-        // Z-Core's MASQUE has its own list (162.159.197.x), the personal one its own; Z has no H2
+        // Z-Core's MASQUE has its own lists (162.159.197.x, H3 and H2), the personal one its own
         assertEquals(Route.ZERO_TRUST, ScanJob.of(Category.Z_H3, fast = true).route)
-        assertFalse(runCatching { ScanJob(Route.ZERO_TRUST, Proto.H2, false) }.isSuccess)
+        assertEquals(Category.Z_H2, ScanJob(Route.ZERO_TRUST, Proto.H2, false).category)
         // the AWG / WG list is always scanned with the AWG engine (its results serve WG too)
         assertTrue(p.disguise)
         assertFalse(ScanJob.of(Category.H3, true).disguise)

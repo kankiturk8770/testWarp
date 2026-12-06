@@ -90,57 +90,41 @@ class ReleaseEighteenFiveTest {
             assertEquals(r, the54.toSet(), mine.map { it.substringAfterLast(':').toInt() }.toSet())
         }
         val z = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.WG, fast = false, rnd = Random(33))
-        assertEquals(254 * 54, z.toSet().size)
+        assertEquals(EndpointPools.FULL_WG_BUDGET, z.toSet().size) // one /24 or twelve: the same budget
         val zq = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.WG, fast = true, rnd = Random(34))
         assertEquals(setOf(2408, 500, 1701, 4500), zq.map { it.substringAfterLast(':').toInt() }.toSet())
     }
 
     // ------------------------------------------------ 2. adaptive pacing
 
-    @Test fun aSuddenRiseOfTimeoutsSlowsTheScanAndACalmStretchSpeedsItUp() {
-        val a = Scanner.Adapt(start = 28.0, window = 10)
-        // a usual network: 30% of the targets silent
-        repeat(10) { assertNull(a.report(it >= 3)) }
-        assertEquals(28.0, a.rate, 0.0)
-        // a burst of drops: 90% lost → cut to 60%
-        var changed: Double? = null
-        repeat(10) { changed = a.report(it == 0) ?: changed }
-        assertEquals(16.8, a.rate, 0.01)
-        assertEquals(16.8, changed!!, 0.01)
-        assertEquals(1, a.slowdowns)
-        // calm again (as usual): back up two a window, never above the ceiling
-        repeat(10) { a.report(it >= 3) }
-        assertTrue(a.rate > 16.8)
-        repeat(400) { a.report(true) }
-        assertEquals(Scanner.MAX_RATE_PER_S, a.rate, 0.0)
-        // and never under the floor
-        val b = Scanner.Adapt(start = 10.0, window = 10)
-        repeat(10) { b.report(true) }
-        repeat(50) { b.report(false) }
-        assertTrue(b.rate >= Scanner.MIN_RATE_PER_S)
-        // 0.19.0: a pool that is mostly silent (90% timeouts) settles at the cruise pace, never faster, never lower
-        val c = Scanner.Adapt(start = 28.0, window = 10)
-        repeat(100) { c.report(it % 10 == 0) }
-        assertEquals(Scanner.CRUISE_RATE_PER_S, c.rate, 0.0)
+    // the pacing itself (AIMD, cruise, floor and ceiling) runs in the core now: core/fix_test.go
+
+    @Test fun theCoresBudgetCoversEveryProbeAtTheSlowestPace() {
+        val targets = (1..280).map { "162.159.192.${it % 250 + 1}:${2408 + it}" }
+        // adaptive: the budget assumes the floor, so a slowed scan is never cut short
+        val adaptive = Kanki.batchRequest("/a", "wg", "wg.json", targets, Kanki.Pace(waitMs = 2500, rate = 28.0, adaptive = true, visible = true))
+        assertEquals(280 / Scanner.MIN_RATE_PER_S + 2.5 + 3, adaptive.getInt("budget").toDouble(), 1.0)
+        assertTrue(adaptive.getBoolean("only") && adaptive.getBoolean("adaptive"))
+        assertEquals(280, adaptive.getInt("keep"))
+        assertFalse(adaptive.has("quiet"))
+        // MASQUE: few at once, every one waiting its whole time — slower than the pace
+        val m = Kanki.batchRequest("/a", "h3", "masque.json", targets.take(60),
+            Kanki.Pace(waitMs = 3500, tries = 2, rate = 4.0, concurrency = 6, stoppable = true))
+        assertEquals(60 * 2 * 3.5 / 6 + 7 + 3, m.getInt("budget").toDouble(), 1.0)
+        assertTrue(m.getBoolean("quiet") && m.getBoolean("stoppable"))
+        assertEquals(6, m.getInt("concurrency"))
     }
 
-    @Test fun thePacerFollowsTheAdaptedRate() = runTest {
-        var seen = 0.0
-        val pacer = Scanner.Pacer(adapt = Scanner.Adapt(start = 28.0, window = 5), onChange = { r, _ -> seen = r }) { testScheduler.currentTime }
-        assertEquals(36L, pacer.intervalMs)
-        repeat(5) { pacer.report(true) }
-        repeat(5) { pacer.report(false) }
-        assertEquals(16.8, seen, 0.01)
-        assertEquals(60L, pacer.intervalMs)
-        val times = ArrayList<Long>()
-        repeat(4) { pacer.acquire(); times += testScheduler.currentTime }
-        assertTrue(times.zipWithNext().all { (x, y) -> y - x >= 60 })
-        // stage 1 reports every outcome to the pacer
-        val p2 = Scanner.Pacer(adapt = Scanner.Adapt(start = 28.0, window = 4)) { testScheduler.currentTime }
-        Scanner.stage1((1..8).map { "162.159.192.$it:2408" }, workers = 1, pacer = p2, context = coroutineContext) { ep ->
-            if (ep.substringAfterLast('.').substringBefore(':').toInt() <= 4) 50 else null
-        }
-        assertEquals(1, p2.slowdowns)
+    @Test fun theCoresReplyIsReadFastestFirstAndAFailureSaysWhy() {
+        val b = Kanki.Batch.of("""{"ok":true,"sent":9,"rate":16.8,"slowdowns":1,"hits":[
+            {"endpoint":"162.159.192.2:2408","rtt_ms":40},{"endpoint":"162.159.192.1:2408","rtt_ms":55},
+            {"endpoint":"162.159.192.2:2408","rtt_ms":90},{"endpoint":"x:1","rtt_ms":0}]}""")
+        assertEquals(listOf("162.159.192.2:2408", "162.159.192.1:2408"), b.hits.keys.toList())
+        assertEquals(40, b.hits["162.159.192.2:2408"])
+        assertEquals(9, b.sent); assertEquals(1, b.slowdowns); assertEquals(16.8, b.rate, 0.0)
+        assertEquals("boom", Kanki.Batch.of("""{"ok":false,"error":"boom"}""").error)
+        assertEquals("no answer", Kanki.Batch.of(null).error)
+        assertTrue(Kanki.Batch.of("not json").hits.isEmpty())
     }
 
     // ------------------------------------------------ 3. «کپی کانفیگ» of MASQUE

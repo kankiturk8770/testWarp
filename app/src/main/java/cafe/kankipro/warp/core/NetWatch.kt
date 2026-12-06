@@ -18,17 +18,21 @@ class NetWatch(ctx: Context) {
     private val cm = ctx.getSystemService(ConnectivityManager::class.java)
     private val nets = LinkedHashMap<Network, Boolean>() // network → is Wi-Fi (or wired)
     private val switch = NetSwitch(SETTLE_MS)
-    @Volatile private var since = 0L
+    private val since = NetSince()
 
     private val cb = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            synchronized(nets) { nets[network] = !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }
-            since = SystemClock.elapsedRealtime()
+            synchronized(nets) {
+                nets[network] = !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                since.note(current()?.toString(), SystemClock.elapsedRealtime())
+            }
         }
 
         override fun onLost(network: Network) {
-            synchronized(nets) { nets.remove(network) }
-            since = SystemClock.elapsedRealtime()
+            synchronized(nets) {
+                nets.remove(network)
+                since.note(current()?.toString(), SystemClock.elapsedRealtime())
+            }
         }
     }
 
@@ -54,7 +58,7 @@ class NetWatch(ctx: Context) {
     }
 
     /** True once, when the network traffic leaves by has changed and settled. */
-    fun changed(): Boolean = switch.observe(current()?.toString(), since, SystemClock.elapsedRealtime())
+    fun changed(): Boolean = switch.observe(current()?.toString(), since.since, SystemClock.elapsedRealtime())
 
     fun close() {
         runCatching { cm.unregisterNetworkCallback(cb) }
@@ -62,6 +66,23 @@ class NetWatch(ctx: Context) {
 
     companion object {
         const val SETTLE_MS = 1500L
+    }
+}
+
+/**
+ * When the network traffic leaves by last really changed. Android calls back for every change of a
+ * network's capabilities (signal strength, bandwidth, validation) many times a minute: those leave
+ * [since] alone, or a switch would never settle.
+ */
+class NetSince {
+    private var last: String? = null
+    @Volatile var since = 0L
+        private set
+
+    fun note(current: String?, now: Long) {
+        if (current == last) return
+        last = current
+        since = now
     }
 }
 

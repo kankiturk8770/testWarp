@@ -31,11 +31,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,7 +49,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,7 +107,8 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
         }
 
         Fold("Z-Core", Ic.lockOpen, K.z, if (options.z) "روشن" else "خاموش", open and ZCORE != 0, { toggle(ZCORE) }) {
-            ZeroTrustCard(locked)
+            // the team gone: Z-Core off too, or the next connect asks for a route that is no longer there
+            ZeroTrustCard(locked) { if (options.z) onOptions(options.copy(z = false)) }
         }
 
         Fold("ضد فیلترینگ", Ic.lock, K.ember, antiSummary(options), open and ANTI != 0, { toggle(ANTI) }) {
@@ -174,14 +178,18 @@ private fun antiSummary(o: Options): String = listOfNotNull(
 private fun AccountCard(locked: Boolean, expanded: Boolean, onToggle: () -> Unit, onForget: () -> Unit) {
     val ctx = LocalContext.current
     val account by Engine.account.collectAsState()
-    val busy = Engine.accountBusy
+    val busy by Engine.accountBusy.collectAsState()
     val info = remember(account, busy) { Engine.accountInfo(ctx) }
     val endpoint = remember(account) { Kanki.account(ctx, Kanki.WG)?.endpoint.orEmpty() }
     val lists by IpTest.state.collectAsState()
     val store = remember { EndpointStore.of(ctx) }
-    val reserve = remember(lists) { store.reserveCount() }
-    val backupKb = remember(lists) { (store.backupBytes() + 1023) / 1024 }
+    // every list of every network is read and parsed: off the main thread
+    val sizes by produceState(0 to 0, lists) {
+        value = withContext(Dispatchers.IO) { store.reserveCount() to (store.backupBytes() + 1023) / 1024 }
+    }
+    val (reserve, backupKb) = sizes
     var ask by remember { mutableStateOf<Ask?>(null) }
+    val scope = rememberCoroutineScope()
     Fold("اکانت و پشتیبان", Ic.inbox, K.ok, "${fa(reserve)} مخزن · ${fa(backupKb)} KB", expanded, onToggle) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("اکانت WARP", style = T.strong, color = K.champagne, modifier = Modifier.weight(1f))
@@ -219,8 +227,8 @@ private fun AccountCard(locked: Boolean, expanded: Boolean, onToggle: () -> Unit
                     ask = null
                     when (a) {
                         Ask.ACCOUNT -> onForget()
-                        Ask.RESERVE -> { store.clearAllReserves(); IpTest.load(ctx) }
-                        Ask.BACKUP -> { store.clearAllBackups(); IpTest.load(ctx) }
+                        Ask.RESERVE -> scope.launch(Dispatchers.IO) { store.clearAllReserves(); IpTest.load(ctx) }
+                        Ask.BACKUP -> scope.launch(Dispatchers.IO) { store.clearAllBackups(); IpTest.load(ctx) }
                     }
                 }) { Text(a.yes, style = T.strong, color = K.ember) }
             },

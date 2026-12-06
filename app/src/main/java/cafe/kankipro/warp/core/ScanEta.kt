@@ -6,14 +6,15 @@ import kotlin.math.roundToInt
 /**
  * The progress bar of a scan: how far it is over all three stages and about how long is left.
  * Each stage is weighed by how long it takes at the scan's own pace (Scanner): stage 1 one probe
- * per target at [Scanner.RATE_PER_S], stage 2 [Scanner.ROUNDS] rounds of the shortlist (a round is
- * never shorter than [Scanner.ROUND_GAP_MS]), stage 3 one real tunnel of our core per gateway to
- * check. Once a stage has done [MEASURED_AFTER] steps, its own measured speed replaces the plan for
+ * per target at [Scanner.RATE_PER_S], stage 2 [Scanner.ROUNDS] rounds of the shortlist at its own
+ * pace (WireGuard [Scanner.WG_STAGE2_RATE] a second with rounds never shorter than
+ * [Scanner.ROUND_GAP_MS]; MASQUE [Scanner.MASQUE_STAGE2_RATE] handshakes a second with rounds never
+ * shorter than [Scanner.MASQUE_ROUND_GAP_MS]), stage 3 one real tunnel of our core per gateway to check. Once a stage has done [MEASURED_AFTER] steps, its own measured speed replaces the plan for
  * the rest of it (a network where most of the pool is silent is slower than the pacer allows).
  */
 object ScanEta {
     /** What the scan will do: stage 1's targets, stage 2's candidates and rounds, stage 3's core checks. */
-    data class Plan(val probes: Int, val candidates: Int, val rounds: Int = Scanner.ROUNDS, val verify: Int = 0)
+    data class Plan(val probes: Int, val candidates: Int, val rounds: Int = Scanner.ROUNDS, val verify: Int = 0, val masque: Boolean = false)
 
     /** A core check that worked takes a few seconds; one that does not, up to its timeout. */
     const val VERIFY_S = 5.0
@@ -23,11 +24,13 @@ object ScanEta {
 
     /** The planned seconds of stages 1, 2 and 3. */
     fun stageSeconds(p: Plan): DoubleArray {
-        val rate = Scanner.RATE_PER_S
-        val s1 = if (p.probes > 0) p.probes / rate + TIMEOUT_S else 0.0
+        val s1 = if (p.probes > 0) p.probes / Scanner.RATE_PER_S + TIMEOUT_S else 0.0
+        val rate2 = if (p.masque) Scanner.MASQUE_STAGE2_RATE else Scanner.WG_STAGE2_RATE
+        val gap = (if (p.masque) Scanner.MASQUE_ROUND_GAP_MS else Scanner.ROUND_GAP_MS) / 1000.0
+        val wait = if (p.masque) Scanner.MASQUE_STAGE2_WAIT_MS / 1000.0 else TIMEOUT_S
         val s2 = if (p.candidates > 0 && p.rounds > 0) {
-            val round = maxOf(p.candidates / rate, Scanner.ROUND_GAP_MS / 1000.0)
-            (p.rounds - 1) * round + p.candidates / rate + TIMEOUT_S
+            val round = maxOf(p.candidates / rate2 + wait, gap)
+            (p.rounds - 1) * round + p.candidates / rate2 + wait
         } else 0.0
         val s3 = p.verify * VERIFY_S
         return doubleArrayOf(s1, s2, s3)

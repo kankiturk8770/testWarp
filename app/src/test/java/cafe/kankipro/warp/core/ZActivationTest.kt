@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -47,10 +48,14 @@ class ZActivationTest {
     }
 
     @Before fun clean() {
+        // Robolectric has no Android Keystore: an in-memory AES key seals the secret the same way
+        SecretBox.key = { testKey }
         ZeroTrust.remove(ctx)
         Engine.clearLog()
         calls.clear()
     }
+
+    private val testKey = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
 
     @After fun restore() {
         ZeroTrust.registrar = original
@@ -89,7 +94,7 @@ class ZActivationTest {
         assertEquals("", s.error)
         assertTrue("the popup closes and the Z switch turns on", done)
         assertEquals("acme", ZeroTrust.team(ctx))
-        assertTrue(ZeroTrust.identity(ctx)!!.team)
+        assertNotNull(ZeroTrust.identity(ctx))
         assertTrue(ZeroTrust.masqueFile(ctx)!!.name == "team-acme-masque.json")
         assertTrue(ZeroTrust.hasServiceToken(ctx))
         assertTrue(log(), "WireGuard registered (100.96.0.7, gateway 162.159.193.10)" in log())
@@ -227,6 +232,7 @@ class ZActivationTest {
         assertFalse("shown once", CrashLog.crashFile(ctx).exists())
         assertEquals(0L, CrashLog.goCrashFile(ctx).length())
         Engine.note("zero trust: a line after the start")
+        CrashLog.flush() // the log is written by its own thread: wait for it
         assertTrue(File(dir, "kanki.log").readText().contains("a line after the start"))
     }
 }

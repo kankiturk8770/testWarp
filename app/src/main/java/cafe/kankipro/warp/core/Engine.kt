@@ -172,14 +172,12 @@ object Engine {
         }
     }
 
-    /** The transports the last connect tried, in order, for the log screen. */
-    @Volatile var chainText: String = ""
-
     /** What the settings screen says about the account: null when nothing is going on. */
     private val _account = MutableStateFlow<String?>(null)
     val account: StateFlow<String?> = _account
-    @Volatile var accountBusy = false
-        private set
+    private val _accountBusy = MutableStateFlow(false)
+    /** An account is being made: the settings screen greys its buttons meanwhile. */
+    val accountBusy: StateFlow<Boolean> = _accountBusy
 
     /** The protocols whose WARP accounts are made ahead of time. */
     private val PREPARE = listOf(Transport.WIREGUARD, Transport.MASQUE_H2, Transport.GOOL, Transport.MIM)
@@ -190,12 +188,12 @@ object Engine {
      * connecting never waits for Cloudflare's API. Each one on its own: a failure leaves the rest.
      */
     suspend fun prepareAll(ctx: Context) {
-        if (accountBusy) return
+        if (_accountBusy.value) return
         announceCore(ctx)
         if (!Kanki.available()) return
         val missing = PREPARE.filter { !hasIdentity(ctx, it) }
         if (missing.isEmpty()) return
-        accountBusy = true
+        if (!_accountBusy.compareAndSet(false, true)) return
         try {
             val failed = ArrayList<String>()
             for (t in missing) {
@@ -211,21 +209,20 @@ object Engine {
             _account.value = if (failed.isEmpty()) "اکانت‌ها آماده ✓"
             else "ساخته نشد: ${failed.joinToString("، ")}"
         } finally {
-            accountBusy = false
+            _accountBusy.value = false
         }
     }
 
     /** «ساختن اکانت تازه»: forget the old accounts and make a new one now, for [transport]. */
     suspend fun remakeAccount(ctx: Context, transport: Transport) {
-        if (accountBusy) return
-        accountBusy = true
+        if (!_accountBusy.compareAndSet(false, true)) return
         try {
             forgetIdentity(ctx)
             _account.value = "ساخت اکانت…"
             val err = register(ctx, transport)
             _account.value = if (err == null) "اکانت تازه ✓" else "ساخته نشد: $err"
         } finally {
-            accountBusy = false
+            _accountBusy.value = false
         }
     }
 

@@ -27,6 +27,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,7 +98,8 @@ internal fun Home(
             }
             ProtoBar(options, free, onOptions)
             Spacer(Modifier.height(16.dp))
-            Countries(cat, lists, options.zRoute, free, onPick = { ep ->
+            // a country can be picked while connected too (it switches at once), only not while stopping
+            Countries(cat, lists, options.zRoute, s.phase != Phase.STOPPING, onPick = { ep ->
                 IpTest.pick(ctx, cat, ep)
                 if (!free) onConnectNow()
             }) { sheet = true }
@@ -158,9 +163,10 @@ private fun TopBar(options: Options, enabled: Boolean, onOptions: (Options) -> U
 internal fun ProtoBar(options: Options, enabled: Boolean, onOptions: (Options) -> Unit) {
     val ctx = LocalContext.current
     val zt by ZeroTrust.state.collectAsState()
-    val team = remember(zt.step) { ZeroTrust.team(ctx) }
+    // the team's files are on disk: read off the main thread
+    val team by produceState<String?>(null, zt.step) { value = withContext(Dispatchers.IO) { ZeroTrust.team(ctx) } }
     val zOn = options.z && team != null
-    var asking by remember { mutableStateOf(false) }
+    var asking by rememberSaveable { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Options.MAIN.forEach { t ->
             val on = options.transport == t

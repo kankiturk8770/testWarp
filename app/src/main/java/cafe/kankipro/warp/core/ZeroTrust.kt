@@ -62,7 +62,7 @@ object ZeroTrust {
         CrashLog.error("zero trust (uncaught)", t)
         _state.value = _state.value.copy(step = if (_state.value.step == Step.WORKING) Step.OFF else _state.value.step, error = Err.APP_ERROR)
     })
-    private var job: Job? = null
+    @Volatile private var job: Job? = null
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
 
@@ -108,6 +108,19 @@ object ZeroTrust {
     fun valid(i: Invite): Boolean = TEAM.matches(i.team) && CLIENT_ID.matches(i.clientId) && SECRET.matches(i.secret)
 
     /** (team, token) from a pasted link or token; team is "" when neither says it. */
+    /** An enrolment link (com.cloudflare.warp://…) and the team it would join. */
+    data class Link(val raw: String, val team: String)
+
+    /** The enrolment link in [uri], or null when it is none (another scheme, or no team in it). Pure, tested. */
+    fun link(uri: String?): Link? {
+        val raw = uri?.trim()?.takeIf { it.startsWith("com.cloudflare.warp:", ignoreCase = true) } ?: return null
+        val team = parse(raw).first.takeIf { it.isNotEmpty() } ?: return null
+        return Link(raw, team)
+    }
+
+    /** The question asked before joining from a link. */
+    fun joinQuestion(team: String): String = "تأیید عضویت در تیم $team"
+
     fun parse(raw: String): Pair<String, String> {
         val text = raw.trim()
         val token = Regex("token=([A-Za-z0-9_\\-.]+)").find(text)?.groupValues?.get(1)
@@ -156,8 +169,22 @@ object ZeroTrust {
         val p = sp(ctx)
         val t = p.getString("zt_team", null) ?: return null
         val id = p.getString("zt_sid", null) ?: return null
-        val s = p.getString("zt_secret", null) ?: return null
+        val s = secret(ctx) ?: return null
         return Invite(t, id, s).takeIf { valid(it) }
+    }
+
+    /**
+     * The service token's secret, sealed on disk (SecretBox). A secret 0.19.0 saved in the clear is
+     * sealed once on first read, and the clear copy is gone; one that cannot be sealed is dropped.
+     */
+    private fun secret(ctx: Context): String? {
+        val p = sp(ctx)
+        val stored = p.getString("zt_secret", null) ?: return null
+        if (SecretBox.isSealed(stored)) return SecretBox.open(stored)
+        val sealed = SecretBox.seal(stored)
+        if (sealed != null) p.edit().putString("zt_secret", sealed).apply() else p.edit().remove("zt_secret").apply()
+        Engine.note("zero trust: the saved service token ${if (sealed != null) "is now sealed with the phone's keystore" else "could not be sealed and was dropped"}")
+        return stored
     }
 
     fun refresh(ctx: Context) {
@@ -266,7 +293,9 @@ object ZeroTrust {
             return false
         }
         val p = sp(ctx).edit().putString("zt_team", team)
-        if (keep != null) p.putString("zt_sid", keep.clientId).putString("zt_secret", keep.secret)
+        val sealed = keep?.let { SecretBox.seal(it.secret) }
+        if (keep != null && sealed != null) p.putString("zt_sid", keep.clientId).putString("zt_secret", sealed)
+        else if (keep != null) p.remove("zt_sid").remove("zt_secret")
         else if (!onlyMasque) p.remove("zt_sid").remove("zt_secret")
         p.apply()
         val masque = mqOk || masqueFile(ctx) != null

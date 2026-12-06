@@ -5,10 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.SystemClock
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -16,89 +13,68 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cafe.kankipro.warp.core.Colos
 import cafe.kankipro.warp.core.ConnState
-import cafe.kankipro.warp.core.Frag
-import cafe.kankipro.warp.core.FragMode
-import cafe.kankipro.warp.core.TlsPrint
 import cafe.kankipro.warp.core.Category
-import cafe.kankipro.warp.core.Noize
-import cafe.kankipro.warp.core.Sni
 import cafe.kankipro.warp.core.Engine
-import cafe.kankipro.warp.core.IpFamily
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Phase
 import cafe.kankipro.warp.core.Stage
-import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.WgScan
 import cafe.kankipro.warp.core.ScanJob
-import cafe.kankipro.warp.core.ZeroTrust
 import cafe.kankipro.warp.core.DnsStore
 import cafe.kankipro.warp.core.SharedPrefsKv
-import androidx.compose.foundation.layout.IntrinsicSize
 import kotlinx.coroutines.delay
 
 enum class Tab(val title: String) { HOME("اتصال"), IPTEST("تست آی‌پی"), SETTINGS("تنظیمات"), LOG("گزارش") }
@@ -115,8 +91,11 @@ fun App(
     onReserve: () -> Unit = {},
     /** A server picked or added by hand: connect to it now. */
     onConnectNow: () -> Unit = {},
+    /** Grows each time something (a Zero Trust link) asks for the settings tab. */
+    settingsAsked: Int = 0,
 ) {
-    var tab by remember { mutableStateOf(initialTab) }
+    var tab by rememberSaveable { mutableStateOf(initialTab) }
+    LaunchedEffect(settingsAsked) { if (settingsAsked > 0) tab = Tab.SETTINGS }
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Column(Modifier.fillMaxSize().background(K.night)) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -309,7 +288,6 @@ internal fun pingColor(ms: Int?) = when {
     else -> K.ember
 }
 
-internal fun percent(done: Int, total: Int) = if (total <= 0) "۰٪" else fa((done * 100 / total).coerceIn(0, 100)) + "٪"
 
 @Composable
 internal fun Badge(text: String, color: Color) {
@@ -361,13 +339,14 @@ private fun LogScreen(options: Options) {
         while (true) { Engine.pumpLog(); delay(700) }
     }
     LaunchedEffect(lines.size) { if (lines.isNotEmpty()) list.scrollToItem(lines.size - 1) }
-    val loaded = remember(lines.size) { lines.any { "kanki core loaded" in it } }
+    // asked of the bridge itself: the line that said so may have scrolled out of the last 500
+    val loaded = remember { cafe.kankipro.warp.core.Kanki.available() }
     val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId) }
     // the reserve of the list connect uses now (this protocol and route on this network), not all lists together
     val active = Category.of(options)
-    val reserve = remember(lines.size, s.phase, active) {
-        cafe.kankipro.warp.core.EndpointStore.of(ctx).reserve(active, cafe.kankipro.warp.core.NetKind.of(ctx)).size
-    }
+    val lists by cafe.kankipro.warp.core.IpTest.state.collectAsState()
+    val reserve = lists.reserveOf(active).size
+    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("گزارش", style = T.title, color = K.champagne)
@@ -382,7 +361,8 @@ private fun LogScreen(options: Options) {
                     dns = "${dns.id} (${dns.servers.joinToString(", ")})",
                     network = cafe.kankipro.warp.core.NetKind.of(ctx).key,
                 )
-                saveLog(ctx, cafe.kankipro.warp.core.LogFile.fileName(at), cafe.kankipro.warp.core.LogFile.text(header, lines, at))
+                val text = cafe.kankipro.warp.core.LogFile.text(header, lines, at)
+                scope.launch { saveLog(ctx, cafe.kankipro.warp.core.LogFile.fileName(at), text) }
             }
             Spacer(Modifier.width(6.dp))
             SmallButton("کپی", K.gold, lines.isNotEmpty()) { copy(ctx, lines.joinToString("\n")) }
@@ -425,8 +405,10 @@ private fun LogScreen(options: Options) {
 }
 
 /** «ارسال فایل گزارش»: Downloads/KankiWarp/[name], then Android's share sheet. */
-private fun saveLog(ctx: Context, name: String, body: String) {
-    val r = runCatching { cafe.kankipro.warp.core.ConfExport.save(ctx, name, body.toByteArray(Charsets.UTF_8), cafe.kankipro.warp.core.LogFile.MIME) }
+private suspend fun saveLog(ctx: Context, name: String, body: String) {
+    val r = withContext(Dispatchers.IO) {
+        runCatching { cafe.kankipro.warp.core.ConfExport.save(ctx, name, body.toByteArray(Charsets.UTF_8), cafe.kankipro.warp.core.LogFile.MIME) }
+    }
     r.onSuccess {
         Engine.note("log saved: ${it.shown}")
         Toast.makeText(ctx, "ذخیره شد: ${it.shown}", Toast.LENGTH_SHORT).show()

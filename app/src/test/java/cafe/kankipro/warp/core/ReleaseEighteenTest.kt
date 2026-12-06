@@ -104,8 +104,8 @@ class ReleaseEighteenTest {
             "162.159.198.1:443" to setOf(Category.H3, Category.H3, Category.H2),
             "162.159.198.12:8095" to setOf(Category.H3, Category.H3, Category.H2),
             "162.159.193.10:2408" to setOf(Category.Z_WG),
-            "162.159.197.3:443" to setOf(Category.Z_H3),
-            "162.159.197.3:4443" to setOf(Category.Z_H3),
+            "162.159.197.3:443" to setOf(Category.Z_H3, Category.Z_H2),
+            "162.159.197.3:4443" to setOf(Category.Z_H3, Category.Z_H2),
         )
         for ((ep, want) in samples) for (c in Category.entries) {
             assertEquals("$ep in ${c.key}", c in want, c.allows(ep))
@@ -166,7 +166,7 @@ class ReleaseEighteenTest {
         assertEquals("ERR: HANDSHAKE_TIMEOUT", e.short)
         assertTrue(e.short.matches(Regex("ERR: [A-Z0-9_]+")))
         assertEquals(Err.CORE_ERROR, Err.fromCore("", "").code)
-        for (code in listOf(Err.INVALID_Z_CODE, Err.TEAM_AUTH_REJECTED, Err.Z_MASQUE_NO_CERT, Err.HANDSHAKE_TIMEOUT, Err.GATEWAY_KEY_MISMATCH, Err.NO_OPEN_PORT))
+        for (code in listOf(Err.INVALID_Z_CODE, Err.TEAM_AUTH_REJECTED, Err.Z_MASQUE_NO_CERT, Err.HANDSHAKE_TIMEOUT, Err.GATEWAY_KEY_MISMATCH, Err.NO_GATEWAY))
             assertTrue(code, Err(code, "").short.matches(Regex("ERR: [A-Z0-9_]+")))
     }
 
@@ -204,11 +204,16 @@ class ReleaseEighteenTest {
 
     @Test fun zCoreWithoutATeamHasNoAccountToConnectWith() {
         ZeroTrust.remove(ctx)
-        assertNull(Kanki.accountFile(ctx, Options(transport = Transport.WIREGUARD, z = true)))
-        assertNull(Kanki.accountFile(ctx, Options(transport = Transport.MASQUE_H3, z = true)))
-        assertEquals(Kanki.WG, Kanki.accountFile(ctx, Options(transport = Transport.AMNEZIA)))
-        assertEquals(Kanki.MASQUE, Kanki.accountFile(ctx, Options(transport = Transport.MASQUE_H2)))
-        assertEquals(Kanki.MASQUE2, Kanki.accountFile(ctx, Options(transport = Transport.MIM, z = true)))
+        assertNull(Kanki.outerAccountFile(ctx, Options(transport = Transport.WIREGUARD, z = true)))
+        assertNull(Kanki.outerAccountFile(ctx, Options(transport = Transport.MASQUE_H3, z = true)))
+        assertNull(Kanki.outerAccountFile(ctx, Options(transport = Transport.MASQUE_H2, z = true)))
+        assertEquals(Kanki.WG, Kanki.outerAccountFile(ctx, Options(transport = Transport.AMNEZIA)))
+        assertEquals(Kanki.MASQUE, Kanki.outerAccountFile(ctx, Options(transport = Transport.MASQUE_H2)))
+        // Gool and MiM: the outer hop is MASQUE, the phone's addresses the inner tunnel's
+        assertEquals(Kanki.MASQUE, Kanki.outerAccountFile(ctx, Options(transport = Transport.MIM, z = true)))
+        assertEquals(Kanki.MASQUE2, Kanki.tunAccountFile(ctx, Options(transport = Transport.MIM, z = true)))
+        assertEquals(Kanki.MASQUE, Kanki.outerAccountFile(ctx, Options(transport = Transport.GOOL)))
+        assertEquals(Kanki.WG, Kanki.tunAccountFile(ctx, Options(transport = Transport.GOOL)))
     }
 
     // ------------------------------------------------ counters

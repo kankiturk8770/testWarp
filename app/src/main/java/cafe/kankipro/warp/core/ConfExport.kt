@@ -144,7 +144,7 @@ object ConfExport {
     /** Where it was saved: the Uri to share and the path the user sees. */
     data class Saved(val uri: Uri, val shown: String)
 
-    /** Saves into Downloads/KankiWarp: MediaStore on Android 10 and later, the folder itself before. */
+    /** Saves into Downloads/KankiWarp with MediaStore on Android 10 and later; before, into the app's own Downloads/KankiWarp. */
     fun save(ctx: Context, name: String, bytes: ByteArray, mime: String = "application/zip"): Saved {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
@@ -164,12 +164,14 @@ object ConfExport {
             }
             return Saved(uri, "Download/$FOLDER/$name")
         }
-        @Suppress("DEPRECATION")
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), FOLDER)
+        // before Android 10 the shared Downloads needs a storage permission the app never asks for:
+        // the app's own Downloads folder needs none (and is shared through the FileProvider)
+        val base = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: error("no external storage")
+        val dir = File(base, FOLDER)
         if (!dir.isDirectory && !dir.mkdirs()) error("could not make ${dir.path}")
         val f = File(dir, name)
         f.writeBytes(bytes)
-        return Saved(FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f), "Download/$FOLDER/$name")
+        return Saved(FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f), "Android/data/${ctx.packageName}/files/Download/$FOLDER/$name")
     }
 
     fun share(ctx: Context, saved: Saved, mime: String = "application/zip") {

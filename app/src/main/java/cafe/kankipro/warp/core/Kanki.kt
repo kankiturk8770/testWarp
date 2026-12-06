@@ -1,7 +1,11 @@
 package cafe.kankipro.warp.core
 
 import android.content.Context
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -137,6 +141,8 @@ object Kanki {
         val colo: String = "", val loc: String = "", val exitIp: String = "", val level: String = "",
         /** The core's short code of [error] and its whole English message (for the log). */
         val code: String = "", val english: String = "",
+        /** The round trip of the core's last real request through the tunnel, and how many it has made. */
+        val rttMs: Int = 0, val checks: Int = 0,
     ) {
         val ready: Boolean get() = state == "ready"
         val ended: Boolean get() = state == "failed" || state == "stopped"
@@ -148,24 +154,51 @@ object Kanki {
             // the short Persian reason when the core has one, the English one in brackets for the log
             j.optString("error_fa").ifBlank { j.optString("error") }, j.optLong("up"), j.optLong("down"), j.optInt("connects"),
             j.optString("colo"), j.optString("loc"), j.optString("exit_ip"), j.optString("level"),
-            j.optString("code"), j.optString("error"))
+            j.optString("code"), j.optString("error"), j.optInt("rtt_ms"), j.optInt("checks"))
     }.getOrElse { Status("stopped", "", "", "", it.message.orEmpty(), 0, 0, 0, code = Err.CORE_ERROR, english = it.message.orEmpty()) }
 
     /** The status's failure as code and English detail, or null when there is none. */
     fun Status.err(fallback: String): Err? = if (error.isBlank() && english.isBlank()) null else Err.fromCore(code, english.ifBlank { error }, fallback)
 
-    /** Starts a session; null on success, else why not (the core's code and English message). */
+    /**
+     * Starts a session; null on success, else why not (the core's code and English message). The core owns
+     * the config's «tun_fd» once the call reaches it (it closes it even when it fails); when the call
+     * never gets there (the core is not loaded, the JNI call itself fails) the descriptor is closed here.
+     */
     fun start(cfg: JSONObject): Err? {
-        if (!available()) return Err(Err.CORE_NOT_LOADED, "core not loaded: ${Native.kankiError}")
-        val logged = JSONObject(cfg.toString()).apply { remove("tun_fd") }
+        val fd = cfg.optInt("tun_fd", -1)
+        if (!available()) {
+            closeFd(fd)
+            return Err(Err.CORE_NOT_LOADED, "core not loaded: ${Native.kankiError}")
+        }
+        val logged = JSONObject(cfg.toString()).apply {
+            remove("tun_fd")
+            optString("proxy").takeIf { it.isNotBlank() }?.let { put("proxy", redact(it)) }
+        }
         Engine.note("kanki ${logged}")
-        val reply = runCatching { JSONObject(Native.kankiStart(cfg.toString()) ?: "{}") }.getOrElse { JSONObject() }
+        val raw = try {
+            Native.kankiStart(cfg.toString())
+        } catch (t: Throwable) {
+            closeFd(fd)
+            CrashLog.error("kanki start", t)
+            return Err(Err.CORE_ERROR, "the core could not be called: ${t.message ?: t.javaClass.simpleName}")
+        }
+        val reply = runCatching { JSONObject(raw ?: "{}") }.getOrElse { JSONObject() }
         return if (reply.optBoolean("ok")) null else Err.fromCore(reply.optString("code"), reply.optString("error").ifBlank { "the core did not start" })
     }
 
     fun stop() {
         if (available()) runCatching { Native.kankiStop() }
     }
+
+    private fun closeFd(fd: Int) {
+        if (fd >= 0) runCatching { android.os.ParcelFileDescriptor.adoptFd(fd).close() }
+    }
+
+    /** A proxy address for the log: the user and password of «socks5://user:pass@host:port» become «***» (pure, tested). */
+    fun redact(proxy: String): String = USERINFO.replace(proxy) { "${it.groupValues[1]}***@" }
+
+    private val USERINFO = Regex("""^([A-Za-z][A-Za-z0-9+.-]*://)[^@/]*@""")
 
     /** Moves the core's new log lines to the log screen. */
     fun pumpLog() {
@@ -243,7 +276,8 @@ object Kanki {
             .put("peer_wait", if (o.iran) 10 else 7)
             .put("quic_v2", o.quicV2)
             .put("ech", o.ech)
-        j.put("sni", o.sni.value ?: "www.cloudflare.com")
+        // the name the gateway's TLS shows only when the user chose one; the core's own default otherwise
+        o.sni.value?.let { j.put("sni", it) }
         if (o.fragment || o.iran) {
             val f = if (o.iran && o.frag == Frag.STANDARD) Frag.IRAN else o.frag
             j.put("fragment", true).put("frag_size", f.size).put("frag_delay", f.delay)
@@ -255,6 +289,7 @@ object Kanki {
         val learnt = if (o.transport == Transport.AMNEZIA) Prefs.awgLevel(ctx, o.zRoute) else null
         AwgMemory.apply(awg(o), learnt)?.let { j.put("awg", it) }
         if (account != null) j.put(if (transport == "wg") "wg_account" else "masque_account", account)
+        innerPeers(ctx, o).takeIf { it.isNotEmpty() }?.let { j.put("inner_peers", JSONArray(it)) }
         if (account != null || picked) j.put("remember", false)
         j.put("tls", JSONObject().put("profile", o.tlsPrint.value))
         val dns = dnsPlan(ctx, o)
@@ -316,14 +351,41 @@ object Kanki {
         else -> Proto.H3
     }
 
-    /** The account file a connection with [o] uses for its (outer) tunnel: the team's on the Zero Trust route. */
-    fun accountFile(ctx: Context, o: Options): String? = when {
+    /**
+     * The account file of [o]'s (outer) tunnel, whose gateways the lists and the probes are about: the
+     * team's on the Zero Trust route; MASQUE for Gool and MiM (their outer hop).
+     */
+    fun outerAccountFile(ctx: Context, o: Options): String? = when {
         o.zRoute && protoOf(o) == Proto.WG -> ZeroTrust.team(ctx)?.let { ZeroTrust.wgName(it) }
         o.zRoute -> ZeroTrust.masqueFile(ctx)?.name
-        o.transport == Transport.MIM -> MASQUE2
+        o.transport == Transport.GOOL || o.transport == Transport.MIM -> MASQUE
         protoOf(o) == Proto.WG -> WG
         else -> MASQUE
     }
+
+    /** The account whose addresses the phone's TUN gets: the inner tunnel's for Gool (WireGuard) and MiM (its second MASQUE). */
+    fun tunAccountFile(ctx: Context, o: Options): String? = when (o.transport) {
+        Transport.GOOL -> WG
+        Transport.MIM -> MASQUE2
+        else -> outerAccountFile(ctx, o)
+    }
+
+    /**
+     * The inner hop's gateways of Gool (WireGuard) and MiM (MASQUE), reached through the outer tunnel: the
+     * inner account's own gateway first, then the best of its saved list on this network. Empty otherwise.
+     */
+    fun innerPeers(ctx: Context, o: Options): List<String> {
+        val (file, cat, port) = when (o.transport) {
+            Transport.GOOL -> Triple(WG, Category.WG, 2408)
+            Transport.MIM -> Triple(MASQUE2, Category.H3, 443)
+            else -> return emptyList()
+        }
+        val own = account(ctx, file)?.endpoint?.trim()?.takeIf { it.isNotBlank() }?.let { if (it.count { c -> c == ':' } == 1) it else "$it:$port" }
+        val saved = Scanner.rank(EndpointStore.of(ctx).list(cat, NetKind.of(ctx))).map { it.endpoint }
+        return (listOfNotNull(own) + saved).distinct().take(INNER_PEERS)
+    }
+
+    private const val INNER_PEERS = 4
 
     /** What [peers] found, for the log and to promote / demote once the core says which one carried it. */
     data class Walk(val peers: List<String>, val category: Category, val tried: List<String>, val scanned: Boolean, val picked: String?)
@@ -334,10 +396,12 @@ object Kanki {
     /**
      * The gateways the core tries, in order, all from [o]'s own list (Category.of: its tunnel, on the
      * Zero Trust route or not, this kind of network). The server the user picked comes first, untested
-     * (it may be one typed by hand). Then no scan: the one that worked last time, then the saved lists
-     * walked by Failover (top 50, then the reserve pool; [fromReserve]: the reserve only), a batch at a
-     * time with one live probe each, until some answer. Only when every saved one is silent (or there are
-     * none) a quick scan of the list's own pool by our core. [file] is the account the probes use.
+     * (it may be one typed by hand), and then never a scan. Else: the one that worked last time, then the
+     * saved lists walked by Failover (top 50, then the reserve pool; [fromReserve]: the reserve only), a
+     * batch at a time with one live probe each, until some answer. A list with nothing saved is tried at
+     * once on the account's own gateway and .1–.4 of its pool on the main ports ([instantTargets], one
+     * call of our core); only when that finds nothing, or every saved one is silent, a quick scan of the
+     * list's own pool by our core, cut at its time ([onScan] when it starts). [file] is the account the probes use.
      */
     suspend fun peers(ctx: Context, o: Options, file: String, fromReserve: Boolean = false, onScan: () -> Unit): List<String> {
         val cat = Category.of(o)
@@ -350,13 +414,12 @@ object Kanki {
         if (!fromReserve) remembered(ctx, cat)?.let { out += it }
         val top = if (fromReserve) emptyList() else store.list(cat, n)
         val order = Failover.order(null, top, store.reserve(cat, n), cat::allows, skip = out)
-        val wg = if (proto == Proto.WG) WarpWg.load(File(dir(ctx), file)) else null
-        val cfg: ((String) -> String)? = wg?.let { w -> { ep: String -> w.config(ep, o.transport == Transport.AMNEZIA, junk = o.junk) } }
+        val disguise = if (proto == Proto.WG) AwgMemory.apply(awg(o), if (o.transport == Transport.AMNEZIA) Prefs.awgLevel(ctx, o.zRoute) else null) else null
         val tried = ArrayList<String>()
         var live = emptyList<String>()
         for ((i, batch) in Failover.batches(order).withIndex()) {
             if (i >= MAX_BATCHES) break
-            val rtt = Failover.probeLive(proto, batch.map { it.endpoint }, cfg)
+            val rtt = Failover.probeLive(ctx, proto, file, batch.map { it.endpoint }, disguise)
             live = Failover.live(batch, rtt)
             val dead = batch.map { it.endpoint }.filter { it !in rtt }
             store.demote(cat, n, dead)
@@ -366,12 +429,20 @@ object Kanki {
         }
         out += live
         var scanned = false
-        if (out.size <= (if (picked != null) 1 else 0)) {
-            onScan()
-            scanned = true
-            val found = withTimeoutOrNull(if (o.iran) 20_000L else 12_000L) { coreScan(ctx, o, cat, file) }.orEmpty()
-            out += found.filter { cat.allows(it) }.take(6)
-            out += defaults(ctx, cat, file)
+        if (picked == null && out.isEmpty()) {
+            if (order.isEmpty()) {
+                // nothing saved for this list: the account's own gateway and the pool's first addresses, at once
+                val targets = instantTargets(cat, account(ctx, file)?.endpoint)
+                val rtt = Failover.probeLive(ctx, proto, file, targets, disguise)
+                out += rtt.entries.sortedBy { it.value }.map { it.key }.take(Failover.TO_CORE)
+                Engine.note("kanki peers: ${cat.key} empty list, instant test: ${rtt.size} of ${targets.size} answered")
+            }
+            if (out.isEmpty()) {
+                onScan()
+                scanned = true
+                out += timedScan(ctx, o, cat, file).filter { cat.allows(it) }.take(6)
+                out += defaults(ctx, cat, file)
+            }
         }
         val before = out.size
         out.retainAll { it == picked || cat.allows(it) }
@@ -380,6 +451,43 @@ object Kanki {
         val peers = out.take(10).toList()
         lastWalk = Walk(peers, cat, tried, scanned, picked)
         return peers
+    }
+
+    /** The main ports of an instant test: WireGuard's that answer most often, MASQUE's seven. */
+    val INSTANT_WG_PORTS = listOf(2408, 500, 1701, 4500, 1387, 3854, 7156)
+    val INSTANT_MASQUE_PORTS = listOf(443, 4443, 8443, 8095, 500, 1701, 4500)
+
+    /**
+     * The targets of an instant test of [c] (pure, tested): the account's own gateway ([own], endpoint_v4,
+     * with or without its port) and .1 to .4 of its /24 (or of the pool's first /24), each on the main
+     * ports the pool has; only addresses of [c]'s pool.
+     */
+    fun instantTargets(c: Category, own: String?): List<String> {
+        val pools = EndpointPools.pools(c.route, c.proto)
+        if (pools.isEmpty()) return emptyList()
+        val ip = own?.trim()?.let { if (it.count { ch -> ch == ':' } == 1) it.substringBefore(':') else it }
+            ?.takeIf { a -> runCatching { EndpointPools.ipToLong(a) }.isSuccess && pools.any { it.contains(a) } }
+        val sub = ip?.substringBeforeLast('.') ?: pools.first().subnets.first()
+        val ips = (listOfNotNull(ip) + (1..4).map { "$sub.$it" }).distinct()
+        val ports = if (c.proto == Proto.WG) INSTANT_WG_PORTS else INSTANT_MASQUE_PORTS
+        return ips.flatMap { a -> ports.map { "$a:$it" } }.filter { c.allows(it) }
+    }
+
+    /**
+     * [coreScan] cut at its time: on the timeout, or when the connect is cancelled, the core's scan is
+     * ended (it answers with what it found so far), never left running on its own.
+     */
+    private suspend fun timedScan(ctx: Context, o: Options, c: Category, file: String): List<String> = coroutineScope {
+        val scan = async(Dispatchers.IO) { coreScan(ctx, o, c, file) }
+        try {
+            withTimeoutOrNull(if (o.iran) 20_000L else 12_000L) { scan.await() } ?: run {
+                cancelScan()
+                withContext(NonCancellable) { scan.await() }
+            }
+        } catch (e: CancellationException) {
+            cancelScan()
+            throw e
+        }
     }
 
     /**
@@ -437,21 +545,79 @@ object Kanki {
         return (0 until hits.length()).map { hits.getJSONObject(it).optString("endpoint") }.filter { it.isNotBlank() }
     }
 
+    /** What one batch of probes found: endpoint → round trip, and how it was paced. */
+    data class Batch(val hits: Map<String, Int>, val sent: Int, val rate: Double, val slowdowns: Int, val error: String = "") {
+        companion object {
+            /** Reads the core's reply (pure, tested): the hits in the order the core gave them (fastest first). */
+            fun of(raw: String?): Batch {
+                val j = runCatching { JSONObject(raw ?: "{}") }.getOrElse { JSONObject() }
+                if (!j.optBoolean("ok")) return Batch(emptyMap(), 0, 0.0, 0, j.optString("error").ifBlank { "no answer" })
+                val hits = LinkedHashMap<String, Int>()
+                val arr = j.optJSONArray("hits") ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val h = arr.optJSONObject(i) ?: continue
+                    val ep = h.optString("endpoint")
+                    val rtt = h.optInt("rtt_ms")
+                    if (ep.isNotBlank() && rtt > 0) hits.putIfAbsent(ep, rtt)
+                }
+                return Batch(hits, j.optInt("sent"), j.optDouble("rate", 0.0), j.optInt("slowdowns"))
+            }
+        }
+    }
+
+    /** How a batch is probed: each wait, tries per target, probes a second, how many wait at once. */
+    data class Pace(
+        val waitMs: Int, val tries: Int = 1, val rate: Double = 0.0, val adaptive: Boolean = false, val concurrency: Int = 0,
+        /** a visible scan (progress, log, «توقف»); else quiet, and [stoppable] lets «توقف» still end it */
+        val visible: Boolean = false, val stoppable: Boolean = false,
+    )
+
     /**
-     * One real MASQUE handshake by our core to [endpoint] with the account [file] (QUIC for «h3», TLS
-     * over TCP for «h2»), up to [tries] times, each given [waitMs]: its time in ms, or null (also when
-     * the core is not here). Stage 2 of a MASQUE scan measures with this: Cloudflare does not answer
-     * the version-negotiation probe of stage 1 again to the same address soon after.
+     * Real probes by our core to exactly [targets] of one [kind] (wg, h3, h2) with the account [file]: a
+     * WireGuard handshake whose answer (or cookie reply) only the gateway's key can make, Amnezia's
+     * packets ([awg]) first when given; a QUIC or TLS handshake that must show the account's pinned
+     * gateway key. One call for the whole batch: the core paces it ([pace]). Empty when the core is not here.
      */
-    fun handshake(ctx: Context, kind: String, file: String, endpoint: String, waitMs: Int, tries: Int): Int? {
+    fun batch(ctx: Context, kind: String, file: String, targets: List<String>, pace: Pace, awg: JSONObject? = null): Batch {
+        if (targets.isEmpty()) return Batch(emptyMap(), 0, 0.0, 0)
+        if (!available()) return Batch(emptyMap(), 0, 0.0, 0, "core not loaded")
+        val req = batchRequest(dir(ctx).absolutePath, kind, file, targets, pace, awg)
+        val raw = runCatching { Native.kankiScan(req.toString()) }.getOrNull()
+        if (pace.visible) pumpLog()
+        return Batch.of(raw)
+    }
+
+    /** The core's request for [batch] (pure, tested): its budget covers every target at the slowest pace. */
+    fun batchRequest(accounts: String, kind: String, file: String, targets: List<String>, pace: Pace, awg: JSONObject? = null): JSONObject {
+        val rate = if (pace.rate > 0) pace.rate else Scanner.RATE_PER_S
+        val slowest = if (pace.adaptive) Scanner.MIN_RATE_PER_S else rate
+        val probes = targets.size * pace.tries
+        // the pace, or every probe waiting its whole time a few at once, whichever is slower
+        val paced = probes / slowest
+        val waited = if (pace.concurrency > 0) probes * pace.waitMs / 1000.0 / pace.concurrency else 0.0
+        val budget = (maxOf(paced, waited) + pace.waitMs * pace.tries / 1000.0 + 3).toInt()
+        val req = JSONObject().put("kind", kind).put("accounts", accounts).put("account", file)
+            .put("targets", JSONArray(targets)).put("only", true)
+            .put("wait_ms", pace.waitMs).put("tries", pace.tries).put("keep", targets.size)
+            .put("budget", budget).put("rate", rate).put("adaptive", pace.adaptive)
+        if (pace.concurrency > 0) req.put("concurrency", pace.concurrency)
+        if (!pace.visible) req.put("quiet", true).put("stoppable", pace.stoppable)
+        awg?.let { req.put("awg", it) }
+        return req
+    }
+
+    /** The running visible scan's numbers, read while [batch] blocks. */
+    data class Progress(val running: Boolean, val total: Int, val sent: Int, val answered: Int, val rate: Double)
+
+    fun progress(): Progress? = runCatching {
         if (!available()) return null
-        val req = JSONObject().put("kind", kind).put("accounts", dir(ctx).absolutePath).put("account", file)
-            .put("targets", JSONArray(listOf(endpoint))).put("only", true).put("quiet", true)
-            .put("wait_ms", waitMs).put("tries", tries).put("concurrency", 1).put("keep", 1)
-            .put("budget", (waitMs * tries + 999) / 1000 + 2)
-        val reply = runCatching { JSONObject(Native.kankiScan(req.toString()) ?: "{}") }.getOrElse { JSONObject() }
-        if (!reply.optBoolean("ok")) return null
-        return reply.optJSONArray("hits")?.optJSONObject(0)?.optInt("rtt_ms")?.takeIf { it > 0 }
+        val j = JSONObject(Native.kankiScanProgress() ?: return null)
+        Progress(j.optBoolean("running"), j.optInt("total"), j.optInt("sent"), j.optInt("answered"), j.optDouble("rate", 0.0))
+    }.getOrNull()
+
+    /** Ends the running scans of the core («توقف», a timeout): each returns what it found so far. */
+    fun cancelScan() {
+        if (available()) runCatching { Native.kankiScanCancel() }
     }
 
     /**
@@ -465,12 +631,14 @@ object Kanki {
     @Volatile var lastProbeError: String = ""
         private set
 
-    suspend fun probe(ctx: Context, file: String, kind: String, endpoint: String, awg: JSONObject? = null, timeoutS: Int = 15): Probed? =
+    suspend fun probe(ctx: Context, file: String, kind: String, endpoint: String, awg: JSONObject? = null, timeoutS: Int = 15, level: String? = null): Probed? =
         withContext(Dispatchers.IO) {
             if (!available()) { lastProbeError = "core not loaded"; return@withContext null }
             val req = JSONObject().put("account", File(dir(ctx), file).absolutePath).put("kind", kind)
                 .put("endpoint", endpoint).put("timeout_s", timeoutS)
             awg?.let { req.put("awg", it) }
+            // the Amnezia level this network passed with last time is tried first
+            level?.let { req.put("level", it) }
             val r = runCatching { JSONObject(Native.kankiProbe(req.toString()) ?: "{}") }.getOrElse { JSONObject() }
             pumpLog()
             if (!r.optBoolean("ok")) {

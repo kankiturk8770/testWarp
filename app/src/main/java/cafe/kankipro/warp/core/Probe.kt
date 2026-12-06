@@ -37,17 +37,13 @@ object Probe {
         null
     }
 
-    fun trace(port: Int, timeoutMs: Int = 6000): Egress? {
-        for (host in HOSTS) {
-            val got = try {
-                once(port, host, timeoutMs)
-            } catch (_: Exception) {
-                null
-            }
-            if (got != null) return got
-        }
-        return null
-    }
+    /**
+     * The exit of the core's own last real request through the tunnel (it is «ready» only after one
+     * answered): null when the core could not tell the place, then [traceOnce] asks.
+     */
+    fun fromStatus(st: Kanki.Status): Egress? =
+        if (st.colo.isBlank() || st.exitIp.isBlank()) null
+        else Egress(st.exitIp, st.colo, st.loc, "", st.rttMs.toLong())
 
     private fun once(port: Int, host: String, timeoutMs: Int): Egress? {
         Socket().use { raw ->
@@ -89,12 +85,9 @@ object Probe {
     private fun readCapped(input: InputStream, cap: Int): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(4096)
+        // a read that fails is the request failing (traceOnce answers null), never half a page taken as the answer
         while (out.size() < cap) {
-            val n = try {
-                input.read(buf)
-            } catch (_: Exception) {
-                -1
-            }
+            val n = input.read(buf)
             if (n < 0) break
             out.write(buf, 0, n)
         }

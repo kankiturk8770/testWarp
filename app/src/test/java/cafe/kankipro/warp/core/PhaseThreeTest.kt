@@ -13,10 +13,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
-import java.net.SocketTimeoutException
 
 /** Phase 3 (0.17.0): strict pools, the scanner's false loss, two-layer storage, reserve walk, MTU, DNS. */
 @RunWith(AndroidJUnit4::class)
@@ -24,66 +20,33 @@ import java.net.SocketTimeoutException
 class PhaseThreeTest {
     private val ctx: Context get() = ApplicationProvider.getApplicationContext()
 
-    // ------------------------------------------------ WG false loss (TAI64N, port, sender)
-
-    private fun cmp(a: ByteArray, b: ByteArray): Int {
-        for (i in a.indices) {
-            val d = (a[i].toInt() and 0xff) - (b[i].toInt() and 0xff)
-            if (d != 0) return d
-        }
-        return 0
-    }
-
-    @Test fun everyStampIsLaterThanTheOneBefore() {
-        val stamps = (1..5000).map { WgHello.stamp() }
-        assertTrue(stamps.zipWithNext().all { (a, b) -> cmp(a, b) < 0 })
-        // and close to the real clock (the engine's own handshake right after must still be later)
-        val sec = stamps.last().take(8).fold(0L) { acc, b -> (acc shl 8) or (b.toLong() and 0xff) } - 0x400000000000000aL
-        assertTrue(kotlin.math.abs(sec - System.currentTimeMillis() / 1000) <= 2)
-    }
-
-    @Test fun senderIndexesDoNotRepeat() {
-        val s = (1..4096).map { WgHello.nextSender() }
-        assertEquals(s.size, s.toSet().size)
-    }
-
-    private val cfgKeys = "[Interface]\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\n" +
-        "[Peer]\nPublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=\n"
+    // ------------------------------------------------ WG false loss: rounds spaced, every round one batch
 
     /**
-     * Five samples of one gateway to a real UDP socket here: each comes from a new source port,
-     * with a new sender index (bytes 4..7 of the initiation) and a later TAI64N, paced [gap] apart.
+     * A gateway is asked again only [Scanner.ROUND_GAP_MS] after the round before began (a WireGuard
+     * server drops a second handshake too soon after the first), and never before that round's batch ended.
+     * The fresh port, sender index and TAI64N of every probe are the core's (core/fix_test.go).
      */
-    @Test fun eachSampleIsAFreshHandshake() = runBlocking {
-        DatagramSocket(0, InetAddress.getLoopbackAddress()).use { server ->
-            server.soTimeout = 2000
-            val ep = "127.0.0.1:${server.localPort}"
-            val cfg = cfgKeys + "Endpoint = $ep\n"
-            val stamps = ArrayList<ByteArray>()
-            val ports = ArrayList<Int>()
-            val senders = ArrayList<Int>()
-            val times = ArrayList<Long>()
-            repeat(5) {
-                assertNull(Scanner.wgHandshake(cfg, ep, 60, Scanner.WG_STAGE1_GAP_MS)) // nothing answers here
-                stamps += Scanner.lastWgSent!!.stamp
-                val p = DatagramPacket(ByteArray(2048), 2048)
-                server.receive(p)
-                times += System.currentTimeMillis()
-                assertEquals(148, p.length) // a WireGuard initiation
-                assertEquals(1, p.data[0].toInt())
-                ports += p.port
-                senders += (0 until 4).fold(0) { acc, i -> acc or ((p.data[4 + i].toInt() and 0xff) shl (8 * i)) }
-                assertEquals(Scanner.lastWgSent!!.localPort, p.port)
-                assertEquals(Scanner.lastWgSent!!.sender, senders.last())
-            }
-            assertEquals(5, ports.toSet().size)
-            assertEquals(5, senders.toSet().size)
-            assertTrue(stamps.zipWithNext().all { (a, b) -> cmp(a, b) < 0 })
-            assertTrue(times.zipWithNext().all { (a, b) -> b - a >= Scanner.WG_STAGE1_GAP_MS - 5 })
-            // no stray packets
-            server.soTimeout = 100
-            assertTrue(runCatching { server.receive(DatagramPacket(ByteArray(64), 64)) }.exceptionOrNull() is SocketTimeoutException)
+    @Test fun roundsAreSpacedFromStartAndNeverOverlap() = runBlocking {
+        val starts = ArrayList<Long>()
+        Scanner.rounds(listOf("a:1"), rounds = 3, minGapMs = 150) { round, _ ->
+            starts += System.currentTimeMillis()
+            kotlinx.coroutines.delay(if (round == 1) 300 else 20) // round 1's batch takes longer than the gap
+            mapOf("a:1" to 40)
         }
+        assertEquals(3, starts.size)
+        assertTrue(starts[1] - starts[0] >= 150) // the gap from round 0's start
+        assertTrue(starts[2] - starts[1] >= 300) // never before round 1 ended
+    }
+
+    @Test fun aStopKeepsTheRoundsMeasuredSoFar() = runBlocking {
+        var n = 0
+        val hits = Scanner.rounds(listOf("a:1", "b:1"), minGapMs = 0, stop = { n >= 1 }) { _, _ ->
+            n++; mapOf("a:1" to 30)
+        }
+        // b had no answer when the stop came: not counted as lost, just not measured
+        assertEquals(listOf("a:1"), hits.map { it.endpoint })
+        assertEquals(0, hits[0].lossPct)
     }
 
     // ------------------------------------------------------------ ≤ 34% loss (2 of 3 rounds)
@@ -218,7 +181,8 @@ class PhaseThreeTest {
         assertEquals(Category.H2, Category.of(Options(transport = Transport.MASQUE_H2)))
         assertEquals(Category.Z_WG, Category.of(Options(transport = Transport.WIREGUARD, z = true)))
         assertEquals(Category.Z_H3, Category.of(Options(transport = Transport.MASQUE_H3, z = true)))
-        assertEquals(5, Category.entries.map { it.key }.toSet().size)
+        assertEquals(Category.Z_H2, Category.of(Options(transport = Transport.MASQUE_H2, z = true)))
+        assertEquals(6, Category.entries.map { it.key }.toSet().size)
         // a list never hands out another pool's line, even if one got in
         val kv = MapKv()
         kv.put("game_z_wg@wifi", EndpointStore.encode(listOf(WgScan.Hit(wg, 50, 1, 0), WgScan.Hit(z, 60, 1, 0))))

@@ -39,6 +39,7 @@ object CrashLog {
             runCatching {
                 crashFile(app).writeText("${stamp()} the app crashed on thread «${thread.name}»:\n${t.stackTraceToString()}")
                 write(listOf("✗ ${stamp()} APP CRASH on «${thread.name}»: $t"))
+                flush()
             }
             before?.uncaughtException(thread, t)
         }
@@ -55,13 +56,37 @@ object CrashLog {
         Engine.coreLines(t.stackTraceToString().lines().drop(1).filter { it.isNotBlank() }.take(40).map { "    ${it.trim()}" })
     }
 
+    /** Lines waiting for the writer thread: the log is written off the caller's thread (often the main one). */
+    private val pending = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private val wake = java.util.concurrent.Semaphore(0)
+    private val writer by lazy {
+        Thread({
+            while (true) {
+                wake.acquireUninterruptibly()
+                wake.drainPermits()
+                flush()
+            }
+        }, "kanki-log").apply { isDaemon = true; start() }
+    }
+
     internal fun write(lines: List<String>) {
+        if (dir == null || lines.isEmpty()) return
+        pending.addAll(lines)
+        writer
+        wake.release()
+    }
+
+    /** Writes every waiting line now (the writer thread, and a crash before the process dies). */
+    internal fun flush() {
         val d = dir ?: return
         runCatching {
             synchronized(lock) {
+                val out = StringBuilder()
+                while (true) out.append(pending.poll() ?: break).append('\n')
+                if (out.isEmpty()) return
                 val f = File(d, "kanki.log")
                 if (f.length() > CAP) f.renameTo(File(d, "kanki.log.1"))
-                f.appendText(lines.joinToString("\n", postfix = "\n"))
+                f.appendText(out.toString())
             }
         }
     }
@@ -78,6 +103,7 @@ object CrashLog {
             go?.let { out += "Go runtime:"; out += it.lines().filter { l -> l.isNotBlank() }.take(80) }
             Engine.replay(out)
             write(out)
+            flush()
             // read once: the next start shows only a new crash (truncate, the Go runtime may hold it open)
             crashFile(ctx).delete()
             goCrashFile(ctx).writeText("")

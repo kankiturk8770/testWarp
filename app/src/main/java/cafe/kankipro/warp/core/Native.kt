@@ -37,6 +37,8 @@ object Native {
     /** Gateways of one kind that answer from this network (blocks for the scan's budget). */
     @JvmStatic external fun kankiScan(requestJson: String): String?
     @JvmStatic external fun kankiScanCancel()
+    /** How far the running scan is (polled while [kankiScan] blocks); null when the core cannot say. */
+    @JvmStatic external fun kankiScanProgress(): String?
     /** The old core's account files turned into ours. */
     @JvmStatic external fun kankiImport(requestJson: String): String?
     /** A short tunnel to one gateway and one request through it: where it comes out. */

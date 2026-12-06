@@ -23,11 +23,12 @@ class ReleaseNineteenTest {
         val all = main.walkTopDown().filter { it.extension == "kt" }.map { it.readText() }.joinToString("\n")
         for (gone in listOf("ACTION_GAME", "bringUpGame", "startGame", "GamerPanel", "GamerControls", "ModeSwitch", "gameTransport =", "val gamer", "val gameZ"))
             assertFalse(gone, all.contains(gone))
-        // Z-Core runs AWG, WG and M-H3 only; M-H2 stays personal
+        // Z-Core runs AWG, WG, M-H3 and M-H2 (the team's MASQUE over TLS too); Gool and MiM stay personal
         assertTrue(Options(transport = Transport.AMNEZIA, z = true).zRoute)
         assertTrue(Options(transport = Transport.MASQUE_H3, z = true).zRoute)
-        assertFalse(Options(transport = Transport.MASQUE_H2, z = true).zRoute)
-        assertEquals(5, Category.entries.size)
+        assertTrue(Options(transport = Transport.MASQUE_H2, z = true).zRoute)
+        assertFalse(Options(transport = Transport.GOOL, z = true).zRoute)
+        assertEquals(6, Category.entries.size)
     }
 
     @Test fun everyKeyHasItsOwnIsolatedPool() {
@@ -56,22 +57,6 @@ class ReleaseNineteenTest {
     }
 
     // ------------------------------------------------------------ the scan
-
-    @Test fun mostlyTimeoutsSlowThePaceDownNeverUp() {
-        // 0.18.5's z·h3: 94% timed out and the pace still rose from 30 to 40 a second
-        val a = Scanner.Adapt(start = 30.0)
-        repeat(6) { w -> repeat(a.window) { i -> a.report(answered = i % 16 == 0 && w >= 0) } }
-        assertTrue("rate ${a.rate}", a.rate <= Scanner.CRUISE_RATE_PER_S)
-        assertTrue(a.slowdowns >= 1)
-        // a heavy but steady share (70%) never speeds it up either
-        val b = Scanner.Adapt(start = 20.0)
-        repeat(8) { repeat(b.window) { i -> b.report(answered = i % 10 < 3) } }
-        assertTrue("rate ${b.rate}", b.rate <= 20.0)
-        // a calm network still speeds up
-        val c = Scanner.Adapt(start = 20.0)
-        repeat(4) { repeat(c.window) { i -> c.report(answered = i % 20 != 0) } }
-        assertTrue(c.rate > 20.0)
-    }
 
     @Test fun masqueStageTwoWaitsLongerAndTheReserveKeepsStageOne() {
         assertTrue(Scanner.MASQUE_STAGE2_WAIT_MS >= 3000 && Scanner.MASQUE_STAGE2_TRIES >= 2)

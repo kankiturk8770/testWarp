@@ -15,7 +15,6 @@ data class Err(val code: String, val detail: String) {
         const val Z_NOT_ACTIVE = "Z_NOT_ACTIVE"
         const val HANDSHAKE_TIMEOUT = "HANDSHAKE_TIMEOUT"
         const val GATEWAY_KEY_MISMATCH = "GATEWAY_KEY_MISMATCH"
-        const val NO_OPEN_PORT = "NO_OPEN_PORT"
         const val NO_GATEWAY = "NO_GATEWAY"
         const val NO_ACCOUNT = "NO_ACCOUNT"
         const val CORE_NOT_LOADED = "CORE_NOT_LOADED"

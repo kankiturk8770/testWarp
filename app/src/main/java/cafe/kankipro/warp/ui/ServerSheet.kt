@@ -1,5 +1,6 @@
 package cafe.kankipro.warp.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -46,7 +47,6 @@ import cafe.kankipro.warp.core.Category
 import cafe.kankipro.warp.core.Colos
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.CustomServer
-import cafe.kankipro.warp.core.WgScan
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -75,6 +75,8 @@ internal fun ServerSheet(
     if (cc.isNotEmpty() && countries.none { it.first == cc }) cc = ""
     val slide = remember { Animatable(1f) }
     LaunchedEffect(Unit) { slide.animateTo(0f, tween(220)) }
+    // the phone's back closes the sheet, as a tap outside does (not the app)
+    BackHandler(onBack = onClose)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val h = maxHeight
         Box(

@@ -26,6 +26,7 @@ static char ring[RING];
 static size_t ring_len;
 static pthread_mutex_t ring_lock = PTHREAD_MUTEX_INITIALIZER;
 static int log_started;
+static pthread_mutex_t log_start_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void ring_put(const char *data, size_t n) {
     pthread_mutex_lock(&ring_lock);
@@ -53,25 +54,35 @@ static void *log_reader(void *arg) {
         buf[n] = 0;
         __android_log_write(ANDROID_LOG_INFO, TAG, buf);
     }
+    close(fd);
     return NULL;
 }
 
 static void start_log(void) {
-    if (log_started) return;
-    int p[2];
-    if (pipe(p) != 0) return;
-    setvbuf(stderr, NULL, _IOLBF, 0);
-    if (dup2(p[1], STDERR_FILENO) < 0) {
-        close(p[0]);
-        close(p[1]);
+    pthread_mutex_lock(&log_start_lock);
+    if (log_started) {
+        pthread_mutex_unlock(&log_start_lock);
         return;
     }
-    close(p[1]);
-    pthread_t t;
-    if (pthread_create(&t, NULL, log_reader, (void *) (intptr_t) p[0]) == 0) {
-        pthread_detach(t);
-        log_started = 1;
+    int p[2];
+    if (pipe(p) != 0) {
+        pthread_mutex_unlock(&log_start_lock);
+        return;
     }
+    pthread_t t;
+    /* the reader first: stderr is only moved onto a pipe somebody reads */
+    if (pthread_create(&t, NULL, log_reader, (void *) (intptr_t) p[0]) != 0) {
+        close(p[0]);
+        close(p[1]);
+        pthread_mutex_unlock(&log_start_lock);
+        return;
+    }
+    pthread_detach(t);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+    if (dup2(p[1], STDERR_FILENO) >= 0) log_started = 1;
+    /* on failure the reader sees end of file once p[1] is closed, and ends; p[0] is its to close */
+    close(p[1]);
+    pthread_mutex_unlock(&log_start_lock);
 }
 
 /* ---------------------------------------------------------------------- JNI */
@@ -112,7 +123,8 @@ typedef void (*fn_k_free)(char *);
 static void *kanki;
 static fn_k_str k_version, k_status, k_log;
 static fn_k_arg k_start, k_register, k_scan, k_import, k_probe;
-static fn_k_arg k_crash_file; /* optional: a core without it still loads */
+static fn_k_arg k_crash_file;     /* optional: a core without it still loads */
+static fn_k_str k_scan_progress;  /* optional, as above */
 static fn_k_void k_stop, k_scan_cancel;
 static fn_k_free k_free;
 static char kanki_error[512];
@@ -152,6 +164,7 @@ static int load_kanki(void) {
     KSYM(k_import, fn_k_arg, "kanki_import");
     KSYM(k_probe, fn_k_arg, "kanki_probe");
     k_crash_file = (fn_k_arg) dlsym(kanki, "kanki_crash_file");
+    k_scan_progress = (fn_k_str) dlsym(kanki, "kanki_scan_progress");
     kanki_error[0] = 0;
     pthread_mutex_unlock(&kanki_lock);
     return 1;
@@ -176,7 +189,8 @@ static void jni_safe(unsigned char *p) {
             if ((p[i] & 0xC0) != 0x80) ok = 0;
         if (ok && n == 3) {
             unsigned int cp = ((c & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
-            if (cp < 0x800) ok = 0; /* overlong */
+            if (cp < 0x800) ok = 0;                   /* overlong */
+            if (cp >= 0xD800 && cp <= 0xDFFF) ok = 0; /* a lone surrogate is no character */
         }
         if (!ok) { *p++ = '?'; continue; }
         p += n;
@@ -207,7 +221,15 @@ static jstring kcall(JNIEnv *env, fn_k_arg f, jstring arg) {
 JNIEXPORT jstring JNICALL FN(kankiLoad)(JNIEnv *env, jclass c) {
     start_log();
     if (load_kanki()) return NULL;
-    return (*env)->NewStringUTF(env, kanki_error);
+    char why[sizeof kanki_error];
+    pthread_mutex_lock(&kanki_lock);
+    memcpy(why, kanki_error, sizeof why);
+    pthread_mutex_unlock(&kanki_lock);
+    why[sizeof why - 1] = 0;
+    jni_safe((unsigned char *) why);
+    jstring s = (*env)->NewStringUTF(env, why);
+    if (s == NULL && (*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return s;
 }
 
 JNIEXPORT jstring JNICALL FN(kankiVersion)(JNIEnv *env, jclass c) {
@@ -239,6 +261,12 @@ JNIEXPORT jstring JNICALL FN(kankiScan)(JNIEnv *env, jclass c, jstring req) {
 
 JNIEXPORT void JNICALL FN(kankiScanCancel)(JNIEnv *env, jclass c) {
     if (load_kanki()) k_scan_cancel();
+}
+
+/* How far the running scan is; null when this core cannot say. */
+JNIEXPORT jstring JNICALL FN(kankiScanProgress)(JNIEnv *env, jclass c) {
+    if (!load_kanki() || k_scan_progress == NULL) return NULL;
+    return ktake(env, k_scan_progress());
 }
 
 JNIEXPORT jstring JNICALL FN(kankiImport)(JNIEnv *env, jclass c, jstring req) {

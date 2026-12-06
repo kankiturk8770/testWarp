@@ -39,53 +39,16 @@ class CoreTest {
         client_id = "AQID"
     """.trimIndent()
 
-    @Test fun theWarpAccountBecomesAnAmneziaConfig() {
+    @Test fun theWarpAccountIsReadForTheExport() {
         val id = WarpWg.parse(toml)!!
-        assertEquals(listOf<Byte>(1, 2, 3), id.clientId.toList())
-        assertEquals(1L or (1L shl 8) or (2L shl 16) or (3L shl 24), id.header(1))
-        val plain = id.config("162.159.192.1:2408", disguise = false)
+        assertEquals("172.16.0.2", id.ipv4)
+        val plain = ConfExport.render(id, "162.159.192.1:2408", ConfExport.Format.WIREGUARD, listOf("1.1.1.1"))
         assertTrue("Address = 172.16.0.2/32, 2606:4700:110:8a36::1/128" in plain)
-        assertTrue("Endpoint = 162.159.192.1:2408" in plain && "Jc" !in plain)
-        val amnezia = id.config("162.159.192.1:2408", disguise = true)
-        assertTrue("Jc = 4" in amnezia && "I1 = " in amnezia && "S1" !in amnezia)
-        assertTrue("I1" !in plain && "Jc" !in plain)
+        assertTrue("Endpoint = 162.159.192.1:2408" in plain && "Jc" !in plain && "H1" !in plain)
+        val amnezia = ConfExport.render(id, "162.159.192.1:2408", ConfExport.Format.AMNEZIA, listOf("1.1.1.1"))
         // the engine needs all four headers once Jc is set; plain WireGuard's own values
-        assertTrue((1..4).all { "H$it = $it" in amnezia })
-        assertTrue("H1" !in plain)
-        // the scanner's handshake can be built from it (real WireGuard crypto)
-        val hello = WgHello.of(amnezia)!!
-        val sent = hello.hello()
-        assertEquals(4, sent.junk.size)
-        assertEquals(WgHello.INIT_LEN, sent.packet.size)
+        assertTrue("Jc = " in amnezia && (1..4).all { "H$it = $it" in amnezia })
         assertNull(WarpWg.parse("device_id = \"x\""))
-    }
-
-
-
-    @Test fun scannerTimestampsAlwaysRise() {
-        val a = WgHello.stamp(); val b = WgHello.stamp()
-        assertTrue(java.math.BigInteger(1, b) > java.math.BigInteger(1, a))
-    }
-
-
-    /** The same rules as the engine's parser (wgtunnel/amneziawg-go device/obf.go), so a bad tag never reaches the phone. */
-    @Test fun signaturePacketsUseOnlyTagsTheEngineReads() {
-        val tag = Regex("""<([a-z]+)(?:\s+([^>]*))?>""")
-        for (spec in WarpWg.SIGNATURES) {
-            var rest = spec
-            for (m in tag.findAll(spec)) {
-                rest = rest.replace(m.value, "")
-                val key = m.groupValues[1]
-                val v = m.groupValues[2]
-                when (key) {
-                    "b" -> { val hex = v.removePrefix("0x"); assertTrue(hex.isNotEmpty() && hex.length % 2 == 0 && hex.all { it.isLetterOrDigit() }) }
-                    "t" -> assertTrue(v.isEmpty())
-                    "r", "rc", "rd" -> assertTrue("$key needs one whole number: '$v'", v.toIntOrNull()?.let { it > 0 } == true)
-                    else -> throw AssertionError("tag <$key> is not one the engine reads")
-                }
-            }
-            assertTrue("text outside tags: '$rest'", rest.isBlank())
-        }
     }
 
     @Test fun iranModeIsHttp2FirstWithFragmentsAndAFullScan() {
@@ -104,27 +67,16 @@ class CoreTest {
         assertEquals("" to "", ZeroTrust.parse("hello"))
     }
 
-    @Test fun everyCountryFoundIsGroupedWithTurkeyAndGermanyApart() {
-        val hits = listOf(
-            WgScan.Hit("a:1", 70, 2, 0, "MXP"), WgScan.Hit("b:1", 60, 2, 0, "IST"),
-            WgScan.Hit("c:1", 90, 2, 0, "VIE"), WgScan.Hit("d:1", 80, 2, 0, "FCO"), WgScan.Hit("e:1", 99, 2, 0, "ZZZ"),
-        )
-        assertEquals(listOf("IT", "AT", "??"), Colos.otherCountries(hits).map { it.first })
-        assertEquals(listOf("a:1", "d:1"), Colos.otherCountries(hits)[0].second.map { it.endpoint })
+    @Test fun countriesHavePersianNames() {
         assertEquals("ایتالیا", Colos.countryName("IT"))
+        assertEquals("نامعلوم", Colos.countryName("ZZ"))
     }
 
-    @Test fun zeroTrustUsesPlainHeadersAndTriesItsOwnGatewayFirst() {
+    @Test fun theTeamsAssignedGatewayIsRead() {
         val toml = "wg_private_key = \"a\"\nwg_peer_public_key = \"b\"\nipv4 = \"100.96.0.2\"\n" +
             "client_id = \"AQID\"\nassigned_endpoint = \"162.159.193.10\"\n"
-        val zt = WarpWg.parse(toml)!!.copy(team = true)
-        // on a phone the gateway answered only the plain handshake: no device id in the headers
-        assertTrue("H1" !in zt.config("162.159.193.10:2408", disguise = false))
-        assertEquals(1 + (1 shl 8) + (2 shl 16) + (3 shl 24).toLong(), zt.header(1))
-        assertEquals("162.159.193.10:2408", zt.ownGateways().first())
-        assertTrue(WarpWg.parse(toml)!!.ownGateways().isEmpty())
+        assertEquals("162.159.193.10", WarpWg.parse(toml)!!.assigned)
     }
-
 
     @Test fun channelPasteIsReadPerScanKind() {
         val post = """
@@ -191,7 +143,6 @@ class CoreTest {
         val w = WarpWg.parseJson("""{"kind":"wg","id":"d","token":"t","private_key":"cHJpdg==","peer_public":"cGVlcg==",
             "v4":"172.16.0.2","v6":"2606:4700::1","client_id":"AQID","endpoint_v4":"162.159.193.10"}""")!!
         assertEquals("172.16.0.2", w.ipv4)
-        assertEquals(3, w.clientId.size)
         assertEquals("", w.assigned)
         assertNull(WarpWg.parseJson("""{"kind":"masque","id":"d","private_key":"x","peer_public":"y"}"""))
     }

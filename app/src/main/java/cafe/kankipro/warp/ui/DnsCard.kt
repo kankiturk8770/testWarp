@@ -17,6 +17,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,11 +35,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cafe.kankipro.warp.core.Category
 import cafe.kankipro.warp.core.DnsProfile
 import cafe.kankipro.warp.core.DnsStore
-import cafe.kankipro.warp.core.EndpointStore
-import cafe.kankipro.warp.core.NetKind
 import cafe.kankipro.warp.core.PrivateDns
 import cafe.kankipro.warp.core.DnsRouting
 import cafe.kankipro.warp.core.SharedPrefsKv
@@ -58,8 +59,15 @@ fun DnsCard(
     val all = remember(version) { store.all() }
     val chosen = all.firstOrNull { it.id == selected } ?: DnsStore.BUILT_IN[0]
     val plan = remember(chosen, bypass) { DnsRouting.plan(chosen, bypass) }
-    // read again every time the card is drawn: the user may have just come back from the phone's settings
-    val pdns = privateDns ?: remember(selected, version) { PrivateDns.mode(ctx) }
+    // read again each time the app comes back to the front: the user may have just changed it in the phone's settings
+    var resumed by remember { mutableIntStateOf(0) }
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val watch = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) resumed++ }
+        owner.lifecycle.addObserver(watch)
+        onDispose { owner.lifecycle.removeObserver(watch) }
+    }
+    val pdns = privateDns ?: remember(selected, version, resumed) { PrivateDns.mode(ctx) }
     var editing by remember { mutableStateOf<DnsProfile?>(null) }
     var adding by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }

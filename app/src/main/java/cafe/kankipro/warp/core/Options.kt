@@ -184,9 +184,6 @@ data class Options(
             }
         }
 
-        const val MTU_MIN = 1000
-        const val MTU_MAX = 1500
-
         /** Choices offered for the one MTU; 0 = «خودکار هوشمند». */
         val MTU_CHOICES = listOf(0, 1280, 1360, 1420)
         const val TUN_MIN = 1280
@@ -200,11 +197,8 @@ data class Options(
         /** The five keys of the connect screen; Gool and MiM sit in its ⋮ menu. */
         val MAIN = listOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H3, Transport.MASQUE_H2)
         val ADVANCED = listOf(Transport.GOOL, Transport.MIM)
-        /** What has a Zero Trust route: WireGuard (162.159.193.0/24) and MASQUE over QUIC (162.159.197.0/24). */
-        val Z_TRANSPORTS = setOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H3)
-
-        /** One TUN MTU for a whole chain (the TUN is opened once): never under 1280. */
-        fun chainMtu(chain: List<Options>): Int = maxOf(TUN_MIN, chain.minOfOrNull { it.tunMtu(it.transport) } ?: TUN_MIN)
+        /** What has a Zero Trust route: WireGuard (162.159.193.0/24) and MASQUE over QUIC and over TLS (162.159.197.0/24). */
+        val Z_TRANSPORTS = setOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H3, Transport.MASQUE_H2)
 
         /** Order tried after the user's choice: what survives a hostile network first. */
         val RANKING = listOf(

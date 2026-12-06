@@ -16,6 +16,9 @@ import java.io.File
  */
 object MasqueShare {
     const val SNI = "cloudflare.dev"
+    /** The name a Zero Trust team's MASQUE gateway answers to (its certificate is the team's). */
+    const val ZT_SNI = "zt-masque.cloudflareclient.com"
+    private val CLOUDFLARE_DNS = setOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
     val DEFAULT_DNS = listOf("1.1.1.1", "8.8.8.8")
 
     /** The parts of a MASQUE account a config needs. */
@@ -51,9 +54,6 @@ object MasqueShare {
     /** «KankiWarp | H2 | 162.159.198.238:4443», «KankiWarp | Z·H3 | 162.159.197.3:443». */
     fun remarks(proto: Proto, endpoint: String, z: Boolean): String = "KankiWarp | ${tag(proto, z)} | $endpoint"
 
-    fun configName(proto: Proto, endpoint: String, z: Boolean): String =
-        "KankiWarp-${tag(proto, z).replace("·", "-")}-${endpoint.replace(':', '-')}.json"
-
     private fun l(vararg v: Any?): List<Any?> = v.toList()
     private fun m(vararg p: Pair<String, Any?>): Map<String, Any?> = linkedMapOf(*p)
 
@@ -63,7 +63,8 @@ object MasqueShare {
 
     /**
      * The whole v2rayNG / Xray config for [endpoint] («ip:port») of [proto] (H2 or H3) with [keys];
-     * [dns] the app's DNS (empty: [DEFAULT_DNS]). The layout of the MASQUE configs v2rayNG, PattNG
+     * [dns] the app's DNS (empty: [DEFAULT_DNS]): a DNS that is not Cloudflare's (Shecan, Electro, the
+     * user's own) answers every question itself, it is not passed over for Cloudflare's DoH. The layout of the MASQUE configs v2rayNG, PattNG
      * and Happ read: a mixed inbound on 10808, the masque outbound, Iranian sites and private
      * addresses direct, QUIC on 443 blocked so apps fall back to TCP inside the tunnel.
      */
@@ -72,6 +73,8 @@ object MasqueShare {
         val host = endpoint.substringBeforeLast(':').removePrefix("[").removeSuffix("]")
         val port = endpoint.substringAfterLast(':').toInt()
         val remote = dns.filter { it.isNotBlank() }.ifEmpty { DEFAULT_DNS }
+        val ownDns = remote.any { it !in CLOUDFLARE_DNS && it !in DEFAULT_DNS }
+        val servers = if (ownDns) remote else l("https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query", "8.8.8.8")
         val address = listOfNotNull(keys.v4.takeIf { it.isNotBlank() }?.let { if ('/' in it) it else "$it/32" },
             keys.v6.takeIf { it.isNotBlank() }?.let { if ('/' in it) it else "$it/128" })
         val root = m(
@@ -93,9 +96,7 @@ object MasqueShare {
                 ),
                 "servers" to l(
                     m("address" to "localhost", "domains" to l("geosite:category-ir", "domain:ir"), "skipFallback" to true, "tag" to "direct-dns"),
-                    "https://cloudflare-dns.com/dns-query",
-                    "https://dns.google/dns-query",
-                    "8.8.8.8",
+                    *servers.toTypedArray(),
                 ),
                 "tag" to "dns-module",
             ),
@@ -112,7 +113,7 @@ object MasqueShare {
                         "method" to "masque",
                         "masqueSettings" to m("warp" to m("privateKey" to keys.privateKey, "publicKey" to keys.publicKey, "address" to address)),
                         "security" to "tls",
-                        "tlsSettings" to m("serverName" to SNI, "alpn" to l(alpn(proto))),
+                        "tlsSettings" to m("serverName" to if (z) ZT_SNI else SNI, "alpn" to l(alpn(proto))),
                     ),
                     "tag" to "proxy",
                 ),
@@ -170,12 +171,8 @@ object MasqueShare {
         Shared(ep, if (m.groupValues[2] == "h3") Proto.H3 else Proto.H2, m.groupValues[3] == "z")
     }.distinct().toList()
 
-    /** The receiver's list for [s]: M-H2, M-H3, or Z-Core's H3 for the Zero Trust route. */
-    fun categoryFor(s: Shared): Category = when {
-        s.proto == Proto.H2 -> Category.H2
-        s.z -> Category.Z_H3
-        else -> Category.H3
-    }
+    /** The receiver's list for [s]: M-H2 or M-H3, on the Zero Trust route Z-Core's own. */
+    fun categoryFor(s: Shared): Category = Category.of(if (s.z) Route.ZERO_TRUST else Route.PERSONAL, s.proto)
 }
 
 /** A small JSON writer: two-space indent, nothing escaped that JSON does not need («/» stays as it is). */

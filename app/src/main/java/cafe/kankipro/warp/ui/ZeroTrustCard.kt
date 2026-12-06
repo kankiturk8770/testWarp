@@ -21,6 +21,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -34,6 +35,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,7 +53,7 @@ private fun clip(ctx: Context): String? {
  * («تکمیل گواهی Masque تیم» when not) and «حذف». Always: «ساخت کد دعوت (KZ1)» for the team's owner.
  */
 @Composable
-fun ZeroTrustCard(locked: Boolean) {
+fun ZeroTrustCard(locked: Boolean, onRemoved: () -> Unit) {
     val ctx = LocalContext.current
     val z by ZeroTrust.state.collectAsState()
     LaunchedEffect(Unit) { ZeroTrust.refresh(ctx) }
@@ -86,7 +89,7 @@ fun ZeroTrustCard(locked: Boolean) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                SmallButton("حذف", K.ember, !locked) { ZeroTrust.remove(ctx) }
+                SmallButton("حذف", K.ember, !locked) { ZeroTrust.remove(ctx); onRemoved() }
             }
             else -> {
                 CodeField(code) { code = it }
@@ -236,8 +239,23 @@ internal fun Field(hint: String, value: String, type: KeyboardType, onChange: (S
             keyboardOptions = KeyboardOptions(keyboardType = type, autoCorrectEnabled = false),
             textStyle = T.mono.copy(color = K.champagne, fontSize = 14.sp, textDirection = TextDirection.Ltr),
             cursorBrush = SolidColor(K.gold),
+            // a secret is shown as dots, as any password field
+            visualTransformation = if (type == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(K.wine)
                 .border(1.dp, K.wineLine, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
         )
     }
+}
+
+/** The yes a Zero Trust enrolment link needs before this phone joins [team] (any app can open such a link). */
+@Composable
+fun JoinDialog(team: String, onJoin: () -> Unit, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = K.wine,
+        title = { Text(ZeroTrust.joinQuestion(team), style = T.strong, color = K.champagne) },
+        text = { Text("این لینک گوشی را عضو تیم Zero Trust «$team» می‌کند. فقط اگر خودت لینک را باز کردی بپذیر.", style = T.body, color = K.rose) },
+        confirmButton = { TextButton(onJoin) { Text("عضویت", style = T.strong, color = K.z) } },
+        dismissButton = { TextButton(onCancel) { Text("لغو", style = T.strong, color = K.champagne) } },
+    )
 }

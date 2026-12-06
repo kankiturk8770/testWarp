@@ -30,8 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -146,7 +144,7 @@ internal fun IpTestScreen(
     }
     if (sharing) TxtExportSheet(category, st.network, st.of(category), st.reserveOf(category), onClose = { sharing = false })
     if (exporting) ExportSheet(options, category, st.of(category), onClose = { exporting = false })
-    if (ranging) RangeSheet(category, st.ranges[category].orEmpty(), accent, enabled = !st.running, onClose = { ranging = false }) { IpTest.setRanges(ctx, category, it) }
+    if (ranging) RangeSheet(category, st.ranges[category].orEmpty(), accent, enabled = !st.running, onClose = { ranging = false }) { IpTest.setRanges(ctx, category, it); ranging = false }
     configOf?.let { ep -> MasqueConfigSheet(options, category, ep, onClose = { configOf = null }) }
 }
 

@@ -124,11 +124,4 @@ object Colos {
     )
 
     fun countryName(cc: String): String = COUNTRY_NAMES[cc] ?: "نامعلوم"
-
-    private fun others(hits: List<WgScan.Hit>): List<WgScan.Hit> = hits.filter { it.country != "DE" && it.country != "TR" }.sortedWith(Scanner.RANK)
-
-    /** Every other country found, each with its gateways best first, the countries by their best score. */
-    fun otherCountries(hits: List<WgScan.Hit>): List<Pair<String, List<WgScan.Hit>>> =
-        others(hits).groupBy { it.country.ifBlank { "??" } }.toList()
-            .sortedWith(compareBy(Scanner.RANK) { (_, list) -> list.first() })
 }

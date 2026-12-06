@@ -1,13 +1,15 @@
 package cafe.kankipro.warp.core
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
+import org.json.JSONObject
 
 /**
  * Connecting from the saved lists, with no new scan: the server picked by hand first (alone), then
  * the top 50 (best first), then the reserve pool (fastest first). The lists are walked in batches:
- * each batch gets one real live probe per gateway, all at once (about half a second; the same
- * handshake as the scan's: WireGuard with the account's key, a QUIC packet, a TLS handshake), and only
+ * each batch gets one real live probe per gateway, all at once, by our core in one call (the same
+ * handshake as the scan's: WireGuard with the account's key, QUIC or TLS with its MASQUE key), and only
  * the ones that answered go to our core, fastest first. A batch where nothing answered is moved to
  * the end of the reserve and the walk goes on to the next one, until a gateway carries the connection.
  */
@@ -15,7 +17,11 @@ object Failover {
     const val BATCH = 16
     /** How many of a batch's live gateways our core gets at once (it tries them in order). */
     const val TO_CORE = 6
-    const val LIVE_TIMEOUT_MS = 700
+    /** How long a live probe waits: a handshake from Iran often takes over a second (0.19.0 waited 700 ms). */
+    const val LIVE_TIMEOUT_WG_MS = 1500
+    const val LIVE_TIMEOUT_MASQUE_MS = 2000
+
+    fun liveTimeout(proto: Proto): Int = if (proto == Proto.WG) LIVE_TIMEOUT_WG_MS else LIVE_TIMEOUT_MASQUE_MS
 
     /** Where a candidate came from. */
     enum class Source { SELECTED, TOP, RESERVE }
@@ -56,16 +62,15 @@ object Failover {
     fun losers(tried: List<String>, winner: String?): List<String> =
         if (winner == null) tried else tried.takeWhile { it != winner }
 
-    /** One live probe to each of [endpoints], all at once: the round trip of each that answered. */
-    suspend fun probeLive(proto: Proto, endpoints: List<String>, wgConfig: ((String) -> String)?, timeoutMs: Int = LIVE_TIMEOUT_MS): Map<String, Int> =
-        withContext(Dispatchers.IO) {
-            if (endpoints.isEmpty()) return@withContext emptyMap()
-            Scanner.stage1(endpoints, minOf(endpoints.size, BATCH)) { ep ->
-                when (proto) {
-                    Proto.WG -> wgConfig?.let { Scanner.wgHandshake(it(ep), ep, timeoutMs, Scanner.WG_STAGE0_GAP_MS) }
-                    Proto.H3 -> Scanner.quicProbe(ep, timeoutMs)
-                    Proto.H2 -> H2Scan.handshake(ep.substringBeforeLast(':'), ep.substringAfterLast(':').toInt(), maxOf(timeoutMs, 1200))
-                }
-            }
-        }
+    /**
+     * One live probe to each of [endpoints], all at once, by our core in one call with the account [file]
+     * ([awg]: Amnezia's packets first): the round trip of each that answered. Quiet: «توقف» of a scan does
+     * not end a connection's probes.
+     */
+    suspend fun probeLive(ctx: Context, proto: Proto, file: String, endpoints: List<String>, awg: JSONObject? = null,
+                          timeoutMs: Int = liveTimeout(proto)): Map<String, Int> {
+        if (endpoints.isEmpty()) return emptyMap()
+        val pace = Kanki.Pace(timeoutMs, rate = Scanner.MAX_RATE_PER_S, concurrency = endpoints.size)
+        return runInterruptible(Dispatchers.IO) { Kanki.batch(ctx, proto.key, file, endpoints, pace, awg).hits }
+    }
 }

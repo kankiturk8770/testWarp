@@ -7,7 +7,7 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 /**
- * «خروجی لیست (.txt)» and its way back in: the healthy servers of one of the seven lists as a plain
+ * «خروجی لیست (.txt)» and its way back in: the healthy servers of one of the six lists as a plain
  * text file anyone can open, send on Telegram or WhatsApp and load again in «ورود آی‌پی».
  *
  *     # Kanki Warp — IP list

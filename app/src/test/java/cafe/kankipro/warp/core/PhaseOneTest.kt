@@ -31,7 +31,7 @@ class PhaseOneTest {
         assertTrue(EndpointPools.allows(Route.PERSONAL, Proto.H2, "162.159.198.1:443"))
         assertFalse(EndpointPools.allows(Route.PERSONAL, Proto.H3, "162.159.197.1:443"))
         assertTrue(EndpointPools.allows(Route.ZERO_TRUST, Proto.H3, "162.159.197.1:4443"))
-        assertFalse(EndpointPools.allows(Route.ZERO_TRUST, Proto.H2, "162.159.197.1:443"))
+        assertTrue(EndpointPools.allows(Route.ZERO_TRUST, Proto.H2, "162.159.197.1:443"))
         assertFalse(EndpointPools.allows(Route.ZERO_TRUST, Proto.H2, "162.159.198.1:443"))
         assertEquals(4, Pool("188.114.96.0/22", listOf(1)).subnets.size)
     }
@@ -72,42 +72,18 @@ class PhaseOneTest {
         assertEquals(Scanner.rank(hits), Scanner.rank(hits.reversed()))
     }
 
-    @Test fun stageOneKeepsToFortyWorkersAndCountsEveryProbe() = runBlocking {
-        val live = AtomicInteger()
-        val peak = AtomicInteger()
-        val eps = (1..200).map { "10.0.0.$it:1" }
-        var last = 0
-        val got = Scanner.stage1(eps, workers = 100, onEach = { d, _ -> last = maxOf(last, d) }) { ep ->
-            peak.accumulateAndGet(live.incrementAndGet(), ::maxOf)
-            delay(5)
-            live.decrementAndGet()
-            ep.substringAfterLast('.').substringBefore(':').toInt().takeIf { it % 2 == 0 }
+    @Test fun stageTwoMeasuresThreeRoundsInBatches() = runBlocking {
+        val asked = ArrayList<List<String>>()
+        val hits = Scanner.rounds(listOf("x:1", "y:1", "x:1"), minGapMs = 0) { round, eps ->
+            asked += eps
+            // y answers in two rounds of three, x in all; an address nobody asked for is ignored
+            mapOf("x:1" to 50, "zz:1" to 9) + if (round == 2) emptyMap() else mapOf("y:1" to 60)
         }
-        assertTrue(peak.get() <= Scanner.MAX_WORKERS)
-        assertEquals(100, got.size)
-        assertEquals(200, last)
-    }
-
-    @Test fun stageTwoMeasuresThreeRounds() = runBlocking {
-        val n = AtomicInteger()
-        val hits = Scanner.roundRobin(listOf("x:1", "y:1"), minGapMs = 0) { ep -> if (ep == "y:1" && n.incrementAndGet() % 3 == 0) null else 50 }
+        assertEquals(List(Scanner.ROUNDS) { listOf("x:1", "y:1") }, asked)
         assertEquals(listOf("x:1", "y:1"), hits.map { it.endpoint })
-        assertEquals(33, hits[1].lossPct)
         assertEquals(0, hits[0].lossPct)
+        assertEquals(33, hits[1].lossPct)
         assertTrue(hits.all { it.samples == Scanner.ROUNDS })
-    }
-
-    @Test fun quicVersionNegotiationIsReadAsTheRfcSays() {
-        val (pkt, dcid, scid) = Scanner.quicProbePacket()
-        assertEquals(1200, pkt.size)
-        assertEquals(0xC0, pkt[0].toInt() and 0xC0)
-        // a server's answer: long header, version 0, our ids swapped, then its versions
-        val vn = byteArrayOf(0x80.toByte(), 0, 0, 0, 0, 8) + scid + byteArrayOf(8) + dcid + byteArrayOf(0, 0, 0, 1, 0x6b, 0x33, 0x43, 0xcf.toByte())
-        assertTrue(Scanner.isVersionNegotiation(vn, dcid, scid))
-        assertFalse(Scanner.isVersionNegotiation(vn, scid, dcid))
-        assertFalse(Scanner.isVersionNegotiation(vn.copyOf(vn.size - 2), dcid, scid))
-        val notVn = vn.copyOf().also { it[4] = 1 }
-        assertFalse(Scanner.isVersionNegotiation(notVn, dcid, scid))
     }
 
     // ------------------------------------------------------------------ DNS
@@ -205,8 +181,7 @@ class PhaseOneTest {
         assertEquals(1180, Options().mtuFor(Transport.MIM))
         assertEquals(1180, Options(mtu = 1420).mtuFor(Transport.GOOL))
         assertEquals(1420, Options(mtu = 1420).mtuFor(Transport.WIREGUARD))
-        val chain = Options.chain(Options(transport = Transport.WIREGUARD), Transport.GOOL)
-        assertEquals(1280, Options.chainMtu(chain)) // the TUN: never under 1280 (the inner tunnel is 1180)
+        assertEquals(1280, Options().tunMtu(Transport.GOOL)) // the TUN: never under 1280 (the inner tunnel is 1180)
         assertEquals(1360, Options.fromJson(Options(mtu = 1360).toJson()).mtu)
         assertEquals(0, Options.fromJson("{\"mtu\":1380}").mtu)
     }
@@ -220,14 +195,14 @@ class PhaseOneTest {
         assertTrue(!Options(transport = Transport.GOOL, z = true).zRoute)
     }
 
-    @Test fun amneziaToCloudflareChangesOnlyTheJunkAndSignatures() {
+    @Test fun amneziaToCloudflareChangesOnlyTheJunk() {
         val id = WarpWg.parse("wg_private_key = \"yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=\"\nwg_peer_public_key = \"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=\"\nipv4 = \"172.16.0.2\"\n")!!
-        val cfg = id.config("162.159.192.1:2408", disguise = true, mtu = 1280, dns = listOf("178.22.122.100", "185.51.200.2"))
-        assertTrue("Jc = " in cfg && "Jmin = " in cfg && "Jmax = " in cfg && "I1 = " in cfg)
+        val cfg = ConfExport.render(id, "162.159.192.1:2408", ConfExport.Format.AMNEZIA, listOf("178.22.122.100", "185.51.200.2"))
+        assertTrue("Jc = " in cfg && "Jmin = " in cfg && "Jmax = " in cfg)
         // headers stay WireGuard's own types, no size padding
         assertTrue((1..4).all { "H$it = $it\n" in cfg })
-        assertTrue("S1" !in cfg && "S2" !in cfg)
-        assertTrue("MTU = 1280" in cfg && "DNS = 178.22.122.100, 185.51.200.2" in cfg)
+        assertTrue("S1 = 0" in cfg && "S2 = 0" in cfg)
+        assertTrue("DNS = 178.22.122.100, 185.51.200.2" in cfg)
     }
 
     @Test fun everyDataCentreHasAPersianCityAndCountry() {

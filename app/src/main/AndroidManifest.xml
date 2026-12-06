@@ -6,8 +6,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- only for saving the WireGuard ZIP in Downloads/KankiWarp on Android 9 and older (10+ uses MediaStore) -->
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <application
         android:allowBackup="false"
@@ -29,7 +27,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- Zero Trust: the enrolment page ends on com.cloudflare.warp://<team>.cloudflareaccess.com/auth?token=…;
-                 opened here, the gamer's Zero Trust account is made from it (ZeroTrust.join). -->
+                 opened here, it joins the team only after the user confirms (JoinDialog, then ZeroTrust.join). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -50,7 +48,7 @@
 
         <service
             android:name=".service.WarpService"
-            android:exported="false"
+            android:exported="true"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>
