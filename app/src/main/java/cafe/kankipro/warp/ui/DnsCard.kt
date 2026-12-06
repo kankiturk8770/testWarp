@@ -38,7 +38,6 @@ import androidx.compose.ui.unit.sp
 import cafe.kankipro.warp.core.DnsProfile
 import cafe.kankipro.warp.core.DnsStore
 import cafe.kankipro.warp.core.PrivateDns
-import cafe.kankipro.warp.core.DnsRouting
 import cafe.kankipro.warp.core.SharedPrefsKv
 
 /**
@@ -48,7 +47,8 @@ import cafe.kankipro.warp.core.SharedPrefsKv
 @Composable
 fun DnsCard(
     selected: String,
-    bypass: Boolean,
+    // the route is the «مسیر DNS» chip's alone now (0.20.1); kept so the callers stay as they are
+    @Suppress("UNUSED_PARAMETER") bypass: Boolean,
     enabled: Boolean,
     privateDns: String? = null,
     onPick: (String) -> Unit,
@@ -58,7 +58,6 @@ fun DnsCard(
     var version by remember { mutableIntStateOf(0) }
     val all = remember(version) { store.all() }
     val chosen = all.firstOrNull { it.id == selected } ?: DnsStore.BUILT_IN[0]
-    val plan = remember(chosen, bypass) { DnsRouting.plan(chosen, bypass) }
     // read again each time the app comes back to the front: the user may have just changed it in the phone's settings
     var resumed by remember { mutableIntStateOf(0) }
     val owner = LocalLifecycleOwner.current
@@ -109,8 +108,6 @@ fun DnsCard(
                 Box16(on)
             }
         }
-        Text(if (plan.bypass) "Split · " + ltr(plan.excluded.joinToString(", ")) else "Tunnel · 0.0.0.0/0" + if (plan.ipv6) "" else " · IPv4",
-            style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.ok)
         if (chosen.id != DnsStore.DEFAULT_ID && chosen.id != "adguard" && PrivateDns.blocks(pdns)) {
             Spacer(Modifier.height(4.dp))
             Text(PrivateDns.WARNING, style = T.small.copy(fontSize = 11.sp), color = K.ember)
@@ -133,7 +130,7 @@ fun DnsCard(
                 SmallButton("انصراف", K.rose, true) { adding = false; editing = null; error = null }
             }
         } else {
-            SmallButton("+ DNS دلخواه", K.gold, enabled) { open(null) }
+            ActionButton(rtl("DNS دلخواه"), Ic.plus, K.gold, filled = false, enabled = enabled, height = 34.dp) { open(null) }
         }
     }
 }

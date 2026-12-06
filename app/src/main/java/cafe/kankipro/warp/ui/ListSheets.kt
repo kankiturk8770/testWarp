@@ -200,7 +200,7 @@ internal fun TxtExportSheet(c: Category, net: NetKind, top: List<WgScan.Hit>, re
                         busy = false
                         r.onSuccess {
                             saved = it.shown
-                            Engine.note("export ${c.key}: ${rows.size} endpoints (${amount.name}) → ${it.shown}")
+                            Engine.note("export ${c.tag}: ${rows.size} endpoints (${amount.name}) → ${it.shown}")
                             runCatching { ConfExport.share(ctx, it, ListShare.MIME) }
                         }.onFailure { Toast.makeText(ctx, "ذخیره نشد: ${it.message}", Toast.LENGTH_LONG).show() }
                     }
@@ -263,7 +263,7 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
             Spacer(Modifier.height(8.dp))
             Text("فرمت", style = T.small.copy(fontSize = 11.sp), color = K.rose)
             Spacer(Modifier.height(4.dp))
-            PillRow(ConfExport.Format.entries.map { it to it.title }, format, K.gold, !busy) { format = it; saved = null }
+            PillRow(ConfExport.Format.entries.map { it to rtl(it.title) }, format, K.gold, !busy) { format = it; saved = null }
             Spacer(Modifier.height(8.dp))
             Text("DNS", style = T.small.copy(fontSize = 11.sp), color = K.rose)
             Spacer(Modifier.height(4.dp))
@@ -325,7 +325,7 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
                         val files = ConfExport.confs(spec, servers)
                         val r = runCatching { withContext(Dispatchers.IO) { ConfExport.save(ctx, name, ConfExport.zip(files)) } }
                         busy = false
-                        r.onSuccess { saved = it; Engine.note("export ${c.key} (${format.name.lowercase()}, dns ${spec.dns.joinToString(", ")}): ${files.joinToString(" ") { f -> f.first }} → ${it.shown}") }
+                        r.onSuccess { saved = it; Engine.note("export ${c.tag} (${format.name.lowercase()}, dns ${spec.dns.joinToString(", ")}): ${files.joinToString(" ") { f -> f.first }} → ${it.shown}") }
                             .onFailure { Toast.makeText(ctx, "ذخیره نشد: ${it.message}", Toast.LENGTH_LONG).show() }
                     }
                 }
@@ -355,12 +355,12 @@ internal fun MasqueConfigSheet(o: Options, c: Category, endpoint: String, onClos
                 onV2ray = {
                     val k = keys ?: return@MasqueConfigBody
                     copy(ctx, MasqueShare.v2rayJson(k, endpoint, c.proto, dns, z))
-                    Engine.note("config ${c.key}: v2rayNG JSON of $endpoint copied (alpn ${MasqueShare.alpn(c.proto)}, dns ${dns.ifEmpty { MasqueShare.DEFAULT_DNS }.joinToString(",")})")
+                    Engine.note("config ${c.tag}: v2rayNG JSON of $endpoint copied (alpn ${MasqueShare.alpn(c.proto)}, dns ${dns.ifEmpty { MasqueShare.DEFAULT_DNS }.joinToString(",")})")
                     onClose()
                 },
                 onFriend = {
                     copy(ctx, MasqueShare.friendText(endpoint, c.proto, z))
-                    Engine.note("config ${c.key}: keyless share of $endpoint copied")
+                    Engine.note("config ${c.tag}: keyless share of $endpoint copied")
                     onClose()
                 })
         }

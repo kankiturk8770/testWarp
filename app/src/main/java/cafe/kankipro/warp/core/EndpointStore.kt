@@ -23,6 +23,9 @@ enum class Category(val key: String, val route: Route, val proto: Proto, val leg
 
     val z: Boolean get() = route == Route.ZERO_TRUST
 
+    /** The list's short name in the log (wg, h3, h2, z_wg, z_h3, z_h2); [key] stays the storage key. */
+    val tag: String get() = name.lowercase()
+
     companion object {
         /** The list of [route] and [proto]. */
         fun of(route: Route, proto: Proto): Category = entries.first { it.route == route && it.proto == proto }

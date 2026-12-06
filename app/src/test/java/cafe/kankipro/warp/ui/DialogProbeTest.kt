@@ -89,7 +89,7 @@ class DialogProbeTest {
         // the two quick choices: the format (AmneziaVPN / plain WireGuard) and the DNS inside the files
         rule.onNodeWithText("فرمت").assertExists()
         rule.onNodeWithText("AmneziaVPN").assertExists()
-        rule.onNodeWithText("WireGuard ساده").assertExists()
+        rule.onNodeWithText(rtl("WireGuard ساده")).assertExists()
         rule.onNodeWithText(rtl("1.1.1.1 (استاندارد)")).assertExists()
         rule.onNodeWithText(rtl("DNS برنامه")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         rule.waitForIdle()

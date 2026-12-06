@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -60,6 +62,9 @@ import androidx.compose.ui.text.input.KeyboardType
  * it shows in every picture): «خودکار», the user's own servers, «افزودن دلخواه» (IP, port, name; connect
  * right away with this phone's key), the countries, the reserve, then the top 50 as slim rows.
  */
+/** The server sheet's height, a share of the screen, the same however many rows it has. */
+internal const val SHEET_HEIGHT = 0.68f
+
 @Composable
 internal fun ServerSheet(
     cat: Category, lists: IpTest.State, z: Boolean, enabled: Boolean, connected: Boolean = false,
@@ -88,7 +93,7 @@ internal fun ServerSheet(
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose)
         )
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = h * 0.88f).offset(y = h * slide.value)
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(h * SHEET_HEIGHT).offset(y = h * slide.value)
                 .glass(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp), fill = K.night)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                 .padding(horizontal = 16.dp),
@@ -108,6 +113,11 @@ internal fun ServerSheet(
                 }
                 Spacer(Modifier.width(6.dp))
                 SmallButton("تست آی‌پی", accent, true, onClick = onIpTest)
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier.size(34.dp).glass(CircleShape).clickable(onClick = onClose).semantics { contentDescription = "بستن" },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Ic.close, null, tint = K.champagne, modifier = Modifier.size(16.dp)) }
             }
             if (ping.running && ping.category == cat) {
                 val p by androidx.compose.animation.core.animateFloatAsState(
@@ -138,7 +148,8 @@ internal fun ServerSheet(
             if (shown.isEmpty() && customs.isEmpty()) {
                 Text("—", style = T.small, color = K.rose, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp))
             }
-            LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            // only the list scrolls: the sheet has one height whatever is in it (0.20.1)
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
                 items(customs, key = { "c:" + it.endpoint }) { c ->
                     CustomRow(c, c.endpoint == picked, accent, enabled, ping.pings[c.endpoint], c.endpoint in ping.pings, onRemove = { onRemove(c.endpoint) }) { onPick(c.endpoint) }
                 }

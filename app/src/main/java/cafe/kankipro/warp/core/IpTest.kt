@@ -342,7 +342,7 @@ object IpTest {
         val store = EndpointStore.of(ctx)
         store.addCustom(c, s)
         store.select(c, NetKind.of(ctx), s.endpoint)
-        Engine.note("custom ${c.key}: ${s.endpoint}${if (s.name.isNotBlank()) " (${s.name})" else ""} picked")
+        Engine.note("custom ${c.tag}: ${s.endpoint}${if (s.name.isNotBlank()) " (${s.name})" else ""} picked")
         refresh(ctx)
     }
 
@@ -402,7 +402,7 @@ object IpTest {
                 throw e
             } catch (e: Exception) {
                 val err = (e as? ErrException)?.err ?: Err(Err.CORE_ERROR, e.message ?: e.javaClass.simpleName)
-                Engine.noteError("scan ${scan.label} [${scan.category.key}@${NetKind.of(ctx).key}]", err)
+                Engine.noteError("scan ${scan.label} [${scan.category.tag}@${NetKind.of(ctx).key}]", err)
                 val v = saved(ctx)
                 _state.update { it.with(v).copy(running = false, job = null, stage = 0, result = err.short, failed = true,
                     resultFor = scan.category, errCode = err.code, stopping = false) }
@@ -433,7 +433,7 @@ object IpTest {
     fun addDirect(ctx: Context, c: Category, endpoints: List<String>, front: Boolean = false): Pair<Int, Int> {
         val (inside, outside) = splitForCategory(c, endpoints)
         val n = EndpointStore.of(ctx).addUnmeasured(c, NetKind.of(ctx), inside, front)
-        Engine.note("import ${c.key}@${NetKind.of(ctx).key}: ${endpoints.size} given; $n added unmeasured${if (front) " at the top" else ""}; ${outside.size} outside the pool")
+        Engine.note("import ${c.tag}@${NetKind.of(ctx).key}: ${endpoints.size} given; $n added unmeasured${if (front) " at the top" else ""}; ${outside.size} outside the pool")
         refresh(ctx) {
             it.copy(result = "${fa(n)} آی‌پی به لیست اضافه شد" + (if (outside.isNotEmpty()) " · ${fa(outside.size)} خارج از استخر" else ""),
                 failed = n == 0, resultFor = c, errCode = if (n == 0) Err.NOT_IN_POOL else "")
@@ -527,24 +527,48 @@ object IpTest {
         val kind = scan.proto.key
         val rnd = Random(System.nanoTime())
         val official = pools.flatMap { it.ports }.distinct()
-        val pace1 = Kanki.Pace(Scanner.PROBE_TIMEOUT_MS, rate = Scanner.RATE_PER_S, adaptive = true, concurrency = Scanner.SCAN_WORKERS)
+        var pace1 = Kanki.Pace(Scanner.PROBE_TIMEOUT_MS, rate = Scanner.RATE_PER_S, adaptive = true, concurrency = Scanner.SCAN_WORKERS)
         Engine.note("scan ${scan.label}: ranges ${pools.joinToString(",") { it.cidr }}")
 
-        // ---- stage 1a: port discovery, every port of the pool on a few addresses
-        val disc = EndpointPools.discoveryTargets(pools, seed, rnd).filter { c.allows(it) }
+        val masque = scan.proto != Proto.WG
+        // a quick HTTP/3 scan: its 112 head targets at once and at the top rate (about 5 s)
+        val quickH3 = scan.proto == Proto.H3 && scan.fast
+        if (quickH3) pace1 = Kanki.Pace(Scanner.PROBE_TIMEOUT_MS, rate = Scanner.MAX_RATE_PER_S, concurrency = Scanner.QUICK_H3_WORKERS)
+
+        // ---- stage 1a: port discovery, every port of the pool on a few addresses (WireGuard only:
+        // MASQUE never drops a port, its head asks .1 on every one anyway)
+        val disc = if (masque) emptyList() else EndpointPools.discoveryTargets(pools, seed, rnd).filter { c.allows(it) }
         val plan0 = ScanEta.Plan(disc.size, 0, p.rounds, p.verify, masque = scan.proto != Proto.WG)
         progress { it.copy(stage = 1, done = 0, total = disc.size, portsAsked = official.size, plan = plan0, stageStartMs = System.currentTimeMillis()) }
         val found0 = visibleBatch(ctx, kind, file, disc, pace1, awg) { t -> progress { it.copy(done = t.sent, tested = t.sent, answered = t.answered, rate = t.rate) } }
         val open = official.filter { port -> found0.hits.keys.any { it.substringAfterLast(':') == port.toString() } }
-        Engine.note("scan ${scan.label}: port discovery sent ${found0.sent} of ${disc.size}; ports that answered ${if (open.isEmpty()) "none (every port is scanned)" else open.joinToString(",")}")
+        Engine.note("scan ${scan.label}: " + if (masque) "port discovery skipped (MASQUE keeps all ${official.size} ports)" else
+            "port discovery sent ${found0.sent} of ${disc.size}; ports that answered ${if (open.isEmpty()) "none (every port is scanned)" else open.joinToString(",")}")
 
-        // ---- stage 1b: the scan's targets on the ports that answered, the budget shared between the /24s
-        val targets = if (halt()) emptyList() else
-            EndpointPools.scanTargets(pools, scan.proto, scan.fast, seed, rnd, open).filter { c.allows(it) && it !in found0.hits }
-        val plan = ScanEta.Plan(disc.size + targets.size, minOf(p.shortlist, disc.size + targets.size), p.rounds, p.verify, masque = scan.proto != Proto.WG)
+        // ---- stage 1b: the scan's targets on the ports that answered, the budget shared between the /24s;
+        // a full HTTP/3 scan asks the head whole, then the rest until H3_GIVE_UP in a row are silent
+        val (headAll, restAll) = if (halt()) emptyList<String>() to emptyList() else
+            EndpointPools.scanParts(pools, scan.proto, scan.fast, seed, rnd, open)
+        val head = headAll.filter { c.allows(it) && it !in found0.hits }
+        val rest = restAll.filter { c.allows(it) && it !in found0.hits }
+        val giveUp = scan.proto == Proto.H3 && !scan.fast && rest.isNotEmpty()
+        val targets = head + rest
+        val plan = ScanEta.Plan(disc.size + targets.size, minOf(p.shortlist, disc.size + targets.size), p.rounds, p.verify, masque = masque)
         progress { it.copy(total = disc.size + targets.size, openPorts = open, plan = plan) }
-        val found1 = visibleBatch(ctx, kind, file, targets, pace1, awg) { t ->
+        val found1 = if (!giveUp) visibleBatch(ctx, kind, file, targets, pace1, awg) { t ->
             progress { it.copy(done = found0.sent + t.sent, tested = found0.sent + t.sent, answered = found0.hits.size + t.answered, rate = t.rate) }
+        } else {
+            val a = visibleBatch(ctx, kind, file, head, pace1, awg) { t ->
+                progress { it.copy(done = t.sent, tested = t.sent, answered = t.answered, rate = t.rate) }
+            }
+            val b = if (halt()) Kanki.Batch(emptyMap(), 0, a.rate, 0) else
+                visibleBatch(ctx, kind, file, rest, pace1.copy(giveUp = EndpointPools.H3_GIVE_UP), awg) { t ->
+                    progress { it.copy(done = a.sent + t.sent, tested = a.sent + t.sent, answered = a.hits.size + t.answered, rate = t.rate) }
+                }
+            if (b.sent < rest.size && !halt()) Engine.note("scan ${scan.label}: rest of the range ended after ${b.sent} of ${rest.size} " +
+                "(${EndpointPools.H3_GIVE_UP} in a row gave no answer)")
+            Kanki.Batch(LinkedHashMap(a.hits).apply { b.hits.forEach { (k, v) -> putIfAbsent(k, v) } }, a.sent + b.sent,
+                if (b.sent > 0) b.rate else a.rate, a.slowdowns + b.slowdowns, a.error.ifBlank { b.error })
         }
         if (found0.error.isNotBlank() || found1.error.isNotBlank()) Engine.note("scan ${scan.label}: core: ${found0.error.ifBlank { found1.error }}")
         val first = LinkedHashMap(found0.hits).apply { found1.hits.forEach { (k, v) -> putIfAbsent(k, v) } }
@@ -556,13 +580,13 @@ object IpTest {
             "pacing ${"%.1f".format(found1.rate)}/s, slowed ${found0.slowdowns + found1.slowdowns} time(s)" + if (halt()) " (stopped)" else "")
         if (first.isEmpty()) {
             if (halt()) return "اسکن متوقف شد · بدون نتیجه"
-            fail(Err.HANDSHAKE_TIMEOUT, "scan ${scan.label} [${c.key}@${n.key}]: tested $tested on every official port (${official.joinToString(",")}); nothing answered")
+            fail(Err.HANDSHAKE_TIMEOUT, "scan ${scan.label} [${c.tag}@${n.key}]: tested $tested on every official port (${official.joinToString(",")}); nothing answered")
         }
 
         // ---- stage 2: the shortlist, three rounds round-robin, a gap per ip:port
         val cands = if (halt()) emptyList() else Scanner.shortlist(first, p.shortlist)
         progress { it.copy(stage = 2, done = 0, total = cands.size * p.rounds, plan = plan.copy(candidates = cands.size), stageStartMs = System.currentTimeMillis()) }
-        val measured = measure(ctx, scan, file, awg, cands, p.rounds, halt) { d, t, h -> progress { it.copy(done = d, total = t, healthy = h) } }
+        val measured = measure(ctx, scan, file, awg, cands, p.rounds, found1.rate, halt) { d, t, h -> progress { it.copy(done = d, total = t, healthy = h) } }
         val sick = measured.filter { it.lossPct > EndpointStore.MAX_LOSS }.map { it.endpoint }.toSet()
         var ranked = Scanner.healthy(measured).map { it.copy(tag = scan.tag) }
         progress { it.copy(healthy = ranked.size) }
@@ -602,11 +626,12 @@ object IpTest {
         "${Scanner.MASQUE_STAGE2_WORKERS} at once, ≥ ${Scanner.MASQUE_ROUND_GAP_MS} ms per ip:port"
 
     /** Stage 2: [rounds] round-robin rounds over [cands], one batch of the core a round. [onEach] gets (done, total, healthy). */
-    private suspend fun measure(ctx: Context, scan: ScanJob, file: String, awg: JSONObject?, cands: List<String>, rounds: Int,
+    private suspend fun measure(ctx: Context, scan: ScanJob, file: String, awg: JSONObject?, cands: List<String>, rounds: Int, stage1Rate: Double,
                                 halt: () -> Boolean, onEach: (Int, Int, Int) -> Unit): List<WgScan.Hit> {
         if (cands.isEmpty()) return emptyList()
         val masque = scan.proto != Proto.WG
-        val pace = if (masque) Kanki.Pace(Scanner.MASQUE_STAGE2_WAIT_MS, Scanner.MASQUE_STAGE2_TRIES, rate = Scanner.MAX_RATE_PER_S, concurrency = Scanner.MASQUE_STAGE2_WORKERS)
+        // MASQUE: never faster than stage 1 ended up, at most MASQUE_STAGE2_MAX_RATE
+        val pace = if (masque) Kanki.Pace(Scanner.MASQUE_STAGE2_WAIT_MS, Scanner.MASQUE_STAGE2_TRIES, rate = Scanner.masqueStage2Rate(stage1Rate), concurrency = Scanner.MASQUE_STAGE2_WORKERS)
         else Kanki.Pace(Scanner.PROBE_TIMEOUT_MS, rate = Scanner.WG_STAGE2_RATE, concurrency = Scanner.SCAN_WORKERS)
         val total = cands.size * rounds
         var healthy = 0
@@ -668,7 +693,7 @@ object IpTest {
         val list = inside.take(IMPORT_MAX)
         val plan = ScanEta.Plan(0, list.size, Scanner.ROUNDS, Scanner.VERIFY_FULL, masque = scan.proto != Proto.WG)
         progress { it.copy(stage = 2, done = 0, total = list.size * Scanner.ROUNDS, tested = list.size, plan = plan, stageStartMs = System.currentTimeMillis()) }
-        val measured = measure(ctx, scan, file, awg, list, Scanner.ROUNDS, ::stopped) { d, t, h -> progress { it.copy(done = d, total = t, healthy = h) } }
+        val measured = measure(ctx, scan, file, awg, list, Scanner.ROUNDS, 0.0, ::stopped) { d, t, h -> progress { it.copy(done = d, total = t, healthy = h) } }
         var healthy = Scanner.healthy(measured).map { it.copy(tag = scan.tag) }
         progress { it.copy(answered = measured.count { m -> m.lossPct < 100 }, healthy = healthy.size) }
         if (healthy.isEmpty()) fail(if (measured.none { it.lossPct < 100 }) Err.HANDSHAKE_TIMEOUT else Err.SCAN_LOSSY,
@@ -681,7 +706,7 @@ object IpTest {
         val store = EndpointStore.of(ctx)
         if (black.isNotEmpty()) store.drop(c, n, black)
         val top = store.merge(c, n, healthy)
-        Engine.note("import ${c.key}@${n.key}: ${given.size} given; ${outside.size} outside the pool; tested ${list.size}; healthy ${healthy.size};" +
+        Engine.note("import ${c.tag}@${n.key}: ${given.size} given; ${outside.size} outside the pool; tested ${list.size}; healthy ${healthy.size};" +
             " verified by our core ${checked.size}; blacklisted ${black.size}; top now ${top.size}")
         return "${fa(healthy.size)} سالم از ${fa(list.size)}" + (if (checked.isNotEmpty()) " · ${fa(checked.size)} ✓" else "") +
             (if (outside.isNotEmpty()) " · ${fa(outside.size)} خارج از استخر" else "")

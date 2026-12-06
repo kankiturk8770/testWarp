@@ -120,7 +120,7 @@ class WarpService : VpnService() {
                 val err = tryKanki(mine, c, i, fromReserve && i == 0) ?: return
                 if (!alive()) return
                 lastError = err
-                Engine.noteError("${c.transport.short}${if (c.zRoute) " · Z" else ""} [${Category.of(c).key}@${NetKind.of(this).key}]", err)
+                Engine.noteError("${c.transport.short}${if (c.zRoute) " · Z" else ""} [${Category.of(c).tag}@${NetKind.of(this).key}]", err)
                 if (i + 1 < chain.size) Engine.update { it.copy(message = "${chain[i + 1].transport.short}…") }
             }
             shutdown(lastError ?: Err(Err.NO_GATEWAY, "no protocol of the chain answered"))
@@ -194,7 +194,7 @@ class WarpService : VpnService() {
             val actual = Kanki.persian(st.detail).ifBlank { t.title } + (if (c.zRoute) " · Z-Core" else "") +
                 (st.level.takeIf { it.isNotBlank() && it != "off" && it !in WG_LEVELS }?.let { " · junk $it" } ?: "")
             Engine.note("verified via ${t.title} (${st.gateway}): ${egress.ip} ${egress.colo} warp=${egress.warp}")
-            Engine.note("✓ وصل با: $actual")
+            Engine.note("✓ connected: $actual")
             Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
                 egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime()) }
             foreground("وصل · ${t.short} · ${egress.colo}")

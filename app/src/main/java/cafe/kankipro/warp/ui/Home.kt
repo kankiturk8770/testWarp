@@ -73,7 +73,8 @@ import cafe.kankipro.warp.core.ZeroTrust
 /**
  * The connect screen (0.20.0, «Kanki Glass»): the logo and a glass ⋮ menu (Gool, Masque-in-Masque) on
  * top, the crystal connect button, the state in one line, the five protocol keys on one rail, then the
- * best countries of the active list with «تست پینگ» and «انتخاب کشور / سرورها».
+ * slim stats bar (ping, download, upload) and the best countries of the active list with «انتخاب کشور / سرورها»
+ * («تست پینگ» lives in the server sheet).
  */
 @Composable
 internal fun Home(
@@ -89,30 +90,28 @@ internal fun Home(
     val free = s.phase == Phase.IDLE || s.phase == Phase.ERROR
     var sheet by remember { mutableStateOf(false) }
     val cat = Category.of(options)
-    val portal by animateDpAsState(if (s.phase == Phase.RUNNING) 152.dp else 188.dp, tween(450), label = "portal")
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             TopBar(options, free, onOptions)
-            Spacer(Modifier.height(6.dp))
-            Portal(s.copy(z = if (free) options.zRoute else s.z), portal, onToggle)
-            Spacer(Modifier.height(8.dp))
+            // the crystal key is one size in every state (0.20.1), so nothing under it jumps
+            Spacer(Modifier.height(18.dp))
+            Portal(s.copy(z = if (free) options.zRoute else s.z), PORTAL, onToggle)
+            Spacer(Modifier.height(10.dp))
             Status(s, options, lists)
             if (s.phase == Phase.CONNECTING || s.phase == Phase.ERROR) {
                 Spacer(Modifier.height(12.dp))
                 Pipeline(s)
             }
             Spacer(Modifier.height(16.dp))
-            if (s.phase == Phase.RUNNING) {
-                InfoGrid(s, options.port)
-                Spacer(Modifier.height(14.dp))
-            }
             ProtoBar(options, free, onOptions)
+            Spacer(Modifier.height(10.dp))
+            StatsBar(s)
             Spacer(Modifier.height(18.dp))
             // a country can be picked while connected too (it switches at once), only not while stopping
-            Countries(cat, lists, options.zRoute, s.phase != Phase.STOPPING, s.phase == Phase.RUNNING, onPick = { ep ->
+            Countries(cat, lists, options.zRoute, s.phase != Phase.STOPPING, onPick = { ep ->
                 IpTest.pick(ctx, cat, ep)
                 if (!free) onConnectNow()
             }) { sheet = true }
@@ -131,6 +130,9 @@ internal fun Home(
         }
     }
 }
+
+/** The crystal connect key's size, the same idle and connected. */
+internal val PORTAL = 188.dp
 
 /** What each two-layer tunnel is, under its name in the ⋮ menu. */
 private val Transport.subtitle get() = when (this) { Transport.GOOL -> "WG داخل MASQUE"; Transport.MIM -> "MASQUE دولایه"; else -> "" }
@@ -180,7 +182,7 @@ private fun TopBar(options: Options, enabled: Boolean, onOptions: (Options) -> U
                             text = {
                                 Column {
                                     Text(t.title, style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = if (on) K.gold else K.champagne)
-                                    Text(t.subtitle, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Content), color = K.rose)
+                                    Text(rtl(t.subtitle), style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Rtl), color = K.rose)
                                 }
                             },
                             trailingIcon = { if (on) Icon(Ic.check, null, tint = K.gold, modifier = Modifier.size(16.dp)) },
@@ -259,28 +261,19 @@ private fun ProtoKey(
 
 /**
  * The 2–4 best countries of the active list as compact glass chips (flag, name, ping): a tap makes that
- * country's best server the one connect goes to. Over them «تست پینگ» measures the list again (a
- * counter and a spinner while it runs, a tap stops it); under them «انتخاب کشور / سرورها».
+ * country's best server the one connect goes to; under them «انتخاب کشور / سرورها».
  */
 @Composable
 private fun Countries(
-    cat: Category, lists: IpTest.State, z: Boolean, enabled: Boolean, connected: Boolean,
+    cat: Category, lists: IpTest.State, z: Boolean, enabled: Boolean,
     onPick: (String) -> Unit, onOpen: () -> Unit,
 ) {
-    val ctx = LocalContext.current
     val accent = if (z) K.z else K.gold
     val top = remember(lists.lists, cat) { IpTest.topCountries(lists.of(cat)) }
     val chosen = lists.selected[cat]
-    val ping by LivePing.state.collectAsState()
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("کشورها", style = T.strong.copy(fontSize = 14.sp), color = K.champagne, modifier = Modifier.weight(1f))
-            PingButton(ping, cat, accent, enabled = !lists.running) {
-                if (ping.running) LivePing.cancel()
-                else if (!LivePing.start(ctx, cat, null, connected)) LivePing.state.value.note.ifBlank { null }?.let {
-                    android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show()
-                }
-            }
         }
         Spacer(Modifier.height(10.dp))
         if (top.isEmpty()) {

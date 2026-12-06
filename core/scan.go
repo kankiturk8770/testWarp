@@ -58,6 +58,9 @@ type ScanReq struct {
 	// guard drops a key's handshakes that come faster.
 	Rate     float64 `json:"rate,omitempty"`
 	Adaptive bool    `json:"adaptive,omitempty"`
+	// GiveUp: a MASQUE scan ends early once this many targets in a row gave no answer (the rest of
+	// a /24 after its live head, 0.20.1); 0 asks every target
+	GiveUp int `json:"give_up,omitempty"`
 	// AWG: Amnezia's signature and junk packets before each WireGuard handshake (a disguised scan)
 	AWG *AWG `json:"awg,omitempty"`
 }
@@ -107,6 +110,8 @@ type scanPlan struct {
 	conc    int
 	budget  time.Duration
 	keep    int
+	// giveUp: a MASQUE scan ends once this many targets in a row (as they finish) gave no answer; 0 never
+	giveUp int
 }
 
 func planFor(mode string) scanPlan {
@@ -211,6 +216,7 @@ func Scan(ctx context.Context, r ScanReq) (ScanResult, error) {
 		p.wait = time.Duration(r.WaitMs) * time.Millisecond
 	}
 	p.tries = max(r.Tries, 1)
+	p.giveUp = max(r.GiveUp, 0)
 	ctx, cancel := context.WithTimeout(ctx, p.budget)
 	defer cancel()
 	count := &scanCount{shown: !r.Quiet}
@@ -570,6 +576,10 @@ func scanMasque(ctx context.Context, acc *Account, targets []netip.AddrPort, p s
 	}
 	var mu sync.Mutex
 	var hits []ScanHit
+	// silent: targets in a row (as they finish) that gave no answer; p.giveUp of them end the scan
+	ctx, giveUp := context.WithCancel(ctx)
+	defer giveUp()
+	silent := 0
 	gate := make(chan struct{}, max(p.conc, 1))
 	var wg sync.WaitGroup
 	for _, t := range targets {
@@ -601,10 +611,17 @@ func scanMasque(ctx context.Context, acc *Account, targets []netip.AddrPort, p s
 					count.answer()
 					mu.Lock()
 					hits = append(hits, ScanHit{Endpoint: t.String(), RTT: rtt})
+					silent = 0
 					mu.Unlock()
 					return
 				}
 			}
+			mu.Lock()
+			silent++
+			if p.giveUp > 0 && silent >= p.giveUp {
+				giveUp()
+			}
+			mu.Unlock()
 		}(t)
 	}
 	wg.Wait()

@@ -80,8 +80,8 @@ class PhaseThreeTest {
         st.drop(Category.H3, NetKind.WIFI, listOf("162.159.198.1:443", "162.159.198.3:8443"))
         assertEquals(listOf("162.159.198.2:443"), st.list(Category.H3, NetKind.WIFI).map { it.endpoint })
         assertTrue(st.reserve(Category.H3, NetKind.WIFI).isEmpty())
-        // the base addresses (.1–.32) of the pool come first, on every port
-        val first = EndpointPools.scanTargets(Route.PERSONAL, Proto.H3, fast = false, seedIp = "162.159.198.2", rnd = kotlin.random.Random(1)).take(32 * 7)
+        // the base addresses (.1–.32) of the pool come first, on every port (H2; H3's head is .1–.16)
+        val first = EndpointPools.scanTargets(Route.PERSONAL, Proto.H2, fast = false, seedIp = "162.159.198.2", rnd = kotlin.random.Random(1)).take(32 * 7)
         assertTrue(first.containsAll(EndpointPools.MASQUE_PORTS.map { "162.159.198.1:$it" }))
         assertTrue(first.containsAll(EndpointPools.MASQUE_PORTS.map { "162.159.198.32:$it" }))
         assertTrue(first.none { it.startsWith("162.159.198.33:") })

@@ -156,7 +156,7 @@ private fun copyWgConf(ctx: android.content.Context, o: Options, c: Category, en
     val spec = cafe.kankipro.warp.core.ConfExport.specFor(ctx, o, c)
     if (spec == null) { Toast.makeText(ctx, "اکانت این دسته نیست", Toast.LENGTH_SHORT).show(); return }
     copy(ctx, cafe.kankipro.warp.core.ConfExport.render(spec.wg, endpoint, spec.format, spec.dns))
-    Engine.note("config ${c.key}: ${spec.format.name.lowercase()} .conf of $endpoint copied")
+    Engine.note("config ${c.tag}: ${spec.format.name.lowercase()} .conf of $endpoint copied")
 }
 
 /**

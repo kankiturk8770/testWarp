@@ -105,6 +105,7 @@ type Status struct {
 	ExitIP   string `json:"exit_ip,omitempty"`
 	Colo     string `json:"colo,omitempty"`
 	Loc      string `json:"loc,omitempty"`
+	Warp     string `json:"warp,omitempty"` // the trace's warp= (on, plus, off)
 	RTT      int    `json:"rtt_ms,omitempty"`
 	Checks   int    `json:"checks,omitempty"`
 	Up       uint64 `json:"up"`
@@ -493,13 +494,32 @@ func (s *Session) run(dev Device, st *Stack) error {
 	return errors.New("unknown transport")
 }
 
+// hopBudget bounds the whole check of a new hop (every URL together), hopTry one URL: a gateway
+// that brings the tunnel up but carries no traffic is dropped in hopBudget, not URLs × VerifyWait.
+var (
+	hopBudget = 6 * time.Second
+	hopTry    = 4 * time.Second
+)
+
+// hopTrace is hopReady's real request: every URL within hopBudget, each at most hopTry (or
+// verifyWait seconds when that is shorter).
+func hopTrace(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error), urls []string, verifyWait int) (*Trace, error) {
+	try := hopTry
+	if w := time.Duration(verifyWait) * time.Second; w > 0 && w < try {
+		try = w
+	}
+	cctx, cancel := context.WithTimeout(ctx, hopBudget)
+	defer cancel()
+	return traceVia(cctx, dial, urls, try)
+}
+
 // hopReady checks a hop that just came up with a real request through the tunnel (main and
 // inner hops; the outer one is checked by its inner). False means: drop it, next gateway.
 func (s *Session) hopReady(ctx context.Context, role string) (*Trace, error) {
 	if role == "outer" || !*s.cfg.Verify {
 		return nil, nil
 	}
-	t, err := traceVia(ctx, s.stack.DialContext, s.cfg.VerifyURLs, time.Duration(s.cfg.VerifyWait)*time.Second)
+	t, err := hopTrace(ctx, s.stack.DialContext, s.cfg.VerifyURLs, s.cfg.VerifyWait)
 	if err != nil {
 		return nil, fmt.Errorf("no answer through the tunnel: %s", shortErr(err))
 	}
@@ -545,7 +565,7 @@ func (s *Session) noteTrace(t *Trace) {
 		return
 	}
 	s.set(func(x *Status) {
-		x.ExitIP, x.Colo, x.Loc, x.RTT = t.IP, t.Colo, t.Loc, t.RTT
+		x.ExitIP, x.Colo, x.Loc, x.Warp, x.RTT = t.IP, t.Colo, t.Loc, t.Warp, t.RTT
 		x.Checks++
 	})
 }

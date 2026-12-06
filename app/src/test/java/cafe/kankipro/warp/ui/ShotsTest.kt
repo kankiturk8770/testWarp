@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertCountEquals
@@ -135,8 +136,9 @@ class ShotsTest {
             startedAt = 0),
     )
 
-    /** Connected on AWG: one row of «متصل», the timer and «AWG · Full»; the ping card, traffic and the two addresses. */
+    /** Connected on AWG: one row of «متصل», the timer, «AWG · Full» and the flag; the slim stats bar (0.20.1), no big cards. */
     @Test fun runningAwg() {
+        cafe.kankipro.warp.core.Engine.setTraffic(cafe.kankipro.warp.core.Traffic(4_000_000, 9_000_000, 3_200, 12_700))
         shot(
             "3c-running-awg",
             ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.AMNEZIA, actual = "AWG · Full",
@@ -145,8 +147,21 @@ class ShotsTest {
         )
         rule.onNodeWithText("متصل").assertExists()
         rule.onNodeWithText("AWG · Full").assertExists()
-        rule.onNodeWithText("92").assertExists()
-        rule.onNodeWithText("آی‌پی خروجی").assertExists()
+        rule.onNodeWithText("92 ms").assertExists()
+        rule.onNodeWithText("12.4 KB/s", substring = true).assertExists()
+        rule.onNodeWithText("3.1 KB/s", substring = true).assertExists()
+        rule.onNodeWithContentDescription("آمار").assertExists()
+        // the exit and gateway card and the home ping button are gone
+        rule.onAllNodesWithText("آی‌پی خروجی").assertCountEquals(0)
+        rule.onAllNodesWithText("تست پینگ").assertCountEquals(0)
+        cafe.kankipro.warp.core.Engine.setTraffic(cafe.kankipro.warp.core.Traffic())
+    }
+
+    /** Idle: the same stats bar with «— ms» and «— KB/s», so the screen does not jump when it connects. */
+    @Test fun idleStats() {
+        shot("3d-idle-stats", ConnState())
+        rule.onNodeWithText("— ms").assertExists()
+        rule.onAllNodesWithText("— KB/s").assertCountEquals(2)
     }
 
     /** «تست پینگ» while it runs: the counter, a spinner, a tap stops it. */
@@ -221,6 +236,10 @@ class ShotsTest {
         }
         rule.onNodeWithText("افزودن دلخواه").assertExists()
         rule.onNodeWithText("خودکار").assertExists()
+        // «تست پینگ» lives here now, with «تست آی‌پی» and ×
+        rule.onNodeWithText("تست پینگ").assertExists()
+        rule.onNodeWithText("تست آی‌پی").assertExists()
+        rule.onNodeWithContentDescription("بستن").assertExists()
     }
 
     @Test fun addCustom() {
@@ -294,21 +313,22 @@ class ShotsTest {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val custom = cafe.kankipro.warp.core.DnsStore(cafe.kankipro.warp.core.SharedPrefsKv.of(ctx)).add("رادار گیم", "10.202.10.10", "10.202.10.11").getOrThrow()
         part("5e-dns-custom") { DnsCard(custom.id, bypass = true, enabled = true, privateDns = "hostname") {} }
-        // with the switch on, only this DNS's subnet goes around the tunnel
-        rule.onNodeWithText("10.202.0.0/16", substring = true).assertExists()
+        // the route is the «مسیر DNS» chip's alone (0.20.1): no second «Split · …» line here
+        rule.onAllNodesWithText("Split", substring = true).assertCountEquals(0)
+        rule.onNodeWithText(rtl("DNS دلخواه")).assertExists()
         rule.onNodeWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertExists()
     }
 
     @Test fun dnsShecanProTunnel() {
         part("5f-dns-shecan-pro") { DnsCard("shecan", bypass = false, enabled = true, privateDns = "off") {} }
         rule.onNodeWithText("شکن حرفه‌ای").assertExists()
-        rule.onNodeWithText("Tunnel · 0.0.0.0/0", substring = true).assertExists()
+        rule.onAllNodesWithText("Tunnel · 0.0.0.0/0", substring = true).assertCountEquals(0)
         rule.onAllNodesWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertCountEquals(0)
     }
 
     @Test fun dnsShecanProSplit() {
         part("5g-dns-shecan-split") { DnsCard("shecan", bypass = true, enabled = true, privateDns = "off") {} }
-        rule.onNodeWithText("Split", substring = true).assertExists()
+        rule.onAllNodesWithText("Split", substring = true).assertCountEquals(0)
         rule.onAllNodesWithText("Tunnel · 0.0.0.0/0", substring = true).assertCountEquals(0)
     }
 

@@ -43,7 +43,7 @@ object Probe {
      */
     fun fromStatus(st: Kanki.Status): Egress? =
         if (st.colo.isBlank() || st.exitIp.isBlank()) null
-        else Egress(st.exitIp, st.colo, st.loc, "", st.rttMs.toLong())
+        else Egress(st.exitIp, st.colo, st.loc, st.warp, st.rttMs.toLong())
 
     private fun once(port: Int, host: String, timeoutMs: Int): Egress? {
         Socket().use { raw ->

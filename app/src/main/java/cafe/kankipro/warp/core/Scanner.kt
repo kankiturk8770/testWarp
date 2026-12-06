@@ -47,6 +47,17 @@ object Scanner {
     const val MASQUE_ROUND_GAP_MS = 3000L
     /** About how many MASQUE handshakes stage 2 finishes a second (for the time left). */
     const val MASQUE_STAGE2_RATE = 4.0
+    /**
+     * The most MASQUE probes stage 2 sends a second (0.20.1): never faster than stage 1 ended up, and
+     * at most this (0.20.0 restarted at 40 after stage 1 had slowed to 8, and needed 70 retries).
+     */
+    const val MASQUE_STAGE2_MAX_RATE = 12.0
+    /** A quick HTTP/3 scan's 112 targets at once and at the top rate, so it ends in about 5 s. */
+    const val QUICK_H3_WORKERS = 64
+
+    /** Stage 2's rate for MASQUE after stage 1 ended at [stage1Rate] (0: unknown). */
+    fun masqueStage2Rate(stage1Rate: Double): Double =
+        if (stage1Rate > 0) minOf(stage1Rate, MASQUE_STAGE2_MAX_RATE) else MASQUE_STAGE2_MAX_RATE
 
     /**
      * Rows added by hand and never measured (samples 0) last; rows our core carried a request through

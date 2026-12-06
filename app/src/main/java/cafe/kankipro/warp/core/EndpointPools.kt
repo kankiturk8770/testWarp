@@ -145,6 +145,14 @@ object EndpointPools {
     const val QUICK_MASQUE_TAILS = 36
 
     /**
+     * HTTP/3 (0.20.1): only the head of a /24 answers (.1, .2 on the phone), so a quick scan is .1 to
+     * .[H3_HEAD_TAILS] × all seven ports (112 targets), and a full one asks the same head first, then
+     * the rest of the /24 until [H3_GIVE_UP] targets in a row gave no answer.
+     */
+    const val H3_HEAD_TAILS = 16
+    const val H3_GIVE_UP = 60
+
+    /**
      * How many WireGuard targets one scan sends, whatever number of /24s the user left on: the budget
      * is shared out evenly between them (0.19.0 sent 13 716 for one /24 and 1 016 for two).
      */
@@ -180,8 +188,9 @@ object EndpointPools {
     /**
      * Every target of one scan, on the ports of the pool that answered port discovery ([open]; none
      * known or none answered: every port of the pool):
-     *  - MASQUE (one /24, seven ports): full = all 254 addresses × every port, the account's
-     *    gateway ([seedIp]) first, then .1 to .[PRIORITY_TAILS]; quick = .1 to .[QUICK_MASQUE_TAILS] × every port;
+     *  - MASQUE (one /24, seven ports, never narrowed by [open]): full = all 254 addresses × every port, the account's
+     *    gateway ([seedIp]) first, then .1 to .[PRIORITY_TAILS] (H3: .[H3_HEAD_TAILS]); quick = .1 to
+     *    .[QUICK_MASQUE_TAILS] × every port (H3: .1 to .[H3_HEAD_TAILS], 112 targets);
      *  - WireGuard (any number of /24s): [FULL_WG_BUDGET] targets (quick: [QUICK_WG_BUDGET]) shared evenly
      *    between the /24s; inside each /24 every address is asked once before any is asked twice, the
      *    ports in turn ([EndpointPools.WG_PRIORITY] first). A quick scan uses the pool's quick ports.
@@ -191,28 +200,46 @@ object EndpointPools {
         scanTargets(pools(route, proto), proto, fast, seedIp, rnd, open)
 
     fun scanTargets(pools: List<Pool>, proto: Proto, fast: Boolean, seedIp: String?, rnd: Random, open: Collection<Int>? = null): List<String> {
-        val seed = seedIp?.trim()?.takeIf { it.isNotBlank() && runCatching { ipToLong(it) }.isSuccess }
         if (pools.isEmpty()) return emptyList()
+        val (head, rest) = scanParts(pools, proto, fast, seedIp, rnd, open)
+        return (head + rest).distinct()
+    }
+
+    /**
+     * [scanTargets] in two parts: (the head every scan asks whole, the rest). Only a full HTTP/3 scan
+     * has a rest that may end early ([H3_GIVE_UP]); for the others it is just the tail of the list.
+     * MASQUE never drops a port by port discovery ([open] narrows WireGuard only): a busy gateway
+     * may miss a probe or two, and 0.20.0 lost the healthy 8095 that way.
+     */
+    fun scanParts(pools: List<Pool>, proto: Proto, fast: Boolean, seedIp: String?, rnd: Random, open: Collection<Int>? = null): Pair<List<String>, List<String>> {
+        val seed = seedIp?.trim()?.takeIf { it.isNotBlank() && runCatching { ipToLong(it) }.isSuccess }
+        if (pools.isEmpty()) return emptyList<String>() to emptyList()
         val narrowed = pools.map { p ->
             val ports = if (fast) p.quickPorts else p.ports
-            val keep = open?.let { o -> ports.filter { it in o } }.orEmpty().ifEmpty { ports }
+            val keep = if (proto != Proto.WG) ports else open?.let { o -> ports.filter { it in o } }.orEmpty().ifEmpty { ports }
             Pool(p.cidr, keep)
         }
-        if (proto == Proto.WG) return wg(narrowed, fast, seed, rnd)
+        if (proto == Proto.WG) return wg(narrowed, fast, seed, rnd) to emptyList()
         val first = ArrayList<String>()
         val rest = ArrayList<List<String>>()
         for (pool in narrowed) {
-            val (head, tail) = masque(pool, fast, seed, rnd)
+            val (head, tail) = masque(pool, proto, fast, seed, rnd)
             first += head
             rest += tail
         }
-        return (first + interleave(rest)).distinct()
+        val h = first.distinct()
+        val seen = h.toSet()
+        return h to interleave(rest).distinct().filter { it !in seen }
     }
 
     /** One MASQUE pool: (the targets that go first, the rest). */
-    private fun masque(pool: Pool, fast: Boolean, seed: String?, rnd: Random): Pair<List<String>, List<String>> {
+    private fun masque(pool: Pool, proto: Proto, fast: Boolean, seed: String?, rnd: Random): Pair<List<String>, List<String>> {
         val own = listOfNotNull(seed?.takeIf { pool.contains(it) })
-        val tails = if (fast) QUICK_MASQUE_TAILS else PRIORITY_TAILS
+        val tails = when {
+            proto == Proto.H3 -> H3_HEAD_TAILS
+            fast -> QUICK_MASQUE_TAILS
+            else -> PRIORITY_TAILS
+        }
         val head = (own + pool.subnets.flatMap { sub -> (1..tails).map { "$sub.$it" } }).distinct().flatMap { ip -> pool.ports.map { "$ip:$it" } }
         if (fast) return head to emptyList()
         val seen = head.toSet()

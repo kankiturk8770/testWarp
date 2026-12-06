@@ -9,7 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import cafe.kankipro.warp.core.ConnState
 import cafe.kankipro.warp.core.Engine
@@ -30,12 +32,15 @@ class NarrowShotsTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val out = File(System.getProperty("user.dir") ?: ".", "build/shots").apply { mkdirs() }
 
-    private fun shot(name: String, tab: Tab, options: Options, state: ConnState = ConnState()) {
+    private fun shot(name: String, tab: Tab, options: Options, state: ConnState = ConnState(), act: () -> Unit = {}) {
         Engine.update { state }
         rule.mainClock.autoAdvance = false
         rule.setContent {
             KankiTheme { Box(Modifier.fillMaxSize().background(K.night)) { App(options, {}, {}, {}, initialTab = tab) } }
         }
+        rule.mainClock.advanceTimeBy(900)
+        rule.waitForIdle()
+        act()
         rule.mainClock.advanceTimeBy(900)
         rule.waitForIdle()
         val bmp = runCatching { rule.onRoot().captureToImage().asAndroidBitmap() }.getOrElse {
@@ -50,10 +55,15 @@ class NarrowShotsTest {
     @Test fun ipTest() = shot("9c-narrow-iptest", Tab.IPTEST, Options(transport = Transport.AMNEZIA))
     @Test fun settings() = shot("9d-narrow-settings", Tab.SETTINGS, Options())
 
-    /** Connected on 320dp: the status row, both cards of one height and the address card fit. */
+    /** Connected on 320dp: the status row with the flag and the slim stats bar fit (0.20.1). */
     @Test fun connected() = shot(
         "9e-narrow-connected", Tab.HOME, Options(transport = Transport.MASQUE_H3, z = true),
         ConnState(phase = cafe.kankipro.warp.core.Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H3, z = true,
             egress = cafe.kankipro.warp.core.Probe.Egress("104.28.212.71", "IST", "TR", "on", 74), gateway = "162.159.197.4:443", startedAt = 0),
     )
+
+    /** The server sheet on 320dp at its one height: «تست پینگ», «تست آی‌پی» and × in the top bar. */
+    @Test fun serverSheet() = shot("9f-narrow-sheet", Tab.HOME, Options(transport = Transport.AMNEZIA)) {
+        rule.onNodeWithText("انتخاب کشور / سرورها").performClick()
+    }
 }

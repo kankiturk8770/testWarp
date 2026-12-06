@@ -42,10 +42,10 @@ class ReleaseEighteenTwoTest {
         assertEquals(1778, t.size)
         assertEquals(254 * 7, t.toSet().size)
         for (p in EndpointPools.MASQUE_PORTS) assertEquals(254, t.count { it.endsWith(":$p") })
-        // assigned_endpoint first, then .1 to .32, every port of each
+        // assigned_endpoint first, then .1 to .16 (H3's head, 0.20.1), every port of each
         assertEquals(EndpointPools.MASQUE_PORTS.map { "162.159.197.77:$it" }, t.take(7))
-        val head = t.take(33 * 7)
-        assertEquals((listOf(77) + (1..32)).map { "162.159.197.$it" }.toSet(), ips(head))
+        val head = t.take(17 * 7)
+        assertEquals((listOf(77) + (1..16)).map { "162.159.197.$it" }.toSet(), ips(head))
         assertTrue(t.all { Category.Z_H3.allows(it) })
     }
 
@@ -83,9 +83,12 @@ class ReleaseEighteenTwoTest {
         assertEquals(EndpointPools.ZT_QUICK_PORTS.map { "162.159.193.10:$it" }, z.take(4))
 
         val zh3 = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.H3, fast = true, seedIp = null, rnd = Random(7))
-        assertEquals(36 * 7, zh3.size) // 252 probes: .1 to .36 on all seven ports
-        assertEquals((1..36).map { "162.159.197.$it" }.toSet(), ips(zh3))
-        for (p in EndpointPools.MASQUE_PORTS) assertEquals(36, zh3.count { it.endsWith(":$p") })
+        assertEquals(16 * 7, zh3.size) // 0.20.1: 112 probes, .1 to .16 on all seven ports
+        assertEquals((1..16).map { "162.159.197.$it" }.toSet(), ips(zh3))
+        for (p in EndpointPools.MASQUE_PORTS) assertEquals(16, zh3.count { it.endsWith(":$p") })
+        // H2 keeps .1 to .36
+        val zh2 = EndpointPools.scanTargets(Route.ZERO_TRUST, Proto.H2, fast = true, seedIp = null, rnd = Random(7))
+        assertEquals(36 * 7, zh2.size)
 
         val wg = EndpointPools.scanTargets(Route.PERSONAL, Proto.WG, fast = true, rnd = Random(8))
         assertEquals(EndpointPools.WG_PORTS.toSet(), ports(wg))

@@ -131,7 +131,10 @@ class CoreTest {
 
     /** 0.20.0: short technical tags, no «آشغال» / «بی‌پوشش». */
     @Test fun kankiDetailIsAShortTechnicalTag() {
-        assertEquals("Gool · MASQUE HTTP/3 → WG", Kanki.persian("Gool · MASQUE HTTP/3 → WireGuard plain"))
+        assertEquals("Gool", Kanki.persian("Gool · MASQUE HTTP/3 → WireGuard plain"))
+        assertEquals("MiM", Kanki.persian("MASQUE in MASQUE · MASQUE HTTP/2 → MASQUE HTTP/3"))
+        assertEquals("M-H2", Kanki.persian("MASQUE HTTP/2"))
+        assertEquals("M-H3", Kanki.persian("MASQUE HTTP/3"))
         assertEquals("AWG · Full", Kanki.persian("Amnezia · full disguise"))
         assertEquals("AWG · Lite", Kanki.persian("Amnezia · junk only"))
         for (d in listOf("Amnezia · full disguise", "Amnezia · junk only", "WireGuard + junk", "WireGuard plain")) {

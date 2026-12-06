@@ -143,6 +143,8 @@ object Kanki {
         val code: String = "", val english: String = "",
         /** The round trip of the core's last real request through the tunnel, and how many it has made. */
         val rttMs: Int = 0, val checks: Int = 0,
+        /** The trace's warp= (on, plus) from the core's own check. */
+        val warp: String = "",
     ) {
         val ready: Boolean get() = state == "ready"
         val ended: Boolean get() = state == "failed" || state == "stopped"
@@ -154,7 +156,7 @@ object Kanki {
             // the short Persian reason when the core has one, the English one in brackets for the log
             j.optString("error_fa").ifBlank { j.optString("error") }, j.optLong("up"), j.optLong("down"), j.optInt("connects"),
             j.optString("colo"), j.optString("loc"), j.optString("exit_ip"), j.optString("level"),
-            j.optString("code"), j.optString("error"), j.optInt("rtt_ms"), j.optInt("checks"))
+            j.optString("code"), j.optString("error"), j.optInt("rtt_ms"), j.optInt("checks"), j.optString("warp"))
     }.getOrElse { Status("stopped", "", "", "", it.message.orEmpty(), 0, 0, 0, code = Err.CORE_ERROR, english = it.message.orEmpty()) }
 
     /** The status's failure as code and English detail, or null when there is none. */
@@ -207,13 +209,21 @@ object Kanki {
         Engine.coreLines(raw.lineSequence().map { it.trimEnd() }.filter { it.isNotBlank() }.toList())
     }
 
-    /** The core's «what carries the traffic» line, said in Persian. */
-    fun persian(detail: String): String = detail
-        .replace("MASQUE in MASQUE", "MASQUE در MASQUE")
-        .replace("Amnezia · full disguise", "AWG · Full")
-        .replace("Amnezia · junk only", "AWG · Lite")
-        .replace("WireGuard + junk", "WG · Lite")
-        .replace("WireGuard plain", "WG")
+    /**
+     * The core's «what carries the traffic» line as a short technical tag (0.20.1): a two-layer tunnel
+     * is just its name (Gool, MiM), MASQUE is M-H3 / M-H2; WarpService adds « · Z-Core» on route Z.
+     */
+    fun persian(detail: String): String = when {
+        detail.startsWith("Gool") -> "Gool"
+        detail.startsWith("MASQUE in MASQUE") -> "MiM"
+        else -> detail
+            .replace("MASQUE HTTP/3", "M-H3")
+            .replace("MASQUE HTTP/2", "M-H2")
+            .replace("Amnezia · full disguise", "AWG · Full")
+            .replace("Amnezia · junk only", "AWG · Lite")
+            .replace("WireGuard + junk", "WG · Lite")
+            .replace("WireGuard plain", "WG")
+    }
 
     fun version(): String? = runCatching {
         if (!available()) null else Native.kankiVersion()?.let { JSONObject(it).optString("version").ifBlank { null } }
@@ -425,7 +435,7 @@ object Kanki {
             val dead = batch.map { it.endpoint }.filter { it !in rtt }
             store.demote(cat, n, dead)
             tried += dead
-            Engine.note("kanki peers: ${cat.key} batch ${i + 1}: ${rtt.size} of ${batch.size} live" + (if (batch.any { it.source == Failover.Source.RESERVE }) " (reserve)" else ""))
+            Engine.note("kanki peers: ${cat.tag} batch ${i + 1}: ${rtt.size} of ${batch.size} live" + (if (batch.any { it.source == Failover.Source.RESERVE }) " (reserve)" else ""))
             if (live.isNotEmpty()) break
         }
         out += live
@@ -436,7 +446,7 @@ object Kanki {
                 val targets = instantTargets(cat, account(ctx, file)?.endpoint)
                 val rtt = Failover.probeLive(ctx, proto, file, targets, disguise)
                 out += rtt.entries.sortedBy { it.value }.map { it.key }.take(Failover.TO_CORE)
-                Engine.note("kanki peers: ${cat.key} empty list, instant test: ${rtt.size} of ${targets.size} answered")
+                Engine.note("kanki peers: ${cat.tag} empty list, instant test: ${rtt.size} of ${targets.size} answered")
             }
             if (out.isEmpty()) {
                 onScan()
@@ -447,7 +457,7 @@ object Kanki {
         }
         val before = out.size
         out.retainAll { it == picked || cat.allows(it) }
-        if (out.size < before) Engine.note("kanki peers: ${before - out.size} outside the ${cat.key} pool dropped")
+        if (out.size < before) Engine.note("kanki peers: ${before - out.size} outside the ${cat.tag} pool dropped")
         Engine.note("kanki peers: ${out.size}${if (picked != null) " (picked $picked first)" else ""}${if (scanned) " (after a quick scan)" else " from the saved lists, no scan"}")
         val peers = out.take(10).toList()
         lastWalk = Walk(peers, cat, tried, scanned, picked)
@@ -571,6 +581,8 @@ object Kanki {
         val waitMs: Int, val tries: Int = 1, val rate: Double = 0.0, val adaptive: Boolean = false, val concurrency: Int = 0,
         /** a visible scan (progress, log, «توقف»); else quiet, and [stoppable] lets «توقف» still end it */
         val visible: Boolean = false, val stoppable: Boolean = false,
+        /** MASQUE: end the batch once this many targets in a row gave no answer (0: ask every one) */
+        val giveUp: Int = 0,
     )
 
     /**
@@ -602,6 +614,7 @@ object Kanki {
             .put("wait_ms", pace.waitMs).put("tries", pace.tries).put("keep", targets.size)
             .put("budget", budget).put("rate", rate).put("adaptive", pace.adaptive)
         if (pace.concurrency > 0) req.put("concurrency", pace.concurrency)
+        if (pace.giveUp > 0) req.put("give_up", pace.giveUp)
         if (!pace.visible) req.put("quiet", true).put("stoppable", pace.stoppable)
         awg?.let { req.put("awg", it) }
         return req

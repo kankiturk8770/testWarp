@@ -131,7 +131,7 @@ object LivePing {
                 _state.update { it.copy(total = it.total + plan.reserve.size) }
                 probeAll(plan.reserve, connected, prober) { asked, got -> store.refreshPings(c, n, asked, got); IpTest.load(ctx) }
             }
-            Engine.note("ping test ${c.key}${country?.let { " $it" } ?: ""}: ${_state.value.alive} of ${_state.value.done} answered")
+            Engine.note("ping test ${c.tag}${country?.let { " $it" } ?: ""}: ${_state.value.alive} of ${_state.value.done} answered")
         } finally {
             _state.update { it.copy(running = false) }
         }

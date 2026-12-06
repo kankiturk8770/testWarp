@@ -177,6 +177,12 @@ internal fun Status(s: ConnState, options: Options, lists: IpTest.State) {
                 Text(clock(((now - s.startedAt) / 1000).coerceAtLeast(0)), style = T.mono.copy(fontSize = 18.sp), color = K.champagne)
                 Spacer(Modifier.width(10.dp))
                 Capsule(shortTag(s), if (s.z) K.z else K.gold)
+                // where the traffic leaves, compact: the flag (or the colo when the country is unknown)
+                s.egress?.colo?.takeIf { it.isNotBlank() }?.let { c ->
+                    Spacer(Modifier.width(6.dp))
+                    Text(flag(Colos.country(c.uppercase())) ?: c.uppercase(), style = T.strong.copy(fontSize = 15.sp, textDirection = TextDirection.Ltr),
+                        color = K.champagne, maxLines = 1)
+                }
             }
         }
         Phase.CONNECTING, Phase.STOPPING -> {
@@ -218,7 +224,7 @@ internal fun shortTag(s: ConnState): String {
         "AWG · Full" in a -> "AWG · Full"
         "AWG · Lite" in a -> "AWG · Lite"
         "Gool" in a || s.transport == cafe.kankipro.warp.core.Transport.GOOL -> "Gool"
-        "MASQUE در MASQUE" in a || s.transport == cafe.kankipro.warp.core.Transport.MIM -> "MiM"
+        "MiM" in a || s.transport == cafe.kankipro.warp.core.Transport.MIM -> "MiM"
         else -> s.transport?.short ?: "—"
     }
     return base + if (s.z) " · Z-Core" else ""
@@ -285,84 +291,48 @@ internal fun Pipeline(s: ConnState) {
 }
 
 /**
- * Connected: two cards of one height (the ping, which a tap measures again through the tunnel, with
- * the city; the traffic), then one slim card with the exit address and the gateway, each copied on tap.
+ * The slim stats bar under the protocol keys (0.20.1), the same in every state so the screen never
+ * jumps: three equal columns with fine dividers: the ping (a dot in its colour and the number, kept up to
+ * date by the core's own health check through the tunnel), the download (emerald ↓) and upload (blue ↑)
+ * rates. Not connected: «— ms» and «— KB/s».
  */
 @Composable
-internal fun InfoGrid(s: ConnState, port: Int = Options().port) {
+internal fun StatsBar(s: ConnState) {
     val t by Engine.traffic.collectAsState()
-    val ctx = LocalContext.current
-    val e = s.egress
-    val scope = rememberCoroutineScope()
-    var measuring by remember { mutableStateOf(false) }
-    val spin by rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "r")
-    val ping = e?.pingMs?.toInt()
-    val shown by androidx.compose.animation.core.animateFloatAsState(if (measuring) 0.35f else 1f, tween(300), label = "fade")
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GlassCard(Modifier.weight(1f).fillMaxHeight().clip(CardShape).clickable(enabled = !measuring) {
-                measuring = true
-                scope.launch { try { cafe.kankipro.warp.core.LivePing.tunnel(port) } finally { measuring = false } }
-            }.semantics { contentDescription = "پینگ" }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("پینگ", style = T.small.copy(fontSize = 11.sp), color = K.rose, modifier = Modifier.weight(1f))
-                    Icon(Ic.refresh, "سنجش دوباره", tint = K.rose, modifier = Modifier.size(15.dp).rotate(if (measuring) spin else 0f))
-                }
-                Spacer(Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.alpha(shown)) {
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(ping?.toString() ?: "—", style = T.mono.copy(fontSize = 26.sp), color = pingColor(ping))
-                            if (ping != null) Text(" ms", style = T.small.copy(textDirection = TextDirection.Ltr), color = K.rose, modifier = Modifier.padding(bottom = 4.dp))
-                        }
-                    }
-                }
-                Text(destination(e?.colo, null).ifBlank { "—" }, style = T.small, color = K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            GlassCard(Modifier.weight(1f).fillMaxHeight()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("ترافیک", style = T.small.copy(fontSize = 11.sp), color = K.rose, modifier = Modifier.weight(1f))
-                    Text(bytes(t.down + t.up), style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose)
-                }
-                Spacer(Modifier.height(4.dp))
-                Rate("↓", t.downRate, K.ok)
-                Rate("↑", t.upRate, K.gold)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        GlassCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
-                Copyable(Modifier.weight(1f), "آی‌پی خروجی", e?.ip, ctx)
-                Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 8.dp).background(K.wineLine))
-                Copyable(Modifier.weight(1f), "دروازه", s.gateway.ifBlank { null }, ctx)
-            }
+    val on = s.phase == Phase.RUNNING
+    val ping = s.egress?.pingMs?.toInt()?.takeIf { on && it > 0 }
+    GlassCard(Modifier.fillMaxWidth().height(60.dp).semantics { contentDescription = "آمار" }, padding = PaddingValues(vertical = 8.dp)) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            Stat(Modifier.weight(1f), "پینگ", {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(if (ping != null) pingColor(ping) else K.rose.copy(alpha = 0.5f)))
+                Spacer(Modifier.width(6.dp))
+            }, if (ping != null) "$ping ms" else "— ms", if (ping != null) pingColor(ping) else K.rose)
+            Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 6.dp).background(K.wineLine))
+            Stat(Modifier.weight(1f), "دانلود", { Arrow("↓", K.ok) }, if (on) "${bytes(t.downRate)}/s" else "— KB/s", if (on) K.champagne else K.rose)
+            Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 6.dp).background(K.wineLine))
+            Stat(Modifier.weight(1f), "آپلود", { Arrow("↑", K.gold) }, if (on) "${bytes(t.upRate)}/s" else "— KB/s", if (on) K.champagne else K.rose)
         }
     }
 }
 
 @Composable
-private fun Rate(arrow: String, rate: Long, color: Color) {
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(arrow, style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = color)
-            Spacer(Modifier.width(6.dp))
-            Text("${bytes(rate)}/s", style = T.mono.copy(fontSize = 14.sp), color = K.champagne, maxLines = 1)
-        }
-    }
+private fun Arrow(arrow: String, color: Color) {
+    Text(arrow, style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = color)
+    Spacer(Modifier.width(4.dp))
 }
 
+/** One column of [StatsBar]: its caption, then the sign and the value on one left-to-right line. */
 @Composable
-private fun Copyable(modifier: Modifier, label: String, value: String?, ctx: Context) {
-    Row(
-        modifier.clip(RowShape).clickable(enabled = value != null) { copy(ctx, value.orEmpty()) }.padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = T.small.copy(fontSize = 11.sp), color = K.rose)
-            Text(value ?: "—", style = T.mono.copy(fontSize = 13.sp), color = K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth())
+private fun Stat(modifier: Modifier, caption: String, sign: @Composable () -> Unit, value: String, color: Color) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(caption, style = T.small.copy(fontSize = 10.sp), color = K.rose, maxLines = 1)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                sign()
+                Text(value, style = T.mono.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr), color = color, maxLines = 1,
+                    overflow = TextOverflow.Clip)
+            }
         }
-        if (value != null) { Spacer(Modifier.width(8.dp)); Icon(Ic.copy, "کپی", tint = K.rose, modifier = Modifier.size(15.dp)) }
     }
 }
 
@@ -492,9 +462,9 @@ private fun LogScreen(options: Options) {
                     Text("—", style = T.body, color = K.rose)
                 }
                 items(lines) { l ->
-                    // a Persian line reads right to left, an English one left to right: each by its own first letter
+                    // every line left to right (the time first); a Persian message sits in its own isolate (highlight)
                     Text(highlight(l), style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp,
-                        textDirection = TextDirection.Content), modifier = Modifier.fillMaxWidth())
+                        textDirection = TextDirection.Ltr), modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -541,14 +511,23 @@ fun highlight(line: String): AnnotatedString = buildAnnotatedString {
         withStyle(SpanStyle(color = K.ash)) { append(time.value) }
         from = time.range.last + 1
     }
+    // the rest of the line in one isolate (FSI … PDI): the time stays on the left of a left-to-right line, and
+    // a Persian message inside keeps its own right-to-left order instead of being turned around (0.20.1)
+    val rtlText = RTL_CHAR.containsMatchIn(line.substring(from))
+    if (rtlText) append(FSI)
     var i = from
     for (m in ADDR.findAll(line, from)) {
         withStyle(SpanStyle(color = base)) { append(line.substring(i, m.range.first)) }
-        withStyle(SpanStyle(color = K.gold)) { append(m.value) }
+        withStyle(SpanStyle(color = K.gold)) { append(if (rtlText) ltr(m.value) else m.value) }
         i = m.range.last + 1
     }
     withStyle(SpanStyle(color = base)) { append(line.substring(i)) }
+    if (rtlText) append(PDI)
 }
+
+private const val FSI = "\u2068"
+private const val PDI = "\u2069"
+private val RTL_CHAR = Regex("[\\u0600-\\u06FF]")
 
 // ----------------------------------------------------------------- text
 

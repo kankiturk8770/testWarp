@@ -326,3 +326,33 @@ func TestCancelScanReachesStoppableOnly(t *testing.T) {
 		t.Fatalf("a connection's probe was cut after %s", d)
 	}
 }
+
+// 0.20.1: a MASQUE scan of a /24 whose live gateways are at its head ends once give_up targets in a
+// row gave no answer, and still keeps the answer it had.
+func TestScanMasqueGivesUpAfterSilentRun(t *testing.T) {
+	far := farStack(t)
+	addr, pemKey := h3Server(t, far)
+	dir := t.TempDir()
+	masqueAccount(t, dir, "masque.json", pemKey)
+	targets := []string{addr.String()}
+	for p := 20000; p < 20200; p++ {
+		targets = append(targets, netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), uint16(p)).String())
+	}
+	res, err := Scan(context.Background(), ScanReq{Kind: "h3", Accounts: dir, Only: true, Quiet: true, Targets: targets,
+		WaitMs: 150, Tries: 1, Concurrency: 4, Keep: len(targets), Budget: 30, Rate: 200, GiveUp: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].Endpoint != addr.String() {
+		t.Fatalf("hits %+v", res.Hits)
+	}
+	if res.Sent > 40 {
+		t.Fatalf("sent %d of %d: did not give up after 12 silent in a row", res.Sent, len(targets))
+	}
+	// without give_up every target is asked
+	res, _ = Scan(context.Background(), ScanReq{Kind: "h3", Accounts: dir, Only: true, Quiet: true, Targets: targets[:30],
+		WaitMs: 150, Tries: 1, Concurrency: 8, Keep: 30, Budget: 30, Rate: 200})
+	if res.Sent != 30 {
+		t.Fatalf("sent %d of 30 without give_up", res.Sent)
+	}
+}
