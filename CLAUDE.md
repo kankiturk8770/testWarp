@@ -42,6 +42,10 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-06 — بازسازی ریشه‌ای روی 0.19.0 (برنچ `ccr-e5ed97ee-a03gy4`، **بی bump نسخه، به main نرفته، ریلیز نشده**، به خواست صاحب پروژه):
+  اسکن کامل در Go (`Kanki.batch` یک تماس برای هر دسته، `kanki_scan_progress`، `Scanner.rounds`)، کشف پورت (`EndpointPools.discoveryTargets`) و بودجه‌ی `FULL_WG_BUDGET`/`QUICK_WG_BUDGET`،
+  `Category.Z_H2`، `Kanki.instantTargets`، `SecretBox` (Keystore؛ در تست `SecretBox.key`)، `JoinDialog`، `WarpService.startOf` (Always-on)، `CrashLog.flush` (نوشتن در نخ جدا).
+  **قانون:** `WgHello`/`Crypto`/`H2Scan` دیگر نیست؛ پروب‌ها فقط در هسته. تست: ۱۷۹ سبز + Go `-race`. **بعدی:** بازطراحی UI/UX (پرامپت بعدی صاحب پروژه).
 - 2026-12-06 — نسخه‌ی 0.19.0 (روی 0.18.5 برنچ `ccr-7c39899c-zhm1cl`، برنچ کاری `ccr-74642214-afwfky`؛ صاحب پروژه برنچ `ccr-0f2692c1-dh3wr8` را گفته بود که 0.18.4 است):
   دوگانگی عادی/گیمر کامل حذف (`ConnState.z`، `ErrScope(transport, z)`، یک `ACTION_START` با `EXTRA_RESTART`، `Options.z`/`zRoute`، `Z_TRANSPORTS`، مهاجرت `gamer`/`gameZ` در `Options.fromJson`).
   UI: `ui/Home.kt` (`TopBar`، `ProtoBar`، چیپ کشورها با `IpTest.topCountries`)، `ServerSheet` تازه با `AddCustom` (`CustomServer`، `EndpointStore.custom_`)، `IpTestScreen` با هفت دکمه و `RangeBody` (`EndpointStore.ranges_`، فقط رنج‌های روشن به `coreScan`)، `K.z`/`K.zLight`.
