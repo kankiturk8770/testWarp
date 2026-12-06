@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // A small ring of log lines the app drains every second. Lines carry the local time
@@ -34,6 +35,20 @@ func DrainLog() string {
 		return ""
 	}
 	out := strings.Join(logRing.lines, "\n")
+	// the old lines' strings are let go (the backing array stays for the next ones)
+	clear(logRing.lines)
 	logRing.lines = logRing.lines[:0]
 	return out
+}
+
+// clip cuts s to at most n bytes without splitting a character, with «…» when it was cut.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }

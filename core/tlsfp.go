@@ -60,6 +60,20 @@ func (p *TLSPrint) helloID() (utls.ClientHelloID, bool) {
 // ClientHello behind the public name.
 func tlsClient(ctx context.Context, raw net.Conn, cfg *tls.Config, p *TLSPrint, echList []byte) (net.Conn, string, error) {
 	id, parrot := p.helloID()
+	var spec *utls.ClientHelloSpec
+	if parrot && id != utls.HelloRandomizedALPN {
+		spec = echSpec(id, echList != nil)
+		if spec == nil {
+			// a profile with no slot for the real ECH would send the hello in the clear
+			parrot = false
+		}
+	} else if parrot && echList != nil {
+		// a random hello may lack the ECH slot: Chrome's always has it
+		id, spec = utls.HelloChrome_133, echSpec(utls.HelloChrome_133, true)
+		if spec == nil {
+			parrot = false
+		}
+	}
 	if !parrot {
 		c := cfg.Clone()
 		if echList != nil {
@@ -76,18 +90,14 @@ func tlsClient(ctx context.Context, raw net.Conn, cfg *tls.Config, p *TLSPrint, 
 		uc.EncryptedClientHelloConfigList = echList
 	}
 	var u *utls.UConn
-	if id == utls.HelloRandomizedALPN {
+	if spec == nil {
 		u = utls.UClient(raw, uc, id)
 	} else {
-		spec, err := utls.UTLSIdToSpec(id)
-		if err != nil {
-			return nil, "", err
-		}
-		if err := shapeSpec(&spec, cfg.NextProtos, p, echList != nil); err != nil {
+		if err := shapeSpec(spec, cfg.NextProtos, p, echList != nil); err != nil {
 			return nil, "", err
 		}
 		u = utls.UClient(raw, uc, utls.HelloCustom)
-		if err := u.ApplyPreset(&spec); err != nil {
+		if err := u.ApplyPreset(spec); err != nil {
 			return nil, "", fmt.Errorf("tls fingerprint: %w", err)
 		}
 	}
@@ -95,6 +105,30 @@ func tlsClient(ctx context.Context, raw net.Conn, cfg *tls.Config, p *TLSPrint, 
 		return nil, "", err
 	}
 	return u, u.ConnectionState().NegotiatedProtocol, nil
+}
+
+// echSpec is the profile's hello; with real ECH keys it must carry the ECH extension, else
+// Chrome's (which does) stands in, and nil means no profile can (Go's own handshake then).
+func echSpec(id utls.ClientHelloID, realECH bool) *utls.ClientHelloSpec {
+	for _, try := range []utls.ClientHelloID{id, utls.HelloChrome_133} {
+		spec, err := utls.UTLSIdToSpec(try)
+		if err != nil {
+			continue
+		}
+		if !realECH || hasECHSlot(&spec) {
+			return &spec
+		}
+	}
+	return nil
+}
+
+func hasECHSlot(s *utls.ClientHelloSpec) bool {
+	for _, e := range s.Extensions {
+		if _, ok := e.(*utls.GREASEEncryptedClientHelloExtension); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func toUTLS(c *tls.Config) *utls.Config {

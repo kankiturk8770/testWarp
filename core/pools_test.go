@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"net/netip"
 	"testing"
 )
@@ -37,7 +38,7 @@ func TestScanTargetsStayInTheirPool(t *testing.T) {
 		r := ScanReq{Kind: c.kind, Prefixes: c.prefixes, Ports: c.ports,
 			// another pool's addresses handed in by mistake are dropped
 			Targets: []string{"162.159.199.1:443", "162.159.204.1:2408", "162.159.193.5:2408", "162.159.198.7:443", "188.114.100.1:2408"}}
-		got, err := scanTargets(r, 600)
+		got, err := scanTargets(context.Background(), r, 600)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +59,7 @@ func TestScanTargetsStayInTheirPool(t *testing.T) {
 		}
 	}
 	// MASQUE H2 uses the pool's seven ports, given or not (H2 answers on 4443 too)
-	h2, _ := scanTargets(ScanReq{Kind: "h2", Prefixes: ScanPrefixesMasque, Ports: ScanPortsMasque}, 400)
+	h2, _ := scanTargets(context.Background(), ScanReq{Kind: "h2", Prefixes: ScanPrefixesMasque, Ports: ScanPortsMasque}, 400)
 	seen := map[uint16]bool{}
 	for _, a := range h2 {
 		seen[a.Port()] = true
@@ -66,7 +67,7 @@ func TestScanTargetsStayInTheirPool(t *testing.T) {
 	if len(seen) < 2 {
 		t.Fatalf("h2 with ports given: only %v", seen)
 	}
-	h2d, _ := scanTargets(ScanReq{Kind: "h2"}, 300)
+	h2d, _ := scanTargets(context.Background(), ScanReq{Kind: "h2"}, 300)
 	seenD := map[uint16]bool{}
 	for _, a := range h2d {
 		if !portIn(a.Port(), ScanPortsMasque) {

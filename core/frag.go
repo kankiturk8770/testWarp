@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
@@ -83,8 +84,27 @@ func between(lo, hi int) int {
 
 type fragConn struct {
 	net.Conn
-	f    Frag
+	f Frag
+	// ctx ends the pauses between the pieces (a session that stops does not wait them out)
+	ctx  context.Context
 	done bool
+}
+
+func newFragConn(ctx context.Context, c net.Conn, f Frag) *fragConn {
+	return &fragConn{Conn: c, f: f, ctx: ctx}
+}
+
+// pause waits between two pieces; false when the connection's context ended.
+func (c *fragConn) pause() bool {
+	d := between(c.f.DelayLo, c.f.DelayHi)
+	if d <= 0 {
+		return true
+	}
+	if c.ctx == nil {
+		time.Sleep(time.Duration(d) * time.Millisecond)
+		return true
+	}
+	return waitCtx(c.ctx, time.Duration(d)*time.Millisecond)
 }
 
 func (c *fragConn) Write(b []byte) (int, error) {
@@ -109,10 +129,8 @@ func (c *fragConn) Write(b []byte) (int, error) {
 				if _, err := c.Conn.Write(r); err != nil {
 					return 0, err
 				}
-				if i < len(recs)-1 {
-					if d := between(c.f.DelayLo, c.f.DelayHi); d > 0 {
-						time.Sleep(time.Duration(d) * time.Millisecond)
-					}
+				if i < len(recs)-1 && !c.pause() {
+					return 0, c.ctx.Err()
 				}
 			}
 			return len(b), nil
@@ -129,10 +147,8 @@ func (c *fragConn) Write(b []byte) (int, error) {
 		if err != nil {
 			return sent, err
 		}
-		if sent < len(b) {
-			if d := between(c.f.DelayLo, c.f.DelayHi); d > 0 {
-				time.Sleep(time.Duration(d) * time.Millisecond)
-			}
+		if sent < len(b) && !c.pause() {
+			return sent, c.ctx.Err()
 		}
 	}
 	return sent, nil

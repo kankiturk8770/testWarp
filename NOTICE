@@ -4,7 +4,8 @@ Since 0.17.0 it carries no other core (Aether, with its hev-socks5-tunnel, and P
 Our own core, libkanki.so (the Go module in core/, written for this app), links these libraries:
   * connect-ip-go by Diniboy1123 — https://github.com/Diniboy1123/connect-ip-go (MIT)
   * quic-go and qpack — https://github.com/quic-go (MIT)
-  * amneziawg-go by Amnezia — https://github.com/amnezia-vpn/amneziawg-go (MIT)
+  * amneziawg-go by Amnezia — https://github.com/amnezia-vpn/amneziawg-go (MIT); a copy of v1.0.4
+    with one data-race fix is in core/third_party/amneziawg-go (see KANKI.md there)
   * gVisor netstack by Google — https://github.com/google/gvisor (Apache-2.0)
   * golang.org/x/net, x/crypto, x/sys, x/text, x/time, x/exp by the Go Authors (BSD-3-Clause)
   * httpsfv by Kévin Dunglas (BSD-3-Clause), uritemplate by Hiroki Kumazaki (BSD-3-Clause),

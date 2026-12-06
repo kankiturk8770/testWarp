@@ -41,8 +41,12 @@ func (e *TeamAuthError) Error() string {
 
 // accessDo sends one request to a team's Access host; tests point it at a local server.
 var accessDo = func(ctx context.Context, host string, req *http.Request) (*http.Response, []byte, error) {
-	o := currentAPIOpts()
-	return httpsDo(ctx, httpsTarget{Host: host, Print: o.Print, Frag: o.Frag, Dial: apiDialFrom(ctx)}, req, 256<<10)
+	o := apiOptsOf(ctx)
+	t := httpsTarget{Host: host, Print: o.Print, Frag: o.Frag, Dial: o.Dial}
+	if o.ECH {
+		t.ECH = echConfigs(ctx, o.From, o.Dial)
+	}
+	return httpsDo(ctx, t, req, 256<<10)
 }
 
 // TeamName is the team as Access names its host: lower case, no scheme, no .cloudflareaccess.com.
@@ -120,6 +124,11 @@ func TeamTokenFromService(ctx context.Context, team, clientID, secret string) (s
 		if tok := tokenFromLocation(loc); tok != "" {
 			return tok, nil
 		}
+		// a page that hands the token over in its body: the WARP link first (any other token= on
+		// the page, a script's say, is only a last resort)
+		if tok := tokenFromLocation(warpLink(string(body))); tok != "" {
+			return tok, nil
+		}
 		if tok := tokenFromLocation(string(body)); tok != "" {
 			return tok, nil
 		}
@@ -141,7 +150,8 @@ func TeamTokenFromService(ctx context.Context, team, clientID, secret string) (s
 				}
 				return "", &TeamAuthError{Code: CodeTeamAuthRejected, Status: rsp.StatusCode, Detail: loginReason(u)}
 			}
-			path = u.RequestURI()
+			// a relative redirect is read against the page that sent it
+			path = req.URL.ResolveReference(u).RequestURI()
 			continue
 		case rsp.StatusCode == http.StatusUnauthorized || rsp.StatusCode == http.StatusForbidden:
 			return "", &TeamAuthError{Code: CodeTeamAuthRejected, Status: rsp.StatusCode, Detail: "Access refused the service token: " + snippet(body)}
@@ -187,6 +197,24 @@ func accessMeta(jwt string) map[string]any {
 	return m
 }
 
+// warpLink is the com.cloudflare.warp:// link in a page that carries a token, or "".
+func warpLink(page string) string {
+	for rest := page; ; {
+		i := strings.Index(rest, "com.cloudflare.warp://")
+		if i < 0 {
+			return ""
+		}
+		link := rest[i:]
+		if j := strings.IndexAny(link, "\"' <>\n"); j >= 0 {
+			link = link[:j]
+		}
+		if strings.Contains(link, "token=") {
+			return link
+		}
+		rest = rest[i+len("com.cloudflare.warp://"):]
+	}
+}
+
 // tokenFromLocation finds token=… in a redirect such as com.cloudflare.warp://…/auth?token=…
 func tokenFromLocation(s string) string {
 	i := strings.Index(s, "token=")
@@ -210,17 +238,11 @@ func shortLocation(s string) string {
 	if i := strings.Index(s, "?"); i >= 0 {
 		s = s[:i]
 	}
-	if len(s) > 120 {
-		s = s[:120]
-	}
-	return s
+	return clip(s, 120)
 }
 
 func snippet(b []byte) string {
-	s := strings.Join(strings.Fields(string(b)), " ")
-	if len(s) > 160 {
-		s = s[:160]
-	}
+	s := clip(strings.Join(strings.Fields(strings.ToValidUTF8(string(b), "?")), " "), 160)
 	if s == "" {
 		s = "(empty)"
 	}

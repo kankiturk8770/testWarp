@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"net"
@@ -62,6 +63,9 @@ func noizeLadder(level string) []string {
 // packet makes one junk datagram for a QUIC flow (forQUIC) or a WireGuard one.
 func (n *Noize) packet(i int, forQUIC bool) []byte {
 	size := between(n.Lo, n.Hi)
+	if size < 1 {
+		size = 1 // never an empty datagram (and never b[0] of nothing)
+	}
 	shape := n.Shape
 	if shape == "mixed" {
 		shape = []string{"ike", "random"}[i%2]
@@ -71,6 +75,9 @@ func (n *Noize) packet(i int, forQUIC bool) []byte {
 	}
 	b := make([]byte, size)
 	_, _ = rand.Read(b)
+	if len(b) == 0 {
+		return b
+	}
 	if forQUIC {
 		// top bits 00: a short-header packet without QUIC's fixed bit, which a QUIC
 		// endpoint must drop without answering
@@ -100,15 +107,18 @@ func ikePacket(size int) []byte {
 	return b
 }
 
-// before sends the pre-handshake junk on pc.
-func (n *Noize) before(pc net.PacketConn, to net.Addr, forQUIC bool) {
+// before sends the pre-handshake junk on pc; it stops when ctx ends (false then).
+func (n *Noize) before(ctx context.Context, pc net.PacketConn, to net.Addr, forQUIC bool) bool {
 	if n == nil {
-		return
+		return true
 	}
 	for i := 0; i < n.Count; i++ {
 		_, _ = pc.WriteTo(n.packet(i, forQUIC), to)
-		time.Sleep(time.Duration(between(n.GapLo, n.GapHi)) * time.Millisecond)
+		if !waitCtx(ctx, time.Duration(between(n.GapLo, n.GapHi))*time.Millisecond) {
+			return false
+		}
 	}
+	return true
 }
 
 // afterAndEvery sends the post-handshake junk, then one now and then until stop closes.

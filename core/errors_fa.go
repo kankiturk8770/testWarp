@@ -31,7 +31,7 @@ func Persian(msg string) string {
 		return "کلادفلر درخواست اکانت را رد کرد"
 	case strings.Contains(m, "account") && (strings.Contains(m, "no such file") || strings.Contains(m, "incomplete")):
 		return "اکانت این پروتکل نیست یا ناقص است"
-	case strings.Contains(m, "proxy"):
+	case isProxyErr(m):
 		return "پروکسی بالادستی جواب نداد"
 	case strings.Contains(m, "allowed family"):
 		return "دروازه‌ای از نوع آی‌پی انتخابی (v4/v6) نیست"
@@ -55,8 +55,5 @@ func firstLine(s string, n int) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
-	if len(s) > n {
-		s = s[:n] + "…"
-	}
-	return s
+	return clip(s, n)
 }

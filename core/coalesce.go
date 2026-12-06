@@ -10,13 +10,12 @@ import (
 // large TCP segments; when idle, a write goes at once, so no delay is added.
 type coalesceConn struct {
 	net.Conn
-	mu      sync.Mutex
-	cond    *sync.Cond
-	buf     []byte
-	spare   []byte
-	err     error
-	closed  bool
-	writing bool
+	mu     sync.Mutex
+	cond   *sync.Cond
+	buf    []byte
+	spare  []byte
+	err    error
+	closed bool
 }
 
 // coalesceLimit is how much may wait before a writer has to wait too (back pressure).
@@ -58,12 +57,10 @@ func (c *coalesceConn) flusher() {
 		}
 		out := c.buf
 		c.buf = c.spare[:0]
-		c.writing = true
 		c.cond.Broadcast()
 		c.mu.Unlock()
 		_, err := c.Conn.Write(out)
 		c.mu.Lock()
-		c.writing = false
 		c.spare = out[:0]
 		if err != nil {
 			c.err = err

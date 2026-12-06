@@ -20,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -291,24 +290,6 @@ type APIOpts struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
-var apiOpts struct {
-	sync.Mutex
-	o APIOpts
-}
-
-// SetAPIOpts changes how the API is reached from now on.
-func SetAPIOpts(o APIOpts) {
-	apiOpts.Lock()
-	apiOpts.o = o
-	apiOpts.Unlock()
-}
-
-func currentAPIOpts() APIOpts {
-	apiOpts.Lock()
-	defer apiOpts.Unlock()
-	return apiOpts.o
-}
-
 // apiTarget is one way of reaching the API: a name, and an address when the name is not
 // looked up.
 type apiTarget struct {
@@ -375,12 +356,11 @@ type apiError struct {
 }
 
 func (e *apiError) Error() string {
-	b := e.Body
-	if len(b) > 300 {
-		b = b[:300]
-	}
-	return fmt.Sprintf("cloudflare api %d: %s", e.Status, b)
+	return fmt.Sprintf("cloudflare api %d: %s", e.Status, clip(e.Body, 300))
 }
+
+// apiTargetWait is the time one way of reaching the API gets.
+const apiTargetWait = 10 * time.Second
 
 // isAPIJSON says whether a body is the API's own JSON object (it carries "success" or
 // "errors" when it says no, an id when it says yes).
@@ -397,13 +377,12 @@ func isAPIJSON(b []byte) (map[string]json.RawMessage, bool) {
 }
 
 func apiOnce(ctx context.Context, t apiTarget, method, path, token string, headers map[string]string, raw []byte, out any) error {
-	cctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	// each way of reaching the API gets its own short time, so a silent one does not eat the
+	// time of the ones after it
+	cctx, cancel := context.WithTimeout(ctx, apiTargetWait)
 	defer cancel()
-	o := currentAPIOpts()
+	o := apiOptsOf(ctx)
 	ht := httpsTarget{Host: t.host, Print: o.Print, Frag: o.Frag, Dial: o.Dial}
-	if d := apiDialFrom(ctx); d != nil {
-		ht.Dial = d
-	}
 	if t.ip != "" {
 		ip, err := netip.ParseAddr(t.ip)
 		if err != nil {
@@ -412,7 +391,8 @@ func apiOnce(ctx context.Context, t apiTarget, method, path, token string, heade
 		ht.Addr = netip.AddrPortFrom(ip, 443)
 	}
 	if o.ECH {
-		ht.ECH = echConfigs(cctx, o.From)
+		// through a tunnel the keys are asked through it too
+		ht.ECH = echConfigs(cctx, o.From, ht.Dial)
 	}
 	req, err := http.NewRequestWithContext(cctx, method, "https://"+t.host+"/"+apiVersion+path, bytes.NewReader(raw))
 	if err != nil {

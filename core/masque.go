@@ -161,21 +161,24 @@ func dialMasqueOnce(ctx context.Context, acc *Account, peer netip.AddrPort, o Ma
 	if o.H2 {
 		return dialMasqueH2(ctx, acc, peer, o, wait)
 	}
-	dctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
-	return dialMasqueH3(dctx, acc, peer, o)
+	return dialMasqueH3(ctx, acc, peer, o, wait)
 }
 
 // The QUIC Initial size Chrome sends; quic-go's own is 1280.
 const chromeInitial = 1250
 
-func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts) (*masqueTunnel, error) {
+// dialMasqueH3: wait bounds the handshake and the tunnel request's answer; ctx (the session's)
+// is what the tunnel lives on once it is up, so nothing that ends with this call ends it.
+func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts, wait time.Duration) (*masqueTunnel, error) {
+	deadline := time.Now().Add(wait)
+	dctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	tlsConf, err := masqueTLS(acc, o.SNI, http3.NextProtoH3)
 	if err != nil {
 		return nil, err
 	}
 	if o.ECH {
-		if list := echConfigs(ctx, o.ECHFrom); list != nil {
+		if list := echConfigs(dctx, o.ECHFrom, viaDial(o.Via)); list != nil {
 			tlsConf.EncryptedClientHelloConfigList = list
 		}
 	}
@@ -204,7 +207,10 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 	t.close = append(t.close, func() { _ = pc.Close() })
 	raddr := net.UDPAddrFromAddrPort(peer)
 	junk := NoizeOf(o.Noize)
-	junk.before(pc, raddr, true)
+	if !junk.before(dctx, pc, raddr, true) {
+		t.Close()
+		return nil, dctx.Err()
+	}
 
 	qc := &quic.Config{
 		EnableDatagrams:      true,
@@ -243,20 +249,23 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 	// then the handshake Cloudflare's own app makes (v1, no ECH) gets the rest.
 	var qconn *quic.Conn
 	if tlsConf.EncryptedClientHelloConfigList != nil || o.QUICv2 {
-		fctx, fcancel := context.WithTimeout(ctx, halfLeft(ctx))
+		fctx, fcancel := context.WithTimeout(dctx, halfLeft(dctx))
 		qconn, err = tr.Dial(fctx, raddr, tlsConf, qc)
 		fcancel()
-		if err != nil && ctx.Err() == nil {
+		if err != nil && dctx.Err() == nil {
 			logf("masque h3: ECH/QUIC v2 not taken by %s (%s); plain v1 handshake", peer, shortErr(err))
 		}
 	}
-	if qconn == nil && ctx.Err() == nil {
+	if qconn == nil && dctx.Err() == nil {
 		tlsConf.EncryptedClientHelloConfigList = nil
 		qc.Versions = []quic.Version{quic.Version1}
-		qconn, err = tr.Dial(ctx, raddr, tlsConf, qc)
+		qconn, err = tr.Dial(dctx, raddr, tlsConf, qc)
 	}
-	if err != nil {
+	if qconn == nil {
 		t.Close()
+		if err == nil {
+			err = dctx.Err()
+		}
 		return nil, explainTLS(err)
 	}
 	t.close = append(t.close, func() { _ = qconn.CloseWithError(0, "") })
@@ -266,19 +275,53 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		AdditionalSettings: map[uint64]uint64{h3DatagramDraf: 1},
 	}
 	hc := h3.NewClientConn(qconn)
-	ip, rsp, err := connectip.Dial(ctx, hc, uritemplate.MustNew(masqueURI), masqueProto, http.Header{"User-Agent": {""}}, true)
+	// the request stream lives as long as the tunnel: only its answer is timed
+	ip, _, err := timedRequest(ctx, t, time.Until(deadline), func(rctx context.Context) (*connectip.Conn, *http.Response, error) {
+		return connectip.Dial(rctx, hc, uritemplate.MustNew(masqueURI), masqueProto, http.Header{"User-Agent": {""}}, true)
+	})
 	if err != nil {
-		t.Close()
-		return nil, explainTLS(err)
-	}
-	if rsp.StatusCode != http.StatusOK {
-		_ = ip.Close()
-		t.Close()
-		return nil, fmt.Errorf("gateway refused the tunnel: %s", rsp.Status)
+		return nil, err
 	}
 	t.ip = ip
 	junk.afterAndEvery(pc, raddr, true, t.stop)
 	return t, nil
+}
+
+// timedRequest sends the CONNECT-IP request on a context of the session's (ctx) that t's close
+// cancels, and gives its answer wait: a request that answers after wait is a timeout too. On any
+// failure t is closed.
+func timedRequest(ctx context.Context, t *masqueTunnel, wait time.Duration,
+	do func(rctx context.Context) (*connectip.Conn, *http.Response, error)) (*connectip.Conn, *http.Response, error) {
+	rctx, rcancel := context.WithCancel(ctx)
+	t.close = append(t.close, rcancel)
+	if wait <= 0 {
+		wait = time.Millisecond
+	}
+	timer := time.AfterFunc(wait, rcancel)
+	ip, rsp, err := do(rctx)
+	if !timer.Stop() && err == nil {
+		// the answer came, but after the time was up and the request's context was cancelled
+		_ = ip.Close()
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		t.Close()
+		return nil, nil, explainTLS(err)
+	}
+	if rsp.StatusCode != http.StatusOK {
+		_ = ip.Close()
+		t.Close()
+		return nil, nil, fmt.Errorf("gateway refused the tunnel: %s", rsp.Status)
+	}
+	return ip, rsp, nil
+}
+
+// viaDial is how a request is carried inside the outer tunnel (nil: the phone's network).
+func viaDial(via *Stack) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if via == nil {
+		return nil
+	}
+	return via.DialContext
 }
 
 func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts, wait time.Duration) (*masqueTunnel, error) {
@@ -287,27 +330,40 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		return nil, err
 	}
 	t := &masqueTunnel{maxPkt: 1280}
-	dctx, cancel := context.WithTimeout(ctx, wait)
+	deadline := time.Now().Add(wait)
+	dctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	dial := func() (net.Conn, error) {
+	// one TLS handshake on a new TCP connection. The layers, from the wire up: TCP, the
+	// fragmenter (it cuts the ClientHello, the first write, and must see it whole), then the
+	// coalescer (it joins the tunnel's small frames later on; under the fragmenter it would
+	// join the ClientHello's pieces back together). The coalescer is closed on every failure,
+	// so its goroutine never waits forever.
+	handshake := func(hctx context.Context, echList []byte) (net.Conn, string, error) {
+		var raw net.Conn
+		var err error
 		if o.Via != nil {
-			return o.Via.dialAddr(dctx, "tcp", peer)
+			raw, err = o.Via.dialAddr(hctx, "tcp", peer)
+		} else {
+			raw, err = dialTCP(hctx, []netip.AddrPort{peer})
 		}
-		return dialTCP(dctx, []netip.AddrPort{peer})
-	}
-	wrap := func(raw net.Conn) net.Conn {
+		if err != nil {
+			return nil, "", err
+		}
+		under := raw
 		if o.Frag != nil {
-			return &fragConn{Conn: raw, f: *o.Frag}
+			under = newFragConn(hctx, raw, *o.Frag)
 		}
-		return raw
+		cc := newCoalesceConn(under)
+		tc, alpn, err := tlsClient(hctx, cc, tlsConf, o.Print, echList)
+		if err != nil {
+			_ = cc.Close()
+			return nil, "", err
+		}
+		return tc, alpn, nil
 	}
 	var echList []byte
 	if o.ECH {
-		echList = echConfigs(dctx, o.ECHFrom)
-	}
-	raw, err := dial()
-	if err != nil {
-		return nil, err
+		echList = echConfigs(dctx, o.ECHFrom, viaDial(o.Via))
 	}
 	var tc net.Conn
 	var alpn string
@@ -316,21 +372,16 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		// web front and shows that certificate, not the gateway's (wrong key): both mean
 		// "no ECH here", so plain again with the rest of the time
 		ectx, ecancel := context.WithTimeout(dctx, halfLeft(dctx))
-		tc, alpn, err = tlsClient(ectx, wrap(newCoalesceConn(raw)), tlsConf, o.Print, echList)
+		tc, alpn, err = handshake(ectx, echList)
 		ecancel()
 		if err != nil && dctx.Err() == nil {
-			_ = raw.Close()
 			logf("masque h2: ECH not taken by %s (%s); plain handshake", peer, shortErr(err))
-			if raw, err = dial(); err != nil {
-				return nil, err
-			}
-			tc, alpn, err = tlsClient(dctx, wrap(newCoalesceConn(raw)), tlsConf, o.Print, nil)
+			tc, alpn, err = handshake(dctx, nil)
 		}
 	} else {
-		tc, alpn, err = tlsClient(dctx, wrap(newCoalesceConn(raw)), tlsConf, o.Print, nil)
+		tc, alpn, err = handshake(dctx, nil)
 	}
 	if err != nil {
-		_ = raw.Close()
 		return nil, explainTLS(err)
 	}
 	if alpn != "h2" {
@@ -338,7 +389,11 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		return nil, fmt.Errorf("gateway did not speak HTTP/2 (alpn %q)", alpn)
 	}
 	t.close = append(t.close, func() { _ = tc.Close() })
-	h2t := &http2.Transport{ReadIdleTimeout: 20 * time.Second, PingTimeout: 10 * time.Second, MaxReadFrameSize: 1 << 20}
+	idle := o.Keepalive
+	if idle <= 0 {
+		idle = 20 * time.Second
+	}
+	h2t := &http2.Transport{ReadIdleTimeout: idle, PingTimeout: 10 * time.Second, MaxReadFrameSize: 1 << 20}
 	cc, err := h2t.NewClientConn(tc)
 	if err != nil {
 		t.Close()
@@ -351,19 +406,11 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		"Pq-Enabled":       {"false"},
 	}
 	// the request carries the tunnel for as long as it lives; only its answer is timed
-	rctx, rcancel := context.WithCancel(ctx)
-	t.close = append(t.close, rcancel)
-	timer := time.AfterFunc(wait, rcancel)
-	ip, rsp, err := connectip.DialH2(rctx, &http.Client{Transport: cc}, uritemplate.MustNew(masqueURI), hdr)
-	timer.Stop()
+	ip, _, err := timedRequest(ctx, t, time.Until(deadline), func(rctx context.Context) (*connectip.Conn, *http.Response, error) {
+		return connectip.DialH2(rctx, &http.Client{Transport: cc}, uritemplate.MustNew(masqueURI), hdr)
+	})
 	if err != nil {
-		t.Close()
-		return nil, explainTLS(err)
-	}
-	if rsp.StatusCode != http.StatusOK {
-		_ = ip.Close()
-		t.Close()
-		return nil, fmt.Errorf("gateway refused the tunnel: %s", rsp.Status)
+		return nil, err
 	}
 	t.ip = ip
 	return t, nil
@@ -396,10 +443,4 @@ func halfLeft(ctx context.Context) time.Duration {
 	return 5 * time.Second
 }
 
-func shortErr(err error) string {
-	s := err.Error()
-	if len(s) > 160 {
-		s = s[:160] + "…"
-	}
-	return s
-}
+func shortErr(err error) string { return clip(err.Error(), 160) }

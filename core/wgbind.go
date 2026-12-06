@@ -81,8 +81,10 @@ func (b *shapeBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 			b.lastEP = ep
 			b.sent = 0
 			b.mu.Unlock()
+			// spaced a little, as the level says, never one burst
 			for i := 0; i < b.junk.Count; i++ {
 				_ = b.Bind.Send([][]byte{b.junk.packet(i, false)}, ep)
+				time.Sleep(time.Duration(between(b.junk.GapLo, b.junk.GapHi)) * time.Millisecond)
 			}
 		}
 		if b.clientID != nil && buf[0] >= 1 && buf[0] <= 4 {
@@ -112,6 +114,7 @@ func (b *shapeBind) afterAnswer(ep conn.Endpoint) {
 	go func() {
 		for i := 0; i < b.junk.After; i++ {
 			_ = b.Bind.Send([][]byte{b.junk.packet(i, false)}, target)
+			time.Sleep(time.Duration(between(b.junk.GapLo, b.junk.GapHi)) * time.Millisecond)
 		}
 	}()
 	if b.junk.Every > 0 && first {

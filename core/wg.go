@@ -39,16 +39,25 @@ type wgProfile struct {
 }
 
 // wgProfiles: with a disguise asked for, the full one, then junk only, then plain WireGuard;
-// noize is the level of our extra junk ("auto": strong on the full disguise, lighter after).
+// noize is the level of our extra junk ("auto": strong on plain WireGuard, lighter after). With
+// Amnezia's own junk (Jc) in the profile, "auto" adds none of ours: Jc packets, the I packets and
+// six more of ours went out at once (14 datagrams before one handshake), a burst a filter notices.
 func wgProfiles(a *AWG, noize string) []wgProfile {
+	disguised := a != nil && a.Jc > 0
 	strong, mild := noize, noize
-	if noize == "auto" {
+	switch {
+	case noize == "auto" && disguised:
+		strong, mild = "", ""
+	case noize == "auto":
 		strong, mild = "aggressive", "light"
 	}
 	if NoizeOf(strong) == nil {
-		strong, mild = "", ""
+		strong = ""
 	}
-	if a == nil || a.Jc <= 0 {
+	if NoizeOf(mild) == nil {
+		mild = ""
+	}
+	if !disguised {
 		if strong != "" {
 			return []wgProfile{{"noize", nil, strong}, {"plain", nil, ""}}
 		}
@@ -68,9 +77,16 @@ func wgProfileDetail(name string) string {
 		"noize": "WireGuard + junk", "plain": "WireGuard plain"}[name]
 }
 
-func (a *AWG) uapi(b *strings.Builder) {
+// uapi writes the disguise's lines of the engine's config. A value that could start a line of
+// its own (a line break in an I packet) is refused: it would set any key of the config.
+func (a *AWG) uapi(b *strings.Builder) error {
 	if a == nil {
-		return
+		return nil
+	}
+	for _, s := range a.I {
+		if strings.ContainsAny(s, "\r\n\x00") {
+			return errors.New("amnezia signature packet with a line break")
+		}
 	}
 	jmin, jmax := a.Jmin, a.Jmax
 	if jmin < 1 {
@@ -92,6 +108,7 @@ func (a *AWG) uapi(b *strings.Builder) {
 			fmt.Fprintf(b, "i%d=%s\n", i+1, s)
 		}
 	}
+	return nil
 }
 
 type wgTunnel struct {
@@ -123,7 +140,9 @@ func startWG(ctx context.Context, acc *Account, peer netip.AddrPort, prof wgProf
 	d := device.NewDevice(dt, bind, wgLogger())
 	var b strings.Builder
 	fmt.Fprintf(&b, "private_key=%s\n", hex.EncodeToString(priv))
-	prof.awg.uapi(&b)
+	if err := prof.awg.uapi(&b); err != nil {
+		return nil, err
+	}
 	fmt.Fprintf(&b, "public_key=%s\nendpoint=%s\npersistent_keepalive_interval=%d\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\n",
 		hex.EncodeToString(peerKey), peer.String(), keepalive)
 	if err := d.IpcSet(b.String()); err != nil {
@@ -278,6 +297,10 @@ func (b *stackBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		return nil, 0, err
 	}
 	b.c = c
+	// the port really taken (port 0 asks for any): the engine keeps it for its next Open
+	if ua, ok := c.LocalAddr().(*net.UDPAddr); ok {
+		port = uint16(ua.Port)
+	}
 	recv := func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 		n, addr, err := c.ReadFrom(packets[0])
 		if err != nil {

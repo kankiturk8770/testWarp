@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
+	"math"
 
 	"fmt"
 	"net"
@@ -50,9 +51,28 @@ type ScanReq struct {
 	WaitMs int `json:"wait_ms,omitempty"`
 	// Quiet: no log lines and no claim on CancelScan (many small probes next to a running scan)
 	Quiet bool `json:"quiet,omitempty"`
+	// Stoppable: a quiet scan CancelScan still ends (a stage of the scan the user can stop)
+	Stoppable bool `json:"stoppable,omitempty"`
+	// Rate: probes a second for the whole scan (0: 28); Adaptive moves it between 8 and 40 by the
+	// timeouts it sees. Stage 2 of the app asks about 11 a second for one key: Cloudflare's flood
+	// guard drops a key's handshakes that come faster.
+	Rate     float64 `json:"rate,omitempty"`
+	Adaptive bool    `json:"adaptive,omitempty"`
+	// AWG: Amnezia's signature and junk packets before each WireGuard handshake (a disguised scan)
+	AWG *AWG `json:"awg,omitempty"`
 }
 
-// ScanHit is one gateway that answered.
+// ScanResult is what a scan found and how it was paced.
+type ScanResult struct {
+	Hits []ScanHit `json:"hits"`
+	// probes sent, the pace at the end, and how many times it had to slow down
+	Sent      int     `json:"sent"`
+	Rate      float64 `json:"rate"`
+	Slowdowns int     `json:"slowdowns"`
+}
+
+// ScanHit is one gateway that answered (a handshake response, or a WireGuard cookie reply: the
+// gateway is up and under load).
 type ScanHit struct {
 	Endpoint string `json:"endpoint"`
 	RTT      int    `json:"rtt_ms"`
@@ -92,30 +112,91 @@ type scanPlan struct {
 func planFor(mode string) scanPlan {
 	switch mode {
 	case "turbo":
-		return scanPlan{targets: 200, wait: 1000 * time.Millisecond, conc: 64, budget: 12 * time.Second, keep: 6}
+		return scanPlan{targets: 200, wait: 1000 * time.Millisecond, conc: 24, budget: 12 * time.Second, keep: 6}
 	case "thorough", "ironclad":
-		return scanPlan{targets: 2000, wait: 2000 * time.Millisecond, conc: 96, budget: 90 * time.Second, keep: 12}
+		return scanPlan{targets: 2000, wait: 2000 * time.Millisecond, conc: 32, budget: 90 * time.Second, keep: 12}
 	}
-	return scanPlan{targets: 600, wait: 1500 * time.Millisecond, conc: 64, budget: 35 * time.Second, keep: 8}
+	return scanPlan{targets: 600, wait: 1500 * time.Millisecond, conc: 24, budget: 35 * time.Second, keep: 8}
 }
 
+// scanCancel holds the scans CancelScan may end: every visible scan and the quiet ones that
+// asked to be stoppable (the app's later stages of the same scan).
 var scanCancel struct {
 	sync.Mutex
-	f context.CancelFunc
+	next int
+	live map[int]context.CancelFunc
 }
 
-// CancelScan ends a running scan; it returns what it found so far.
+func claimScan(cancel context.CancelFunc) (release func()) {
+	scanCancel.Lock()
+	defer scanCancel.Unlock()
+	if scanCancel.live == nil {
+		scanCancel.live = map[int]context.CancelFunc{}
+	}
+	id := scanCancel.next
+	scanCancel.next++
+	scanCancel.live[id] = cancel
+	return func() {
+		scanCancel.Lock()
+		delete(scanCancel.live, id)
+		scanCancel.Unlock()
+	}
+}
+
+// CancelScan ends the running scans; each returns what it found so far.
 func CancelScan() {
 	scanCancel.Lock()
-	if scanCancel.f != nil {
-		scanCancel.f()
+	for _, f := range scanCancel.live {
+		f()
 	}
 	scanCancel.Unlock()
 }
 
-// Scan probes gateways concurrently within its time budget and returns those that answered,
+// scanProgress is the running (not quiet) scan's numbers, for the app's progress bar while the
+// one call that runs it blocks.
+var scanProgress struct {
+	running  atomic.Bool
+	total    atomic.Int64
+	sent     atomic.Int64
+	answered atomic.Int64
+	rate     atomic.Uint64 // float64 bits
+}
+
+// ScanProgress says how far the running scan is.
+func ScanProgress() map[string]any {
+	return map[string]any{
+		"running":  scanProgress.running.Load(),
+		"total":    scanProgress.total.Load(),
+		"sent":     scanProgress.sent.Load(),
+		"answered": scanProgress.answered.Load(),
+		"rate":     math.Float64frombits(scanProgress.rate.Load()),
+	}
+}
+
+// scanCount keeps one scan's numbers, and the shared progress when it is the visible scan.
+type scanCount struct {
+	shown    bool
+	sent     atomic.Int64
+	answered atomic.Int64
+}
+
+func (c *scanCount) send() {
+	c.sent.Add(1)
+	if c.shown {
+		scanProgress.sent.Add(1)
+	}
+}
+
+func (c *scanCount) answer() {
+	c.answered.Add(1)
+	if c.shown {
+		scanProgress.answered.Add(1)
+	}
+}
+
+// Scan probes gateways within its time budget, paced, and returns those that answered,
 // fastest first.
-func Scan(ctx context.Context, r ScanReq) ([]ScanHit, error) {
+func Scan(ctx context.Context, r ScanReq) (ScanResult, error) {
 	p := planFor(r.Mode)
 	if r.Budget > 0 {
 		p.budget = time.Duration(r.Budget) * time.Second
@@ -124,20 +205,23 @@ func Scan(ctx context.Context, r ScanReq) ([]ScanHit, error) {
 		p.keep = r.Keep
 	}
 	if r.Concurrency > 0 {
-		p.conc = r.Concurrency
+		p.conc = min(r.Concurrency, 128)
 	}
 	if r.WaitMs > 0 {
 		p.wait = time.Duration(r.WaitMs) * time.Millisecond
 	}
-	if r.Tries > 1 {
-		p.tries = r.Tries
-	}
+	p.tries = max(r.Tries, 1)
 	ctx, cancel := context.WithTimeout(ctx, p.budget)
 	defer cancel()
+	count := &scanCount{shown: !r.Quiet}
+	if !r.Quiet || r.Stoppable {
+		defer claimScan(cancel)()
+	}
 	if !r.Quiet {
-		scanCancel.Lock()
-		scanCancel.f = cancel
-		scanCancel.Unlock()
+		scanProgress.sent.Store(0)
+		scanProgress.answered.Store(0)
+		scanProgress.running.Store(true)
+		defer scanProgress.running.Store(false)
 	}
 	logf := logf
 	if r.Quiet {
@@ -150,36 +234,45 @@ func Scan(ctx context.Context, r ScanReq) ([]ScanHit, error) {
 	}
 	acc, err := LoadAccount(filepath.Join(r.Accounts, file))
 	if err != nil {
-		return nil, err
+		return ScanResult{}, err
 	}
-	targets, err := scanTargets(r, p.targets)
+	targets, err := scanTargets(ctx, r, p.targets)
 	if err != nil {
-		return nil, err
+		return ScanResult{}, err
 	}
-	logf("scan %s (%s): %d targets, %d at once, %s", r.Kind, orDefault(r.Mode, "balanced"), len(targets), p.conc, p.budget)
+	pc := newPacer(r.Rate, r.Adaptive)
+	if !r.Quiet {
+		scanProgress.total.Store(int64(len(targets)))
+		scanProgress.rate.Store(math.Float64bits(pc.Rate()))
+		pc.onChange = func(rate, usual float64) {
+			scanProgress.rate.Store(math.Float64bits(rate))
+			logf("scan %s: pacing now %.1f/s (usual timeouts %d%%)", r.Kind, rate, int(usual*100))
+		}
+	}
+	logf("scan %s (%s): %d targets, %d waiting at once, %.0f/s, %s", r.Kind, orDefault(r.Mode, "balanced"), len(targets), p.conc, pc.Rate(), p.budget)
 	var hits []ScanHit
 	switch r.Kind {
 	case "wg":
-		hits, err = scanWG(ctx, acc, targets, p, r.StampClientID)
+		hits, err = scanWG(ctx, acc, targets, p, r, pc, count)
 	case "h3":
-		hits, err = scanMasque(ctx, acc, targets, p, false)
+		hits, err = scanMasque(ctx, acc, targets, p, false, pc, count)
 	case "h2":
-		hits, err = scanMasque(ctx, acc, targets, p, true)
+		hits, err = scanMasque(ctx, acc, targets, p, true, pc, count)
 	default:
-		return nil, fmt.Errorf("unknown scan kind %q", r.Kind)
+		return ScanResult{}, fmt.Errorf("unknown scan kind %q", r.Kind)
 	}
 	if err != nil {
-		return nil, err
+		return ScanResult{}, err
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].RTT < hits[j].RTT })
 	if r.Mode == "ironclad" && len(hits) > 0 {
-		hits = proveHits(context.Background(), r.Kind, acc, hits, p.keep)
+		hits = proveHits(ctx, r.Kind, acc, hits, p.keep)
 	}
-	if len(hits) > p.keep*4 {
+	if !r.Only && len(hits) > p.keep*4 {
 		hits = hits[:p.keep*4]
 	}
-	logf("scan %s: %d gateways answered", r.Kind, len(hits))
-	return hits, nil
+	logf("scan %s: %d gateways answered of %d probed", r.Kind, len(hits), count.sent.Load())
+	return ScanResult{Hits: hits, Sent: int(count.sent.Load()), Rate: pc.Rate(), Slowdowns: pc.slowdowns()}, nil
 }
 
 func orDefault(s, d string) string {
@@ -191,7 +284,7 @@ func orDefault(s, d string) string {
 
 // scanTargets: the exact targets, then .1 of every range on the main ports, then random
 // addresses and ports of the ranges up to n.
-func scanTargets(r ScanReq, n int) ([]netip.AddrPort, error) {
+func scanTargets(ctx context.Context, r ScanReq, n int) ([]netip.AddrPort, error) {
 	prefixes, ports := r.Prefixes, r.Ports
 	if len(prefixes) == 0 {
 		prefixes = map[bool][]string{true: ScanPrefixesWG, false: ScanPrefixesMasque}[r.Kind == "wg"]
@@ -213,8 +306,9 @@ func scanTargets(r ScanReq, n int) ([]netip.AddrPort, error) {
 	}
 	out := []netip.AddrPort{}
 	seen := map[netip.AddrPort]bool{}
+	ob := outboundOf(ctx)
 	add := func(a netip.AddrPort) {
-		if a.IsValid() && !seen[a] && currentOutbound().allows(a.Addr()) {
+		if a.IsValid() && !seen[a] && ob.allows(a.Addr()) {
 			seen[a] = true
 			out = append(out, a)
 		}
@@ -230,7 +324,7 @@ func scanTargets(r ScanReq, n int) ([]netip.AddrPort, error) {
 	if r.Only {
 		for _, t := range r.Targets {
 			if a, err := netip.ParseAddrPort(strings.TrimSpace(t)); err == nil {
-				add(a)
+				add(netip.AddrPortFrom(a.Addr().Unmap(), a.Port()))
 			}
 		}
 		return out, nil
@@ -251,7 +345,9 @@ func scanTargets(r ScanReq, n int) ([]netip.AddrPort, error) {
 			add(netip.AddrPortFrom(first, uint16(port)))
 		}
 	}
-	if r.V6 {
+	// the personal account's IPv6 gateways only for a scan of the default pools: a scan given
+	// its own pool (a Zero Trust team's, the ranges the user left on) never gets them mixed in
+	if r.V6 && len(r.Prefixes) == 0 {
 		for _, s := range ScanV6 {
 			for _, port := range main {
 				add(netip.AddrPortFrom(netip.MustParseAddr(s), uint16(port)))
@@ -271,7 +367,8 @@ func randInt(n int) int {
 	return int(binary.BigEndian.Uint32(b[:]) % uint32(n))
 }
 
-// randomIn picks an address of a prefix other than its network and broadcast ones.
+// randomIn picks an address of a prefix other than its network and broadcast ones (in the last
+// 32 bits; a prefix wider than that, or a single address, gives its own address).
 func randomIn(p netip.Prefix) netip.Addr {
 	a := p.Addr().AsSlice()
 	host := a[len(a)-4:]
@@ -279,11 +376,11 @@ func randomIn(p netip.Prefix) netip.Addr {
 	if bits < 0 {
 		bits = 0
 	}
-	v := binary.BigEndian.Uint32(host)
 	free := 32 - bits
-	if free <= 1 {
+	if free <= 1 || free >= 32 {
 		return p.Addr()
 	}
+	v := binary.BigEndian.Uint32(host)
 	span := uint32(1)<<free - 2
 	off := uint32(randInt(int(span))) + 1
 	binary.BigEndian.PutUint32(host, v|off)
@@ -291,16 +388,26 @@ func randomIn(p netip.Prefix) netip.Addr {
 	return out
 }
 
-// scanWG sends one handshake initiation to every target from one socket, spaced a little,
-// and keeps the targets whose answer decrypts.
-func scanWG(ctx context.Context, acc *Account, targets []netip.AddrPort, p scanPlan, stamp bool) ([]ScanHit, error) {
+// scanWG sends real handshake initiations, paced, with at most p.conc waiting for an answer
+// at once (each for p.wait, up to p.tries times), and keeps the targets whose answer decrypts
+// with our keys (or whose cookie reply is sealed for our initiation). With a disguise, Amnezia's
+// packets go first, spaced a little.
+func scanWG(ctx context.Context, acc *Account, targets []netip.AddrPort, p scanPlan, r ScanReq, pc *pacer, count *scanCount) ([]ScanHit, error) {
 	priv, peer, err := acc.WgKeys()
 	if err != nil {
 		return nil, err
 	}
 	var cid []byte
-	if stamp {
+	if r.StampClientID {
 		cid = acc.ClientIDBytes()
+	}
+	prober, err := newWGProber(priv, peer, cid)
+	if err != nil {
+		return nil, err
+	}
+	awg, err := newAWGSender(r.AWG)
+	if err != nil {
+		return nil, err
 	}
 	conns := map[bool]*net.UDPConn{}
 	for _, v6 := range []bool{false, true} {
@@ -317,6 +424,7 @@ func scanWG(ctx context.Context, acc *Account, targets []netip.AddrPort, p scanP
 		h    *wgHello
 		to   netip.AddrPort
 		sent time.Time
+		done chan struct{}
 	}
 	var mu sync.Mutex
 	waiting := map[uint32]*pending{}
@@ -336,45 +444,109 @@ func scanWG(ctx context.Context, acc *Account, targets []netip.AddrPort, p scanP
 				}
 				mu.Lock()
 				pd := waiting[idx]
-				if pd != nil && pd.h.check(buf[:n]) {
+				if pd != nil && prober.check(pd.h, buf[:n]) {
 					delete(waiting, idx)
-					hits = append(hits, ScanHit{Endpoint: pd.to.String(), RTT: int(time.Since(pd.sent).Milliseconds())})
+					hits = append(hits, ScanHit{Endpoint: pd.to.String(), RTT: max(1, int(time.Since(pd.sent).Milliseconds()))})
+					close(pd.done)
 				}
 				mu.Unlock()
 			}
 		}()
 	}
-	// spacing: all targets sent within about a third of the budget, at least 2 ms apart
-	gap := 2 * time.Millisecond
-	for _, t := range targets {
-		if ctx.Err() != nil {
-			break
+	gate := make(chan struct{}, max(p.conc, 1))
+	var wg sync.WaitGroup
+	// one attempt: Amnezia's packets, the initiation, then its answer or its time
+	attempt := func(c *net.UDPConn, t netip.AddrPort) (answered bool, err error) {
+		h, err := prober.hello()
+		if err != nil {
+			return false, err
 		}
+		for _, j := range awg.packets() {
+			_, _ = c.WriteToUDPAddrPort(j, t)
+			if !waitCtx(ctx, time.Millisecond) {
+				return false, nil
+			}
+		}
+		pd := &pending{h: h, to: t, sent: time.Now(), done: make(chan struct{})}
+		mu.Lock()
+		waiting[h.sender] = pd
+		mu.Unlock()
+		count.send()
+		_, _ = c.WriteToUDPAddrPort(h.Packet, t)
+		timer := time.NewTimer(p.wait)
+		defer timer.Stop()
+		select {
+		case <-pd.done:
+			return true, nil
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		mu.Lock()
+		delete(waiting, h.sender)
+		mu.Unlock()
+		select {
+		case <-pd.done:
+			return true, nil // it came in just now
+		default:
+			return false, nil
+		}
+	}
+	var failed error
+	var failOnce sync.Once
+	for _, t := range targets {
 		c := conns[t.Addr().Is6() && !t.Addr().Is4In6()]
 		if c == nil {
 			continue
 		}
-		h, err := newWGHello(priv, peer, cid)
-		if err != nil {
-			return nil, err
+		select {
+		case gate <- struct{}{}:
+		case <-ctx.Done():
 		}
-		mu.Lock()
-		waiting[h.sender] = &pending{h: h, to: t, sent: time.Now()}
-		mu.Unlock()
-		_, _ = c.WriteToUDPAddrPort(h.Packet, t)
-		if !waitCtx(ctx, gap) {
+		if ctx.Err() != nil || !pc.wait(ctx) {
+			if ctx.Err() == nil {
+				<-gate
+			}
 			break
 		}
+		wg.Add(1)
+		go func(t netip.AddrPort) {
+			defer wg.Done()
+			defer func() { <-gate }()
+			for try := 0; try < p.tries; try++ {
+				if try > 0 && !pc.wait(ctx) {
+					return
+				}
+				ok, err := attempt(c, t)
+				if err != nil {
+					failOnce.Do(func() { failed = err })
+					return
+				}
+				if ctx.Err() != nil {
+					return // cut short: not an outcome
+				}
+				pc.report(ok)
+				if ok {
+					count.answer()
+					return
+				}
+			}
+		}(t)
 	}
-	waitCtx(ctx, p.wait)
+	wg.Wait()
+	if failed != nil {
+		return nil, failed
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	return append([]ScanHit(nil), hits...), nil
 }
 
-// scanMasque makes a real handshake with the account's pinned key to every target, p.conc at
-// a time: QUIC for HTTP/3, TLS over TCP for HTTP/2.
-func scanMasque(ctx context.Context, acc *Account, targets []netip.AddrPort, p scanPlan, h2 bool) ([]ScanHit, error) {
+// scanMasque makes a real handshake with the account's pinned key to every target, paced, p.conc
+// at a time: QUIC for HTTP/3 (one shared socket and transport for the whole scan), TLS over TCP
+// for HTTP/2 (and the gateway must pick h2). One device certificate serves every handshake. Only
+// a gateway that proves it holds the key Cloudflare gave this account counts, so what stage 1
+// keeps is what a tunnel can use.
+func scanMasque(ctx context.Context, acc *Account, targets []netip.AddrPort, p scanPlan, h2 bool, pc *pacer, count *scanCount) ([]ScanHit, error) {
 	alpn := http3.NextProtoH3
 	if h2 {
 		alpn = "h2"
@@ -389,39 +561,47 @@ func scanMasque(ctx context.Context, acc *Account, targets []netip.AddrPort, p s
 		if err != nil {
 			return nil, err
 		}
+		// the transport does not close a socket it was given: the scan does, or every scan
+		// would leave one open (too many open files after a few)
+		defer u.Close()
 		_ = u.SetReadBuffer(udpBuffer())
 		tr = &quic.Transport{Conn: u, ConnectionIDLength: 20}
 		defer tr.Close()
 	}
 	var mu sync.Mutex
 	var hits []ScanHit
-	gate := make(chan struct{}, p.conc)
+	gate := make(chan struct{}, max(p.conc, 1))
 	var wg sync.WaitGroup
-	var tried atomic.Int32
 	for _, t := range targets {
-		if ctx.Err() != nil {
-			break
-		}
 		select {
 		case gate <- struct{}{}:
 		case <-ctx.Done():
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !pc.wait(ctx) {
+			if ctx.Err() == nil {
+				<-gate
+			}
 			break
 		}
 		wg.Add(1)
 		go func(t netip.AddrPort) {
 			defer wg.Done()
 			defer func() { <-gate }()
-			tried.Add(1)
-			for try := 0; try < max(1, p.tries); try++ {
-				if rtt, ok := masqueOnce(ctx, tr, tlsConf, t, p.wait, h2); ok {
+			for try := 0; try < p.tries; try++ {
+				if try > 0 && !pc.wait(ctx) {
+					return
+				}
+				count.send()
+				rtt, ok := masqueOnce(ctx, tr, tlsConf, t, p.wait, h2)
+				if ctx.Err() != nil {
+					return
+				}
+				pc.report(ok)
+				if ok {
+					count.answer()
 					mu.Lock()
 					hits = append(hits, ScanHit{Endpoint: t.String(), RTT: rtt})
 					mu.Unlock()
-					return
-				}
-				if ctx.Err() != nil {
 					return
 				}
 			}
@@ -433,34 +613,34 @@ func scanMasque(ctx context.Context, acc *Account, targets []netip.AddrPort, p s
 	return append([]ScanHit(nil), hits...), nil
 }
 
-// masqueOnce is one real handshake to t: QUIC v1 for HTTP/3, TLS over TCP for HTTP/2.
+// masqueOnce is one real handshake to t: QUIC v1 for HTTP/3, TLS over TCP for HTTP/2 (whose
+// gateway must pick h2).
 func masqueOnce(ctx context.Context, tr *quic.Transport, tlsConf *tls.Config, t netip.AddrPort, wait time.Duration, h2 bool) (int, bool) {
 	dctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	start := time.Now()
-	var err error
 	if h2 {
-		var raw net.Conn
-		raw, err = dialTCP(dctx, []netip.AddrPort{t})
-		if err == nil {
-			var tc net.Conn
-			tc, _, err = tlsClient(dctx, raw, tlsConf, nil, nil)
-			if tc != nil {
-				_ = tc.Close()
-			}
-			_ = raw.Close()
+		raw, err := dialTCP(dctx, []netip.AddrPort{t})
+		if err != nil {
+			return 0, false
 		}
-	} else {
-		var qc *quic.Conn
-		qc, err = tr.Dial(dctx, net.UDPAddrFromAddrPort(t), tlsConf.Clone(), &quic.Config{HandshakeIdleTimeout: wait, Versions: []quic.Version{quic.Version1}})
-		if err == nil {
-			_ = qc.CloseWithError(0, "")
+		defer raw.Close()
+		tc, alpn, err := tlsClient(dctx, raw, tlsConf, nil, nil)
+		if err != nil {
+			return 0, false
 		}
+		_ = tc.Close()
+		if alpn != "h2" {
+			return 0, false
+		}
+		return max(1, int(time.Since(start).Milliseconds())), true
 	}
+	qc, err := tr.Dial(dctx, net.UDPAddrFromAddrPort(t), tlsConf.Clone(), &quic.Config{HandshakeIdleTimeout: wait, Versions: []quic.Version{quic.Version1}})
 	if err != nil {
 		return 0, false
 	}
-	return int(time.Since(start).Milliseconds()), true
+	_ = qc.CloseWithError(0, "")
+	return max(1, int(time.Since(start).Milliseconds())), true
 }
 
 // proveHits brings a real tunnel up through the best gateways and sends a request through
@@ -522,8 +702,9 @@ func throughOne(ctx context.Context, kind string, acc *Account, ap netip.AddrPor
 
 // ProbeThrough brings a short tunnel up to one gateway with the account in file and sends one
 // request through it: where it came out (the city of an anycast address can only be learnt
-// this way). awg, for WireGuard, is the disguise to use.
-func ProbeThrough(ctx context.Context, file, kind, endpoint string, awg *AWG) (*Trace, error) {
+// this way). awg, for WireGuard, is the disguise to use, and level the profile that passed on
+// this network before (tried first); each profile gets 3 s for its handshake.
+func ProbeThrough(ctx context.Context, file, kind, endpoint string, awg *AWG, level string) (*Trace, error) {
 	acc, err := LoadAccount(file)
 	if err != nil {
 		return nil, err
@@ -543,19 +724,27 @@ func ProbeThrough(ctx context.Context, file, kind, endpoint string, awg *AWG) (*
 		}
 		dev := newStackDevice(st)
 		defer dev.Close()
-		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
+		profiles := wgProfiles(awg, "")
+		if level != "" {
+			profiles = orderProfiles(profiles, level)
+		}
 		var w *wgTunnel
-		for _, prof := range wgProfiles(awg, "") {
-			if w, err = startWG(cctx, acc, ap, prof, dev, nil, 1280, 20, 5*time.Second, false); err == nil {
+		for _, prof := range profiles {
+			if w, err = startWG(ctx, acc, ap, prof, dev, nil, 1280, 20, probeProfileWait, false); err == nil || ctx.Err() != nil {
 				break
 			}
 		}
 		if w == nil {
+			if err == nil {
+				err = ctx.Err()
+			}
 			return nil, err
 		}
 		defer w.Close()
-		return traceVia(cctx, st.DialContext, nil, 8*time.Second)
+		return traceVia(ctx, st.DialContext, nil, 8*time.Second)
 	}
 	return throughOne(ctx, kind, acc, ap)
 }
+
+// probeProfileWait is the handshake time of one disguise profile in a probe.
+const probeProfileWait = 3 * time.Second

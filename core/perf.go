@@ -18,47 +18,60 @@ type Perf struct {
 	UDPBuffer          int
 }
 
-var perfOnce struct {
-	sync.Once
-	p    Perf
+// perf is the profile in use: picked on first use, again after SetPerf changes it.
+var perf struct {
+	sync.Mutex
 	over string
+	p    *Perf
 }
 
-// SetPerf forces a profile (low, normal, high); empty is automatic.
+// SetPerf forces a profile (low, normal, high); empty or "auto" picks it from the phone.
 func SetPerf(name string) {
-	perfOnce.over = name
+	perf.Lock()
+	if name != perf.over {
+		perf.over = name
+		perf.p = nil
+	}
+	perf.Unlock()
 }
 
 func perfProfile() Perf {
-	perfOnce.Do(func() {
-		name := perfOnce.over
-		if name == "" || name == "auto" {
-			mb := memTotalMB()
-			switch {
-			case mb > 0 && mb < 3000 || runtime.NumCPU() <= 4:
-				name = "low"
-			case mb >= 7000 && runtime.NumCPU() >= 8:
-				name = "high"
-			default:
-				name = "normal"
-			}
-		}
-		switch name {
-		case "low":
-			perfOnce.p = Perf{Name: "low", TCPDefault: 256 << 10, TCPMax: 2 << 20, Queue: 256, UDPBuffer: 1 << 20}
-		case "high":
-			perfOnce.p = Perf{Name: "high", TCPDefault: 2 << 20, TCPMax: 16 << 20, Queue: 1024, UDPBuffer: 8 << 20}
-		default:
-			perfOnce.p = Perf{Name: "normal", TCPDefault: 1 << 20, TCPMax: 8 << 20, Queue: 512, UDPBuffer: 4 << 20}
-		}
-		logf("perf: %s profile (%d MB RAM, %d CPUs)", perfOnce.p.Name, memTotalMB(), runtime.NumCPU())
-	})
-	return perfOnce.p
+	perf.Lock()
+	defer perf.Unlock()
+	if perf.p == nil {
+		mb := memTotalMB()
+		p := perfFor(perf.over, mb, runtime.NumCPU())
+		perf.p = &p
+		logf("perf: %s profile (%d MB RAM, %d CPUs)", p.Name, mb, runtime.NumCPU())
+	}
+	return *perf.p
 }
 
-func udpBuffer() int { return perfProfile().UDPBuffer }
+// perfFor picks the profile for a phone with mb of RAM and cpus cores (pure, tested). A phone
+// with plenty of RAM is never "low" for having only four cores.
+func perfFor(over string, mb, cpus int) Perf {
+	name := over
+	if name == "" || name == "auto" {
+		switch {
+		case mb > 0 && mb < 3000:
+			name = "low"
+		case mb >= 7000 && cpus >= 4:
+			name = "high"
+		default:
+			name = "normal"
+		}
+	}
+	switch name {
+	case "low":
+		return Perf{Name: "low", TCPDefault: 256 << 10, TCPMax: 2 << 20, Queue: 256, UDPBuffer: 1 << 20}
+	case "high":
+		return Perf{Name: "high", TCPDefault: 2 << 20, TCPMax: 16 << 20, Queue: 1024, UDPBuffer: 8 << 20}
+	}
+	return Perf{Name: "normal", TCPDefault: 1 << 20, TCPMax: 8 << 20, Queue: 512, UDPBuffer: 4 << 20}
+}
 
-func memTotalMB() int {
+// memTotalMB is read once: the phone's RAM does not change.
+var memTotalMB = sync.OnceValue(func() int {
 	raw, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
 		return 0
@@ -73,4 +86,6 @@ func memTotalMB() int {
 		}
 	}
 	return 0
-}
+})
+
+func udpBuffer() int { return perfProfile().UDPBuffer }

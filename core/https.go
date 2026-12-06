@@ -4,12 +4,11 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
-	"time"
+	"strconv"
 
 	"golang.org/x/net/http2"
 )
@@ -18,6 +17,7 @@ import (
 // and optionally a fixed address (a front IP when the name does not resolve).
 type httpsTarget struct {
 	Host string         // TLS name and Host header
+	Port uint16         // the port when Addr is not set (0: 443)
 	Addr netip.AddrPort // zero: resolve Host on the phone's network
 	// the shape of our ClientHello (nil: Chrome) and the anti-filter knobs
 	Print *TLSPrint
@@ -30,14 +30,17 @@ type httpsTarget struct {
 // httpsDo sends one request over a fresh connection made the way the target asks, speaking
 // HTTP/2 or HTTP/1.1, whichever the server picks. The body is read whole (at most limit).
 func httpsDo(ctx context.Context, t httpsTarget, req *http.Request, limit int64) (*http.Response, []byte, error) {
-	port := uint16(443)
+	port := t.Port
+	if port == 0 {
+		port = 443
+	}
 	var raw net.Conn
 	var err error
 	switch {
 	case t.Dial != nil && t.Addr.IsValid():
 		raw, err = t.Dial(ctx, "tcp", t.Addr.String())
 	case t.Dial != nil:
-		raw, err = t.Dial(ctx, "tcp", net.JoinHostPort(t.Host, "443"))
+		raw, err = t.Dial(ctx, "tcp", net.JoinHostPort(t.Host, strconv.Itoa(int(port))))
 	case t.Addr.IsValid():
 		raw, err = dialTCP(ctx, []netip.AddrPort{t.Addr})
 	default:
@@ -47,12 +50,14 @@ func httpsDo(ctx context.Context, t httpsTarget, req *http.Request, limit int64)
 		return nil, nil, err
 	}
 	defer raw.Close()
+	// a session that stops (or a caller that gives up) ends the request at once, not at its deadline
+	defer context.AfterFunc(ctx, func() { _ = raw.Close() })()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = raw.SetDeadline(dl)
 	}
 	conn := raw
 	if t.Frag != nil {
-		conn = &fragConn{Conn: raw, f: *t.Frag}
+		conn = newFragConn(ctx, raw, *t.Frag)
 	}
 	cfg := &tls.Config{ServerName: t.Host, NextProtos: []string{"h2", "http/1.1"}, MinVersion: tls.VersionTLS12}
 	if t.ECH != nil {
@@ -91,13 +96,3 @@ func httpsDo(ctx context.Context, t httpsTarget, req *http.Request, limit int64)
 	}
 	return rsp, body, nil
 }
-
-// timeLeft is how long ctx still has, or d when it has no deadline.
-func timeLeft(ctx context.Context, d time.Duration) time.Duration {
-	if dl, ok := ctx.Deadline(); ok {
-		return time.Until(dl)
-	}
-	return d
-}
-
-func statusErr(rsp *http.Response) error { return fmt.Errorf("http %s", rsp.Status) }

@@ -40,7 +40,8 @@ func RegisterThrough(ctx context.Context, masqueFile string, h2 bool, kind, path
 	o := MasqueOpts{H2: h2, Keepalive: 20 * time.Second}
 	var t *masqueTunnel
 	var errs peerErrors
-	for _, p := range currentOutbound().filter(peerList(nil, acc, 443)) {
+	// the account's own gateway, then the base gateways of its pool (the team's own for a team device)
+	for _, p := range peerList(ctx, masqueBase(acc), acc, 443) {
 		t, err = dialMasque(ctx, acc, p, o, 8*time.Second)
 		if err == nil {
 			logf("account: API through the MASQUE tunnel via %s", p)
@@ -58,15 +59,21 @@ func RegisterThrough(ctx context.Context, masqueFile string, h2 bool, kind, path
 	return registerWith(withAPIDial(ctx, st.DialContext), kind, path, teamToken, team)
 }
 
-type apiDialKey struct{}
-
-func withAPIDial(ctx context.Context, d func(context.Context, string, string) (net.Conn, error)) context.Context {
-	return context.WithValue(ctx, apiDialKey{}, d)
-}
-
-func apiDialFrom(ctx context.Context) func(context.Context, string, string) (net.Conn, error) {
-	d, _ := ctx.Value(apiDialKey{}).(func(context.Context, string, string) (net.Conn, error))
-	return d
+// masqueBase are the first MASQUE gateways of an account's pool, after its own: the personal
+// 162.159.198.x, a Zero Trust team's 162.159.197.x.
+func masqueBase(acc *Account) []string {
+	base := "162.159.198."
+	if acc.Team != "" {
+		base = "162.159.197."
+	}
+	var out []string
+	if acc.EndpointV4 != "" {
+		out = append(out, net.JoinHostPort(acc.EndpointV4, "443"))
+	}
+	for i := 1; i <= 4; i++ {
+		out = append(out, base+strconv.Itoa(i)+":443")
+	}
+	return out
 }
 
 // ------------------------------------------------------------ the old core's accounts
@@ -81,6 +88,9 @@ func ImportAether(from, to string) ([]string, error) {
 		"identity-masque-secondary.toml": "masque2.json",
 	}
 	entries, err := os.ReadDir(from)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil // no old core on this phone: nothing to bring over
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -237,13 +247,21 @@ func parseTOML(s string) map[string]string {
 		}
 		switch {
 		case strings.HasPrefix(v, `"`):
-			if u, err := strconv.Unquote(v[:strings.LastIndex(v, `"`)+1]); err == nil {
+			// up to the closing quote of the string itself (a comment after it may hold quotes too)
+			end := closingQuote(v)
+			if end < 0 {
+				v = unescapeTOML(v[1:]) // never closed: the rest of the line
+			} else if u, err := strconv.Unquote(v[:end+1]); err == nil {
 				v = u
 			} else {
-				v = unescapeTOML(strings.Trim(v, `"`))
+				v = unescapeTOML(v[1:end])
 			}
 		case strings.HasPrefix(v, `'`):
-			v = strings.Trim(v[:strings.LastIndex(v, `'`)+1], `'`)
+			if end := strings.IndexByte(v[1:], '\''); end >= 0 {
+				v = v[1 : end+1]
+			} else {
+				v = v[1:]
+			}
 		default:
 			if j := strings.Index(v, "#"); j >= 0 {
 				v = strings.TrimSpace(v[:j])
@@ -253,6 +271,20 @@ func parseTOML(s string) map[string]string {
 	next:
 	}
 	return out
+}
+
+// closingQuote is the index of the quote that ends the basic string v starts with (an escaped
+// quote inside it does not), or -1 when it never ends.
+func closingQuote(v string) int {
+	for i := 1; i < len(v); i++ {
+		switch v[i] {
+		case '\\':
+			i++
+		case '"':
+			return i
+		}
+	}
+	return -1
 }
 
 func unescapeTOML(s string) string {

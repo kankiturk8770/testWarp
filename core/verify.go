@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -28,12 +29,14 @@ type Trace struct {
 	RTT  int    `json:"rtt_ms"`
 }
 
-// defaultVerifyURLs: Cloudflare's trace by address (no lookup needed inside the tunnel).
-// HTTPS first: plain http://1.1.1.1 now answers 301 (to https) with no trace lines in it.
-var defaultVerifyURLs = []string{"https://1.1.1.1/cdn-cgi/trace", "https://1.0.0.1/cdn-cgi/trace", "http://1.1.1.1/cdn-cgi/trace"}
+// defaultVerifyURLs: Cloudflare's trace by address (no lookup needed inside the tunnel), over
+// HTTPS only: its certificate is checked, so an answer that passes came from Cloudflare through
+// the tunnel. (Plain http://1.1.1.1 answers 301 with no trace in it: proof of nothing.)
+var defaultVerifyURLs = []string{"https://1.1.1.1/cdn-cgi/trace", "https://1.0.0.1/cdn-cgi/trace"}
 
 // traceVia makes a real request through the tunnel (dial is the session's stack) and reads
-// where it came out. A 2xx answer without trace lines (a 204 check page) counts too.
+// where it came out. Only a 2xx counts: from the trace page with an address in it, or a 204 from
+// a check page of the user's own. A redirect is not proof the tunnel carries traffic.
 func traceVia(ctx context.Context, dial func(ctx context.Context, network, addr string) (net.Conn, error), urls []string, wait time.Duration) (*Trace, error) {
 	if len(urls) == 0 {
 		urls = defaultVerifyURLs
@@ -107,11 +110,6 @@ func traceOnce(ctx context.Context, dial func(ctx context.Context, network, addr
 	rtt := int(time.Since(start).Milliseconds())
 	body, _ := io.ReadAll(io.LimitReader(rsp.Body, 8<<10))
 	t := &Trace{RTT: rtt}
-	if rsp.StatusCode/100 == 3 {
-		// a redirect is still an answer from the far side: the tunnel carries traffic, only
-		// where it came out is unknown (an unknown exit passes the exit rule)
-		return t, nil
-	}
 	if rsp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("check page answered %s", rsp.Status)
 	}
@@ -131,6 +129,12 @@ func traceOnce(ctx context.Context, dial func(ctx context.Context, network, addr
 			t.Warp = v
 		}
 	}
+	if rsp.StatusCode == http.StatusNoContent {
+		return t, nil // a check page that answers 204 by design
+	}
+	if _, err := netip.ParseAddr(t.IP); err != nil {
+		return nil, fmt.Errorf("check page answered %s without a trace", rsp.Status)
+	}
 	return t, nil
 }
 
@@ -141,10 +145,14 @@ type ExitRule struct {
 	Deny  []string `json:"deny,omitempty"`
 }
 
-// ok says whether a trace is an allowed exit; an unknown place passes (nothing to judge by).
+// ok says whether a trace is an allowed exit. With an allow list, an exit whose place is not
+// known does not pass (it could be anywhere); with a deny list only, it does.
 func (r *ExitRule) ok(t *Trace) bool {
-	if r == nil || t == nil || (t.Colo == "" && t.Loc == "") {
+	if r == nil {
 		return true
+	}
+	if t == nil || (t.Colo == "" && t.Loc == "") {
+		return len(r.Allow) == 0
 	}
 	match := func(list []string) bool {
 		for _, x := range list {

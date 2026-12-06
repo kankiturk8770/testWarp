@@ -16,10 +16,10 @@ func main() {
 	out := flag.String("out", "account.json", "account file")
 	proxy := flag.String("proxy", "", "upstream proxy (socks5:// or http://)")
 	flag.Parse()
-	core.SetOutbound(core.Outbound{Proxy: *proxy})
 	if *reg != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
+		ctx = core.WithNet(ctx, core.Outbound{Proxy: *proxy}, core.APIOpts{})
 		a, err := core.Register(ctx, *reg, *out, "", "")
 		fmt.Print(core.DrainLog() + "\n")
 		if err != nil {

@@ -56,6 +56,8 @@ func httpProxyConn(ctx context.Context, c net.Conn, st *Stack) {
 		return
 	}
 	defer up.Close()
+	// the session stopping ends the connection at once
+	defer context.AfterFunc(ctx, func() { _ = c.Close(); _ = up.Close() })()
 	_ = c.SetDeadline(time.Time{})
 	if req.Method == http.MethodConnect {
 		if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {

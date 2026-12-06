@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,38 +40,56 @@ type ECHOpts struct {
 	DNS string `json:"dns,omitempty"`
 }
 
-func echConfigs(ctx context.Context, o ECHOpts) []byte {
+// echMiss is how long a name whose keys were not found is not asked again.
+const echMiss = 60 * time.Second
+
+// echConfigs returns the ECH keys of o's name (nil when none are found). dial, when set, carries
+// the DoH questions (inside a tunnel). The cache is never locked while the network is asked: two
+// connections that need keys at once both ask, and the first answer is kept.
+func echConfigs(ctx context.Context, o ECHOpts, dial func(ctx context.Context, network, addr string) (net.Conn, error)) []byte {
 	name := strings.TrimSuffix(strings.TrimSpace(o.Domain), ".")
 	if name == "" {
 		name = echDefaultName
 	}
 	key := name + "|" + o.DNS
 	echCache.Lock()
-	defer echCache.Unlock()
-	if e, ok := echCache.m[key]; ok && time.Since(e.at) < 30*time.Minute {
+	e, ok := echCache.m[key]
+	echCache.Unlock()
+	if ok && e.list != nil && time.Since(e.at) < 30*time.Minute {
 		return e.list
+	}
+	if ok && e.list == nil && time.Since(e.at) < echMiss {
+		return nil // looked for a moment ago and not found
 	}
 	q, err := dnsQuery(name+".", dnsmessage.TypeHTTPS)
 	if err != nil {
 		return nil
 	}
-	for _, ask := range dnsAskers(o.DNS) {
+	var list []byte
+	for _, ask := range dnsAskers(o.DNS, dial) {
 		cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		ans, err := ask(cctx, q)
 		cancel()
 		if err != nil {
 			continue
 		}
-		if list := echFromAnswer(ans); list != nil {
-			if echCache.m == nil {
-				echCache.m = map[string]echEntry{}
-			}
-			echCache.m[key] = echEntry{list, time.Now()}
-			return list
+		if list = echFromAnswer(ans); list != nil {
+			break
 		}
 	}
-	logf("ech: no keys found for %s; connecting without it", name)
-	return nil
+	if list == nil && ctx.Err() != nil {
+		return nil // the caller gave up: not a finding about the name
+	}
+	echCache.Lock()
+	if echCache.m == nil {
+		echCache.m = map[string]echEntry{}
+	}
+	echCache.m[key] = echEntry{list, time.Now()}
+	echCache.Unlock()
+	if list == nil {
+		logf("ech: no keys found for %s; connecting without it", name)
+	}
+	return list
 }
 
 func dnsQuery(name string, t dnsmessage.Type) ([]byte, error) {
@@ -92,14 +111,21 @@ func dnsQuery(name string, t dnsmessage.Type) ([]byte, error) {
 
 type dnsAsker func(context.Context, []byte) ([]byte, error)
 
-// dnsAskers: the user's server, or Cloudflare's by DoH and then plain DNS.
-func dnsAskers(server string) []dnsAsker {
+// dohNames: the names public resolvers by address answer to.
+var dohNames = map[string]string{"1.1.1.1": "cloudflare-dns.com", "1.0.0.1": "cloudflare-dns.com",
+	"8.8.8.8": "dns.google", "8.8.4.4": "dns.google", "9.9.9.9": "dns.quad9.net"}
+
+// dnsAskers: the user's server, or Cloudflare's by DoH and then plain DNS. dial, when set,
+// carries the DoH ones (plain DNS over UDP never goes through it, so it is left out then).
+func dnsAskers(server string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) []dnsAsker {
 	server = strings.TrimSpace(server)
 	switch {
+	case server == "" && dial != nil:
+		return []dnsAsker{dohAsker("https://1.1.1.1/dns-query", dial), dohAsker("https://1.0.0.1/dns-query", dial)}
 	case server == "":
 		return []dnsAsker{dohAsker("https://1.1.1.1/dns-query", nil), dohAsker("https://1.0.0.1/dns-query", nil), udpAsker("1.1.1.1:53")}
 	case strings.HasPrefix(server, "https://"):
-		return []dnsAsker{dohAsker(server, nil)}
+		return []dnsAsker{dohAsker(server, dial)}
 	default:
 		if _, _, err := net.SplitHostPort(server); err != nil {
 			server = net.JoinHostPort(server, "53")
@@ -115,12 +141,19 @@ func dohAsker(u string, dial func(ctx context.Context, network, addr string) (ne
 		if err != nil {
 			return nil, err
 		}
-		t := httpsTarget{Host: pu.Hostname(), Dial: dial}
+		port := uint16(443)
+		if ps := pu.Port(); ps != "" {
+			p, err := strconv.Atoi(ps)
+			if err != nil || p < 1 || p > 65535 {
+				return nil, fmt.Errorf("doh url %s: bad port", u)
+			}
+			port = uint16(p)
+		}
+		t := httpsTarget{Host: pu.Hostname(), Port: port, Dial: dial}
 		if ip, err := netip.ParseAddr(pu.Hostname()); err == nil {
-			t.Addr = netip.AddrPortFrom(ip, 443)
+			t.Addr = netip.AddrPortFrom(ip, port)
 			// Cloudflare's resolver by address answers to its own name
-			t.Host = map[string]string{"1.1.1.1": "cloudflare-dns.com", "1.0.0.1": "cloudflare-dns.com",
-				"8.8.8.8": "dns.google", "8.8.4.4": "dns.google", "9.9.9.9": "dns.quad9.net"}[ip.String()]
+			t.Host = dohNames[ip.String()]
 			if t.Host == "" {
 				t.Host = ip.String()
 			}

@@ -67,7 +67,7 @@ func CodeOf(msg string) string {
 		return "API_REJECTED"
 	case has("account") && has("no such file", "incomplete"):
 		return "NO_ACCOUNT"
-	case has("proxy"):
+	case isProxyErr(m):
 		return "PROXY_FAILED"
 	case has("allowed family"):
 		return "NO_ADDRESS_FAMILY"
@@ -83,4 +83,15 @@ func CodeOf(msg string) string {
 		return "BAD_CONFIG"
 	}
 	return "CORE_ERROR"
+}
+
+// isProxyErr says whether a (lower-case) message is about the upstream proxy. Only our own
+// wording counts: "proxy" alone also matches a SNI such as consumer-masque-proxy.cloudflareclient.com.
+func isProxyErr(m string) bool {
+	for _, x := range []string{"socks proxy", "http proxy", "proxy scheme", "proxy: ", "upstream proxy"} {
+		if strings.Contains(m, x) {
+			return true
+		}
+	}
+	return false
 }

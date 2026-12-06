@@ -28,8 +28,11 @@ import (
 var Version = "dev"
 
 var (
+	// mu guards session only, never held over a network call, so kanki_status never waits
 	mu      sync.Mutex
 	session *core.Session
+	// startMu keeps one start or stop at a time
+	startMu sync.Mutex
 )
 
 func init() {
@@ -87,6 +90,14 @@ func asciiJSON(b []byte) string {
 	return sb.String()
 }
 
+// cStr reads a C string; a nil pointer is the empty string.
+func cStr(p *C.char) string {
+	if p == nil {
+		return ""
+	}
+	return C.GoString(p)
+}
+
 func failText(err error) string {
 	return replyText(map[string]any{"ok": false, "error": err.Error(), "error_fa": core.Persian(err.Error()), "code": core.ErrCode(err)})
 }
@@ -108,8 +119,7 @@ func kanki_version() *C.char {
 //
 //export kanki_crash_file
 func kanki_crash_file(path *C.char) *C.char {
-	p := C.GoString(path)
-	return C.CString(safely("kanki_crash_file", func() string { return crashFileText(p) }))
+	return C.CString(safely("kanki_crash_file", func() string { return crashFileText(cStr(path)) }))
 }
 
 func crashFileText(path string) string {
@@ -129,19 +139,24 @@ func crashFileText(path string) string {
 //
 //export kanki_start
 func kanki_start(cfg *C.char) *C.char {
-	raw := []byte(C.GoString(cfg))
 	return C.CString(safely("kanki_start", func() string {
+		raw := []byte(cStr(cfg))
+		startMu.Lock()
+		defer startMu.Unlock()
 		mu.Lock()
-		defer mu.Unlock()
-		if session != nil {
-			session.Stop()
-			session = nil
+		old := session
+		session = nil
+		mu.Unlock()
+		if old != nil {
+			old.Stop()
 		}
 		s, err := core.Start(raw)
 		if err != nil {
 			return failText(err)
 		}
+		mu.Lock()
 		session = s
+		mu.Unlock()
 		return replyText(map[string]any{"ok": true})
 	}))
 }
@@ -162,6 +177,8 @@ func kanki_status() *C.char {
 //export kanki_stop
 func kanki_stop() {
 	quietly("kanki_stop", func() {
+		startMu.Lock()
+		defer startMu.Unlock()
 		mu.Lock()
 		s := session
 		session = nil
@@ -221,26 +238,24 @@ type regRequest struct {
 	FragM string         `json:"frag_mode,omitempty"`
 }
 
-func (r *regRequest) apply() error {
-	core.SetOutbound(core.Outbound{Proxy: r.Proxy, IP: r.IP})
+// netCtx is ctx carrying how this request reaches the network.
+func (r *regRequest) netCtx(ctx context.Context) (context.Context, error) {
 	o := core.APIOpts{Print: r.TLS, ECH: r.ECH, From: r.From}
 	if r.Frag {
 		f, err := core.ParseFrag(r.FragS, r.FragD, r.FragM)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		o.Frag = f
 	}
-	core.SetAPIOpts(o)
-	return nil
+	return core.WithNet(ctx, core.Outbound{Proxy: r.Proxy, IP: r.IP}, o), nil
 }
 
 // kanki_register makes one WARP account and saves it; it blocks until Cloudflare answers.
 //
 //export kanki_register
 func kanki_register(req *C.char) *C.char {
-	raw := C.GoString(req)
-	return C.CString(safely("kanki_register", func() string { return registerJSON(raw) }))
+	return C.CString(safely("kanki_register", func() string { return registerJSON(cStr(req)) }))
 }
 
 // registerJSON is kanki_register without C: the request and the reply as JSON text.
@@ -249,14 +264,15 @@ func registerJSON(raw string) string {
 	if err := json.Unmarshal([]byte(raw), &r); err != nil {
 		return failText(err)
 	}
-	if err := r.apply(); err != nil {
-		return failText(err)
-	}
 	if r.TimeoutS <= 0 {
 		r.TimeoutS = 120
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.TimeoutS)*time.Second)
 	defer cancel()
+	ctx, err := r.netCtx(ctx)
+	if err != nil {
+		return failText(err)
+	}
 	regOne := func(ctx context.Context, kind, path, tok, team string) (*core.Account, error) {
 		if r.Via != "" {
 			return core.RegisterThrough(ctx, r.Via, r.ViaH2, kind, path, tok, team)
@@ -315,8 +331,12 @@ func deviceReply(path string, a *core.Account, err error) map[string]any {
 //
 //export kanki_scan
 func kanki_scan(req *C.char) *C.char {
-	raw := C.GoString(req)
-	return C.CString(safely("kanki_scan", func() string {
+	return C.CString(safely("kanki_scan", func() string { return scanJSON(cStr(req)) }))
+}
+
+// scanJSON is kanki_scan without C.
+func scanJSON(raw string) string {
+	{
 		var r struct {
 			core.ScanReq
 			Proxy string `json:"proxy,omitempty"`
@@ -325,16 +345,23 @@ func kanki_scan(req *C.char) *C.char {
 		if err := json.Unmarshal([]byte(raw), &r); err != nil {
 			return failText(err)
 		}
-		core.SetOutbound(core.Outbound{Proxy: r.Proxy, IP: r.IP})
-		hits, err := core.Scan(context.Background(), r.ScanReq)
+		ctx := core.WithNet(context.Background(), core.Outbound{Proxy: r.Proxy, IP: r.IP}, core.APIOpts{})
+		res, err := core.Scan(ctx, r.ScanReq)
 		if err != nil {
 			return failText(err)
 		}
-		if hits == nil {
-			hits = []core.ScanHit{}
+		if res.Hits == nil {
+			res.Hits = []core.ScanHit{}
 		}
-		return replyText(map[string]any{"ok": true, "hits": hits})
-	}))
+		return replyText(map[string]any{"ok": true, "hits": res.Hits, "sent": res.Sent, "rate": res.Rate, "slowdowns": res.Slowdowns})
+	}
+}
+
+// kanki_scan_progress says how far the running scan is (polled while kanki_scan blocks).
+//
+//export kanki_scan_progress
+func kanki_scan_progress() *C.char {
+	return C.CString(safely("kanki_scan_progress", func() string { return replyText(core.ScanProgress()) }))
 }
 
 //export kanki_scan_cancel
@@ -344,14 +371,22 @@ func kanki_scan_cancel() { quietly("kanki_scan_cancel", core.CancelScan) }
 //
 //export kanki_probe
 func kanki_probe(req *C.char) *C.char {
-	raw := C.GoString(req)
-	return C.CString(safely("kanki_probe", func() string {
+	return C.CString(safely("kanki_probe", func() string { return probeJSON(cStr(req)) }))
+}
+
+// probeJSON is kanki_probe without C.
+func probeJSON(raw string) string {
+	{
 		var r struct {
 			Account  string    `json:"account"`
 			Kind     string    `json:"kind"`
 			Endpoint string    `json:"endpoint"`
 			AWG      *core.AWG `json:"awg,omitempty"`
-			TimeoutS int       `json:"timeout_s,omitempty"`
+			// the Amnezia level learned for this network (tried first)
+			Level    string `json:"level,omitempty"`
+			TimeoutS int    `json:"timeout_s,omitempty"`
+			Proxy    string `json:"proxy,omitempty"`
+			IP       string `json:"ip,omitempty"`
 		}
 		if err := json.Unmarshal([]byte(raw), &r); err != nil {
 			return failText(err)
@@ -361,20 +396,21 @@ func kanki_probe(req *C.char) *C.char {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.TimeoutS)*time.Second)
 		defer cancel()
-		t, err := core.ProbeThrough(ctx, r.Account, r.Kind, r.Endpoint, r.AWG)
+		ctx = core.WithNet(ctx, core.Outbound{Proxy: r.Proxy, IP: r.IP}, core.APIOpts{})
+		t, err := core.ProbeThrough(ctx, r.Account, r.Kind, r.Endpoint, r.AWG, r.Level)
 		if err != nil {
 			return failText(err)
 		}
 		return replyText(map[string]any{"ok": true, "ip": t.IP, "colo": t.Colo, "loc": t.Loc, "warp": t.Warp, "rtt_ms": t.RTT})
-	}))
+	}
 }
 
 // kanki_import turns the old core's account files into ours.
 //
 //export kanki_import
 func kanki_import(req *C.char) *C.char {
-	raw := C.GoString(req)
 	return C.CString(safely("kanki_import", func() string {
+		raw := cStr(req)
 		var r struct {
 			From string `json:"from"`
 			To   string `json:"to"`

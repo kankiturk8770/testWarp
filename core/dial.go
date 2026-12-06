@@ -13,7 +13,6 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
-	"sync"
 	"time"
 )
 
@@ -24,24 +23,6 @@ type Outbound struct {
 	Proxy string `json:"proxy,omitempty"`
 	// v4, v6 or both (default)
 	IP string `json:"ip,omitempty"`
-}
-
-var outbound struct {
-	sync.Mutex
-	o Outbound
-}
-
-// SetOutbound changes how the core reaches the internet from now on.
-func SetOutbound(o Outbound) {
-	outbound.Lock()
-	outbound.o = o
-	outbound.Unlock()
-}
-
-func currentOutbound() Outbound {
-	outbound.Lock()
-	defer outbound.Unlock()
-	return outbound.o
 }
 
 // allows says whether an address's family may be used.
@@ -151,6 +132,15 @@ func happyEyeballs(ctx context.Context, addrs []netip.AddrPort, dial func(contex
 				timer.Reset(heDelay)
 			}
 		case <-ctx.Done():
+			// the dials still out may yet connect: whatever they bring is closed, never leaked
+			cancel()
+			go func(left int) {
+				for ; left > 0; left-- {
+					if x := <-results; x.c != nil {
+						_ = x.c.Close()
+					}
+				}
+			}(pending)
 			return nil, ctx.Err()
 		}
 	}
@@ -159,7 +149,7 @@ func happyEyeballs(ctx context.Context, addrs []netip.AddrPort, dial func(contex
 
 // dialTCP connects to one of addrs (Happy Eyeballs), through the upstream proxy when set.
 func dialTCP(ctx context.Context, addrs []netip.AddrPort) (net.Conn, error) {
-	o := currentOutbound()
+	o := outboundOf(ctx)
 	addrs = interleave(o.filter(addrs))
 	if len(addrs) == 0 {
 		return nil, fmt.Errorf("no address of the allowed family (%s)", o.IP)
@@ -174,7 +164,7 @@ func dialHostTCP(ctx context.Context, host string, port uint16) (net.Conn, error
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return dialTCP(ctx, []netip.AddrPort{netip.AddrPortFrom(ip.Unmap(), port)})
 	}
-	o := currentOutbound()
+	o := outboundOf(ctx)
 	if o.Proxy != "" {
 		// the proxy resolves the name; our resolver may be the one that is poisoned
 		return dialOne(ctx, o, net.JoinHostPort(host, strconv.Itoa(int(port))))
@@ -207,7 +197,7 @@ func dialOne(ctx context.Context, o Outbound, addr string) (net.Conn, error) {
 	}
 	c, err := d.DialContext(ctx, "tcp", u.Host)
 	if err != nil {
-		return nil, fmt.Errorf("proxy %s: %w", u.Host, err)
+		return nil, fmt.Errorf("upstream proxy %s: %w", u.Host, err)
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		_ = c.SetDeadline(dl)
@@ -244,8 +234,14 @@ func socksConnect(c net.Conn, u *url.URL, addr string) error {
 	switch r[1] {
 	case 0:
 	case 2:
+		if u.User == nil {
+			return errors.New("socks proxy asked for a password none was given")
+		}
 		user := u.User.Username()
 		pass, _ := u.User.Password()
+		if len(user) > 255 || len(pass) > 255 {
+			return errors.New("socks proxy user name or password longer than 255 bytes")
+		}
 		b := []byte{1, byte(len(user))}
 		b = append(b, user...)
 		b = append(b, byte(len(pass)))
@@ -266,7 +262,10 @@ func socksConnect(c net.Conn, u *url.URL, addr string) error {
 	if err != nil {
 		return err
 	}
-	port, _ := strconv.Atoi(portS)
+	port, err := strconv.Atoi(portS)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("socks proxy: bad port %q", portS)
+	}
 	req := []byte{5, 1, 0}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if ip.Is4() {
@@ -279,6 +278,9 @@ func socksConnect(c net.Conn, u *url.URL, addr string) error {
 			req = append(req, a[:]...)
 		}
 	} else {
+		if len(host) > 255 {
+			return errors.New("socks proxy: host name longer than 255 bytes")
+		}
 		req = append(req, 3, byte(len(host)))
 		req = append(req, host...)
 	}

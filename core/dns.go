@@ -1,8 +1,11 @@
 package core
 
 import (
+	"bytes"
 	"context"
-
+	"fmt"
+	"io"
+	"net/http"
 	"net/netip"
 	"sync/atomic"
 	"time"
@@ -14,15 +17,48 @@ import (
 
 // dohRelay answers the phone's plain DNS (UDP port 53, any server) with DNS-over-HTTPS asked
 // through the tunnel, so no question leaves in the clear, not even inside the tunnel, and
-// the answers are not the ones a filter could rewrite.
+// the answers are not the ones a filter could rewrite. Its connection to the DoH server stays
+// open between questions (one TCP+TLS+HTTP/2 handshake, not one per question).
 type dohRelay struct {
-	ask      dnsAsker
+	ctx      context.Context
+	url      string
+	client   *http.Client
+	tr       *http.Transport
 	write    func([]byte)
 	inflight atomic.Int32
 }
 
-func newDoHRelay(server string, st *Stack, write func([]byte)) *dohRelay {
-	return &dohRelay{ask: dohAsker(server, st.DialContext), write: write}
+func newDoHRelay(ctx context.Context, server string, st *Stack, write func([]byte)) *dohRelay {
+	tr := &http.Transport{
+		DialContext:         st.DialContext,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 8 * time.Second,
+	}
+	return &dohRelay{ctx: ctx, url: server, tr: tr, client: &http.Client{Transport: tr, Timeout: 8 * time.Second}, write: write}
+}
+
+// Close lets the kept connections go.
+func (r *dohRelay) Close() { r.tr.CloseIdleConnections() }
+
+// ask sends one question (RFC 8484, POST).
+func (r *dohRelay) ask(ctx context.Context, q []byte) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url, bytes.NewReader(q))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("Accept", "application/dns-message")
+	rsp, err := r.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("doh %s", rsp.Status)
+	}
+	return io.ReadAll(io.LimitReader(rsp.Body, 64<<10))
 }
 
 // take answers p itself when it is a DNS question; false leaves it to the tunnel.
@@ -38,13 +74,15 @@ func (r *dohRelay) take(p []byte) bool {
 	r.inflight.Add(1)
 	go func() {
 		defer r.inflight.Add(-1)
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
 		defer cancel()
 		ans, err := r.ask(ctx, q)
 		if err != nil || len(ans) < 12 {
 			return
 		}
-		r.write(udpPacketFrom(dst, src, ans))
+		if pkt := udpPacketFrom(dst, src, ans); pkt != nil {
+			r.write(pkt)
+		}
 	}()
 	return true
 }
@@ -84,8 +122,15 @@ func udpOf(p []byte) (src, dst netip.AddrPort, payload []byte, ok bool) {
 	return
 }
 
-// udpPacketFrom builds an IPv4 or IPv6 UDP packet with correct checksums.
+// dnsAnswerMax is the largest DNS answer handed back to the phone (an IP packet's lengths are 16 bits).
+const dnsAnswerMax = 4096
+
+// udpPacketFrom builds an IPv4 or IPv6 UDP packet with correct checksums (nil for a payload too
+// large to carry).
 func udpPacketFrom(src, dst netip.AddrPort, payload []byte) []byte {
+	if len(payload) > dnsAnswerMax {
+		return nil
+	}
 	ulen := header.UDPMinimumSize + len(payload)
 	var b []byte
 	var srcA, dstA tcpip.Address

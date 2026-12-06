@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -44,6 +45,8 @@ func socksConn(ctx context.Context, c net.Conn, st *Stack) {
 		return
 	}
 	defer up.Close()
+	// the session stopping ends the connection at once
+	defer context.AfterFunc(ctx, func() { _ = c.Close(); _ = up.Close() })()
 	if _, err := c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
 		return
 	}
@@ -63,6 +66,11 @@ func socksHandshake(c net.Conn) (string, error) {
 	methods := make([]byte, h[1])
 	if _, err := io.ReadFull(c, methods); err != nil {
 		return "", err
+	}
+	// we take only "no authentication" (the port is loopback): a client that does not offer it is told so
+	if !bytes.Contains(methods, []byte{0}) {
+		_, _ = c.Write([]byte{5, 0xff})
+		return "", errors.New("socks client offers no method we take")
 	}
 	if _, err := c.Write([]byte{5, 0}); err != nil {
 		return "", err

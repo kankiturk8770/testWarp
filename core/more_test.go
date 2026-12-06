@@ -16,9 +16,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,21 +43,22 @@ func TestScanWireGuard(t *testing.T) {
 	cpriv, _ := ecdh.X25519().GenerateKey(rand.Reader)
 	port, spub := wgServer(t, cpriv.PublicKey().Bytes())
 	writeWGAccount(t, dir, "wg.json", cpriv, spub, port)
-	hits, err := Scan(context.Background(), ScanReq{Kind: "wg", Mode: "balanced", Accounts: dir, Budget: 5,
+	res, err := Scan(context.Background(), ScanReq{Kind: "wg", Mode: "balanced", Accounts: dir, Budget: 5,
 		Prefixes: []string{"127.0.0.0/30"}, Ports: []int{port}, Targets: []string{fmt.Sprintf("127.0.0.1:%d", port)}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	hits := res.Hits
 	// the server listens on every loopback address: 127.0.0.1 or .2 may answer first
 	if len(hits) == 0 || !strings.HasSuffix(hits[0].Endpoint, fmt.Sprintf(":%d", port)) {
 		t.Fatalf("hits %+v", hits)
 	}
 	// a forged answer (right size, right index, wrong keys) does not pass
-	h, _ := newWGHello(cpriv.Bytes(), spub, nil)
+	h, w, _ := newWGHello(cpriv.Bytes(), spub, nil)
 	fake := make([]byte, wgRespSize)
 	fake[0] = 2
 	binary.LittleEndian.PutUint32(fake[8:], h.sender)
-	if h.check(fake) {
+	if w.check(h, fake) {
 		t.Fatal("forged answer accepted")
 	}
 }
@@ -65,11 +68,12 @@ func TestScanMasqueAndIronclad(t *testing.T) {
 	addr, pemKey := h3Server(t, far)
 	dir := t.TempDir()
 	masqueAccount(t, dir, "masque.json", pemKey)
-	hits, err := Scan(context.Background(), ScanReq{Kind: "h3", Mode: "ironclad", Accounts: dir, Budget: 6,
+	res, err := Scan(context.Background(), ScanReq{Kind: "h3", Mode: "ironclad", Accounts: dir, Budget: 6,
 		Prefixes: []string{"127.0.0.0/30"}, Ports: []int{int(addr.Port())}, Targets: []string{addr.String()}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	hits := res.Hits
 	if len(hits) == 0 || hits[0].Endpoint != addr.String() || !hits[0].Proven || hits[0].Colo != "TST" {
 		t.Fatalf("hits %+v\n%s", hits, DrainLog())
 	}
@@ -77,8 +81,9 @@ func TestScanMasqueAndIronclad(t *testing.T) {
 	_, other := serverCert(t)
 	dir2 := t.TempDir()
 	masqueAccount(t, dir2, "masque.json", other)
-	hits, _ = Scan(context.Background(), ScanReq{Kind: "h3", Mode: "turbo", Accounts: dir2, Budget: 3, Targets: []string{addr.String()},
+	res, _ = Scan(context.Background(), ScanReq{Kind: "h3", Mode: "turbo", Accounts: dir2, Budget: 3, Targets: []string{addr.String()},
 		Prefixes: []string{"127.0.0.0/30"}, Ports: []int{int(addr.Port())}})
+	hits = res.Hits
 	if len(hits) != 0 {
 		t.Fatalf("unpinned gateway taken: %+v", hits)
 	}
@@ -91,10 +96,14 @@ func TestExitRule(t *testing.T) {
 	for _, c := range []struct {
 		colo, loc string
 		ok        bool
-	}{{"FRA", "DE", false}, {"MUC", "DE", true}, {"IST", "TR", true}, {"AMS", "NL", false}, {"", "", true}} {
+	}{{"FRA", "DE", false}, {"MUC", "DE", true}, {"IST", "TR", true}, {"AMS", "NL", false}, {"", "", false}} {
 		if got := r.ok(&Trace{Colo: c.colo, Loc: c.loc}); got != c.ok {
 			t.Fatalf("%s %s: %v", c.colo, c.loc, got)
 		}
+	}
+	// an unknown place passes only a rule that allows everything but its denials
+	if !(&ExitRule{Deny: []string{"FRA"}}).ok(&Trace{}) {
+		t.Fatal("deny-only rule refused an unknown place")
 	}
 	far := farStack(t)
 	addr, pemKey := h3Server(t, far)
@@ -331,10 +340,9 @@ func TestUpstreamProxies(t *testing.T) {
 			}()
 		}
 	}()
-	defer SetOutbound(Outbound{})
 	for _, p := range []string{"socks5://" + sp.Addr().String(), "http://" + hp.Addr().String()} {
-		SetOutbound(Outbound{Proxy: p})
-		c, err := dialTCP(context.Background(), []netip.AddrPort{netip.MustParseAddrPort(target.Addr().String())})
+		ctx := WithNet(context.Background(), Outbound{Proxy: p}, APIOpts{})
+		c, err := dialTCP(ctx, []netip.AddrPort{netip.MustParseAddrPort(target.Addr().String())})
 		if err != nil {
 			t.Fatalf("%s: %v", p, err)
 		}
@@ -397,24 +405,29 @@ func TestHTTPProxyListener(t *testing.T) {
 func TestDoHRelayAnswers(t *testing.T) {
 	var asked atomic.Int32
 	got := make(chan []byte, 1)
-	r := &dohRelay{
-		ask: func(ctx context.Context, q []byte) ([]byte, error) {
-			asked.Add(1)
-			var p dnsmessage.Parser
-			h, err := p.Start(q)
-			if err != nil {
-				return nil, err
-			}
-			qs, _ := p.AllQuestions()
-			b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true})
-			b.StartQuestions()
-			b.Question(qs[0])
-			b.StartAnswers()
-			b.AResource(dnsmessage.ResourceHeader{Name: qs[0].Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: [4]byte{9, 9, 9, 9}})
-			return b.Finish()
-		},
-		write: func(p []byte) { got <- p },
-	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		asked.Add(1)
+		q, _ := io.ReadAll(req.Body)
+		var p dnsmessage.Parser
+		h, err := p.Start(q)
+		if err != nil || req.Header.Get("Content-Type") != "application/dns-message" {
+			http.Error(w, "bad", http.StatusBadRequest)
+			return
+		}
+		qs, _ := p.AllQuestions()
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true})
+		b.StartQuestions()
+		b.Question(qs[0])
+		b.StartAnswers()
+		b.AResource(dnsmessage.ResourceHeader{Name: qs[0].Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: [4]byte{9, 9, 9, 9}})
+		out, _ := b.Finish()
+		w.Header().Set("Content-Type", "application/dns-message")
+		w.Write(out)
+	}))
+	defer srv.Close()
+	tr := srv.Client().Transport.(*http.Transport)
+	r := &dohRelay{ctx: context.Background(), url: srv.URL + "/dns-query", tr: tr, client: srv.Client(), write: func(p []byte) { got <- p }}
+	defer r.Close()
 	q, _ := dnsQuery("example.com.", dnsmessage.TypeA)
 	phone := netip.MustParseAddrPort("172.16.0.2:40000")
 	dnsSrv := netip.MustParseAddrPort("1.1.1.1:53")
@@ -539,6 +552,8 @@ func TestWireGuardInWireGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	socks := freeTCPAddr(t)
+	time.Sleep(100 * time.Millisecond)
+	before := runtime.NumGoroutine()
 	raw, _ := json.Marshal(Config{Transport: "wiw", Accounts: dir, TunFd: -1, Socks: socks, PeerWait: 4, Remember: ptr(false),
 		Peers: []string{fmt.Sprintf("127.0.0.1:%d", port)}, InnerPeers: []string{farIP + ":2408"},
 		VerifyURLs: []string{"http://10.8.0.1/cdn-cgi/trace"}})
@@ -553,6 +568,15 @@ func TestWireGuardInWireGuard(t *testing.T) {
 	}
 	if got := getFrom(t, socks, "10.8.0.1", "wiw"); got != "hello /wiw" {
 		t.Fatalf("got %q", got)
+	}
+	// Stop takes the outer layer down too: its goroutines end, nothing keeps running
+	s.Stop()
+	deadline := time.Now().Add(5 * time.Second)
+	for runtime.NumGoroutine() > before+4 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > before+4 {
+		t.Fatalf("goroutines %d → %d after stop", before, n)
 	}
 }
 
@@ -616,7 +640,7 @@ func TestShapeBind(t *testing.T) {
 // handshake with retries and no padding; a silent target is retried and stays out.
 func TestScanOnlyExactTargets(t *testing.T) {
 	r := ScanReq{Kind: "h3", Only: true, Targets: []string{"162.159.197.9:443"}}
-	got, err := scanTargets(r, 600)
+	got, err := scanTargets(context.Background(), r, 600)
 	if err != nil || len(got) != 1 || got[0].String() != "162.159.197.9:443" {
 		t.Fatalf("targets %v %v", got, err)
 	}
@@ -624,15 +648,17 @@ func TestScanOnlyExactTargets(t *testing.T) {
 	addr, pemKey := h3Server(t, far)
 	dir := t.TempDir()
 	masqueAccount(t, dir, "team-x-masque.json", pemKey)
-	hits, err := Scan(context.Background(), ScanReq{Kind: "h3", Accounts: dir, Account: "team-x-masque.json", Only: true, Quiet: true,
+	res, err := Scan(context.Background(), ScanReq{Kind: "h3", Accounts: dir, Account: "team-x-masque.json", Only: true, Quiet: true,
 		Targets: []string{addr.String()}, WaitMs: 3000, Tries: 2, Concurrency: 1, Keep: 1, Budget: 8})
+	hits := res.Hits
 	if err != nil || len(hits) != 1 || hits[0].Endpoint != addr.String() || hits[0].RTT <= 0 {
 		t.Fatalf("hits %+v %v", hits, err)
 	}
 	silent := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), 9)
 	start := time.Now()
-	hits, _ = Scan(context.Background(), ScanReq{Kind: "h3", Accounts: dir, Account: "team-x-masque.json", Only: true, Quiet: true,
+	res, _ = Scan(context.Background(), ScanReq{Kind: "h3", Accounts: dir, Account: "team-x-masque.json", Only: true, Quiet: true,
 		Targets: []string{silent.String()}, WaitMs: 400, Tries: 2, Concurrency: 1, Keep: 1, Budget: 5})
+	hits = res.Hits
 	if len(hits) != 0 || time.Since(start) < 700*time.Millisecond {
 		t.Fatalf("silent target: %+v after %s", hits, time.Since(start))
 	}

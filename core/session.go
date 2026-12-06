@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -169,10 +170,13 @@ func (s *Session) Done() <-chan struct{} { return s.done }
 func Start(raw []byte) (*Session, error) {
 	var cfg Config
 	cfg.TunFd = -1
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return nil, fmt.Errorf("config: %w", err)
+	jerr := json.Unmarshal(raw, &cfg)
+	if jerr != nil && cfg.TunFd < 0 {
+		// a config that is not JSON as a whole may still say which descriptor it hands over
+		cfg.TunFd = tunFdOf(raw)
 	}
-	// The TUN descriptor is ours from here on, whatever happens: closed on any failure below.
+	// The TUN descriptor is ours from here on, whatever happens (a half-broken config too):
+	// closed on any failure below.
 	tookFd := false
 	if cfg.TunFd >= 0 {
 		defer func() {
@@ -180,6 +184,9 @@ func Start(raw []byte) (*Session, error) {
 				_ = unix.Close(cfg.TunFd)
 			}
 		}()
+	}
+	if jerr != nil {
+		return nil, fmt.Errorf("config: %w", jerr)
 	}
 	if cfg.MTU == 0 {
 		cfg.MTU = 1280
@@ -215,14 +222,12 @@ func Start(raw []byte) (*Session, error) {
 		cfg.Remember = ptr(true)
 	}
 	SetPerf(cfg.Perf)
-	SetOutbound(Outbound{Proxy: cfg.Proxy, IP: cfg.IP})
 	apiO := APIOpts{Print: cfg.TLS, ECH: cfg.ECHAPI, From: cfg.ECHFrom}
 	if cfg.FragAPI {
 		if f, err := ParseFrag(cfg.FragSize, cfg.FragDelay, cfg.FragMode); err == nil {
 			apiO.Frag = f
 		}
 	}
-	SetAPIOpts(apiO)
 	if len(cfg.DNS) == 0 {
 		cfg.DNS = []string{"1.1.1.1", "1.0.0.1"}
 	}
@@ -259,7 +264,9 @@ func Start(raw []byte) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	// how this session reaches the internet travels with its context (never a global another
+	// caller could change under it)
+	ctx, cancel := context.WithCancel(WithNet(context.Background(), Outbound{Proxy: cfg.Proxy, IP: cfg.IP}, apiO))
 	s := &Session{cfg: cfg, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.st = Status{State: "connecting", V4: acc.V4, V6: acc.V6}
 	var dev Device
@@ -297,6 +304,9 @@ func Start(raw []byte) (*Session, error) {
 	if cfg.Socks != "" {
 		ln, err := serveSocks(ctx, cfg.Socks, st)
 		if err != nil {
+			if s.httpx != nil {
+				_ = s.httpx.Close()
+			}
 			_ = dev.Close()
 			cancel()
 			return nil, fmt.Errorf("socks %s: %w", cfg.Socks, err)
@@ -307,6 +317,8 @@ func Start(raw []byte) (*Session, error) {
 		map[bool]string{true: cfg.IP, false: "both"}[cfg.IP != ""], map[bool]string{true: ", upstream proxy", false: ""}[cfg.Proxy != ""])
 	go func() {
 		defer close(s.done)
+		// whatever ends the session (a failure too) lets go of everything hung on its context
+		defer s.cancel()
 		err := s.run(dev, st)
 		if s.socks != nil {
 			_ = s.socks.Close()
@@ -349,8 +361,36 @@ func accountAddrs(a *Account) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// peerList turns the app's list (or the account's own gateway) into addresses.
-func peerList(given []string, acc *Account, port uint16) []netip.AddrPort {
+// tunFdOf reads "tun_fd" out of a config that does not parse as a whole, or -1.
+func tunFdOf(raw []byte) int {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) == nil {
+		var fd int
+		if json.Unmarshal(m["tun_fd"], &fd) == nil && m["tun_fd"] != nil {
+			return fd
+		}
+		return -1
+	}
+	s := string(raw)
+	i := strings.Index(s, `"tun_fd"`)
+	if i < 0 {
+		return -1
+	}
+	rest := strings.TrimLeft(s[i+len(`"tun_fd"`):], " \t\r\n:")
+	n := 0
+	for n < len(rest) && rest[n] >= '0' && rest[n] <= '9' {
+		n++
+	}
+	fd, err := strconv.Atoi(rest[:n])
+	if err != nil {
+		return -1
+	}
+	return fd
+}
+
+// peerList turns the app's list into addresses; only when it gives none, the account's own
+// gateway (a server the user pinned, or a list of their own, is never quietly swapped for it).
+func peerList(ctx context.Context, given []string, acc *Account, port uint16) []netip.AddrPort {
 	var out []netip.AddrPort
 	seen := map[netip.AddrPort]bool{}
 	add := func(ap netip.AddrPort) {
@@ -367,14 +407,14 @@ func peerList(given []string, acc *Account, port uint16) []netip.AddrPort {
 			add(netip.AddrPortFrom(ip.Unmap(), port))
 		}
 	}
-	if acc != nil {
+	if acc != nil && len(out) == 0 {
 		for _, e := range []string{acc.EndpointV4, acc.EndpointV6} {
 			if ip, err := netip.ParseAddr(e); err == nil {
 				add(netip.AddrPortFrom(ip, port))
 			}
 		}
 	}
-	return currentOutbound().filter(out)
+	return outboundOf(ctx).filter(out)
 }
 
 func (s *Session) masqueOpts(h2 bool) (MasqueOpts, error) {
@@ -416,7 +456,7 @@ func (s *Session) withMemory(peers []netip.AddrPort, inner bool) []netip.AddrPor
 		gw = last.Inner
 	}
 	ap, err := netip.ParseAddrPort(gw)
-	if err != nil || !currentOutbound().allows(ap.Addr()) {
+	if err != nil || !outboundOf(s.ctx).allows(ap.Addr()) {
 		return peers
 	}
 	out := []netip.AddrPort{ap}
@@ -440,13 +480,13 @@ func (s *Session) run(dev Device, st *Stack) error {
 		if err != nil {
 			return err
 		}
-		return s.keepMasque(s.ctx, acc, s.withMemory(peerList(s.cfg.Peers, acc, 443), false), o, dev, "main", nil)
+		return s.keepMasque(s.ctx, acc, s.withMemory(peerList(s.ctx, s.cfg.Peers, acc, 443), false), o, dev, "main", nil)
 	case "wg":
 		acc, err := LoadAccount(filepath.Join(s.cfg.Accounts, s.cfg.WgAccount))
 		if err != nil {
 			return err
 		}
-		return s.keepWG(s.ctx, acc, s.withMemory(peerList(s.cfg.Peers, acc, 2408), false), dev, nil, "main", nil)
+		return s.keepWG(s.ctx, acc, s.withMemory(peerList(s.ctx, s.cfg.Peers, acc, 2408), false), dev, nil, "main", nil)
 	case "gool", "mim", "wiw":
 		return s.twoLayers()
 	}
@@ -895,17 +935,32 @@ func (s *Session) twoLayers() error {
 	}
 	outerDev := newStackDevice(outerStack)
 	defer outerDev.Close()
-	upCh := make(chan bool, 4)
+	// the outer hop lives on a context of its own: whatever way this function returns (the inner
+	// hop failing included), the outer tunnel ends with it and never keeps running unseen
+	outerCtx, outerCancel := context.WithCancel(s.ctx)
+	defer outerCancel()
+	// the outer hop's latest state, one slot: a newer up or down replaces an older one still
+	// waiting, so the last change is never dropped
+	upCh := make(chan bool, 1)
 	upFn := func(b bool) {
-		select {
-		case upCh <- b:
-		default:
+		for {
+			select {
+			case upCh <- b:
+				return
+			default:
+			}
+			select {
+			case <-upCh:
+			default:
+			}
 		}
 	}
 	outerErr := make(chan error, 1)
+	outerDone := make(chan struct{})
 	if s.cfg.Transport == "wiw" {
 		go func() {
-			outerErr <- s.keepWG(s.ctx, outerAcc, s.withMemory(peerList(s.cfg.Peers, outerAcc, 2408), false), outerDev, nil, "outer", upFn)
+			defer close(outerDone)
+			outerErr <- s.keepWG(outerCtx, outerAcc, s.withMemory(peerList(s.ctx, s.cfg.Peers, outerAcc, 2408), false), outerDev, nil, "outer", upFn)
 		}()
 	} else {
 		o, err := s.masqueOpts(s.cfg.H2)
@@ -918,9 +973,18 @@ func (s *Session) twoLayers() error {
 			o.PacketSize = 1350
 		}
 		go func() {
-			outerErr <- s.keepMasque(s.ctx, outerAcc, s.withMemory(peerList(s.cfg.Peers, outerAcc, 443), false), o, outerDev, "outer", upFn)
+			defer close(outerDone)
+			outerErr <- s.keepMasque(outerCtx, outerAcc, s.withMemory(peerList(s.ctx, s.cfg.Peers, outerAcc, 443), false), o, outerDev, "outer", upFn)
 		}()
 	}
+	// whatever way this returns, the outer hop is stopped first and waited for
+	defer func() {
+		outerCancel()
+		select {
+		case <-outerDone:
+		case <-time.After(4 * time.Second):
+		}
+	}()
 	for {
 		// wait for the outer tunnel
 		select {
@@ -947,7 +1011,7 @@ func (s *Session) twoLayers() error {
 					innerDone <- err
 					return
 				}
-				innerDone <- s.keepWG(innerCtx, acc, s.withMemory(peerList(s.cfg.InnerPeers, acc, 2408), true), s.dev, outerStack, "inner", nil)
+				innerDone <- s.keepWG(innerCtx, acc, s.withMemory(peerList(s.ctx, s.cfg.InnerPeers, acc, 2408), true), s.dev, outerStack, "inner", nil)
 			default:
 				acc, err := LoadAccount(filepath.Join(s.cfg.Accounts, "masque2.json"))
 				if err != nil {
@@ -956,7 +1020,7 @@ func (s *Session) twoLayers() error {
 				}
 				// the inner hop is HTTP/3 (QUIC over the outer tunnel's UDP): no TCP inside TCP
 				io := MasqueOpts{SNI: s.cfg.SNI, QUICv2: s.cfg.QUICv2, Print: s.cfg.TLS, Keepalive: time.Duration(s.cfg.Keepalive) * time.Second, Via: outerStack}
-				innerDone <- s.keepMasque(innerCtx, acc, s.withMemory(peerList(s.cfg.InnerPeers, acc, 443), true), io, s.dev, "inner", nil)
+				innerDone <- s.keepMasque(innerCtx, acc, s.withMemory(peerList(s.ctx, s.cfg.InnerPeers, acc, 443), true), io, s.dev, "inner", nil)
 			}
 		}()
 		select {

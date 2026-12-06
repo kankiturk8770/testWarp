@@ -105,10 +105,15 @@ func newTunDevice(fd int, st *Stack, x tunExtras) (*tunDevice, error) {
 	if err := unix.SetNonblock(fd, true); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	parent := x.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	// the session's context is the parent: stopping it ends the device and its DoH questions
+	ctx, cancel := context.WithCancel(parent)
 	d := &tunDevice{f: os.NewFile(uintptr(fd), "tun"), x: x, st: st, out: make(chan Packet, perfProfile().Queue), ctx: ctx, cancel: cancel}
 	if x.doh != "" {
-		d.dns = newDoHRelay(x.doh, st, d.writeTun)
+		d.dns = newDoHRelay(ctx, x.doh, st, d.writeTun)
 		logf("dns: the phone's questions go by DoH (%s) through the tunnel", x.doh)
 	}
 	go d.readTun()
@@ -142,12 +147,13 @@ func (d *tunDevice) readTun() {
 			putBuf(b)
 			continue
 		}
-		d.Up.Add(uint64(n))
 		pkt := (*b)[headroom : headroom+n]
 		if len(d.x.block) > 0 && blocked(pkt, d.x.block) {
 			putBuf(b)
 			continue
 		}
+		// counted once it is not dropped: what goes up is what the tunnel (or the DoH relay) takes
+		d.Up.Add(uint64(n))
 		if d.dns != nil && d.dns.take(pkt) {
 			putBuf(b)
 			continue
@@ -214,6 +220,9 @@ func blocked(p []byte, block []netip.Prefix) bool {
 func (d *tunDevice) Close() error {
 	d.once.Do(func() {
 		d.cancel()
+		if d.dns != nil {
+			d.dns.Close()
+		}
 		_ = d.f.Close()
 		_ = d.st.Close()
 	})
