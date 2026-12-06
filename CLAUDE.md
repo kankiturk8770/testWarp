@@ -1,7 +1,7 @@
 # Kanki Warp — راهنمای Claude
 
 کلاینت شخصی اندروید برای Cloudflare WARP (Kotlin + Compose، پکیج `cafe.kankipro.warp`). هسته‌ی خودمان در `core/` (Go ← `libkanki.so`).
-**از 0.17.1 فقط هسته‌ی خودمان:** Aether (با hev خودش)، Psiphon و موتور قدیمی گیمر (`amneziawg-android`، `GameEngine`، `libam-go.so`، hev آن) کامل حذف شدند. گیمر و عادی هر دو روی `libkanki.so` (`WarpService`). مسیر کامل اتصال و نقشه‌ی فایل‌ها در `README.md`.
+**از 0.17.1 فقط هسته‌ی خودمان:** Aether (با hev خودش)، Psiphon و موتور قدیمی گیمر (`amneziawg-android`، `GameEngine`، `libam-go.so`، hev آن) کامل حذف شدند. از 0.19.0 حالت گیمر/عادی نیست: یک مسیر اتصال با پنج دکمه (`AWG`، `WG`، `M-H3`، `M-H2`، `Z-Core`) روی `libkanki.so` (`WarpService`). مسیر کامل اتصال و نقشه‌ی فایل‌ها در `README.md`.
 
 ## قانون‌ها
 - **قبل از هر کار، آخرین نسخه را پیدا کن** (`git fetch` همه‌ی برنچ‌ها، `versionName` هر کدام و بالای `CHANGES.md`؛ آخرین نسخه ممکن است روی main نباشد). کار را روی همان بساز و نسخه را از همان بالا ببر.
@@ -42,6 +42,11 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-06 — نسخه‌ی 0.19.0 (روی 0.18.5 برنچ `ccr-7c39899c-zhm1cl`، برنچ کاری `ccr-74642214-afwfky`؛ صاحب پروژه برنچ `ccr-0f2692c1-dh3wr8` را گفته بود که 0.18.4 است):
+  دوگانگی عادی/گیمر کامل حذف (`ConnState.z`، `ErrScope(transport, z)`، یک `ACTION_START` با `EXTRA_RESTART`، `Options.z`/`zRoute`، `Z_TRANSPORTS`، مهاجرت `gamer`/`gameZ` در `Options.fromJson`).
+  UI: `ui/Home.kt` (`TopBar`، `ProtoBar`، چیپ کشورها با `IpTest.topCountries`)، `ServerSheet` تازه با `AddCustom` (`CustomServer`، `EndpointStore.custom_`)، `IpTestScreen` با هفت دکمه و `RangeBody` (`EndpointStore.ranges_`، فقط رنج‌های روشن به `coreScan`)، `K.z`/`K.zLight`.
+  اسکنر: مرحله‌ی ۲ MASQUE = `Kanki.handshake` (Go: `ScanReq.only/tries/wait_ms/quiet`، `masqueOnce`)، `Scanner.Adapt` با `drown` ۰.۹ ← `CRUISE_RATE_PER_S` ۱۴ و `heavy` ۰.۶، `EndpointStore.split` پرافت‌ها را ته مخزن نگه می‌دارد.
+  DNS: `Options.dnsBypass` (پیش‌فرض خاموش = تونل کامل)، `DnsRouting.plan(p, bypass)`. تست: `ReleaseNineteenTest`، ۱۷۶ سبز + Go. روی گوشی هنوز نه.
 - 2026-12-04 — نسخه‌ی 0.18.5 (روی 0.18.4 برنچ `ccr-0f2692c1-dh3wr8`، برنچ کاری `ccr-7c39899c-zhm1cl`): `EndpointPools` استخر WG شخصی = ۱۲ رنج /24 (`PERSONAL_WG_RANGES`) × ۵۴ پورت
   (`WG_PORTS`، اول `WG_PRIORITY` هفت‌تایی)؛ `ZT_WG` همان ۵۴ با `quickPorts` چهارتایی (`Pool.quickPorts`)؛ `scanTargets`: چند /24 ← `wideWg` (کامل هر آی‌پی ×۲ پورت ≈ ۶۱۰۰، سریع ≈ ۳۷۰)،
   تک /24 WG کامل = ۲۵۴×۵۴. Go `ScanPrefixesWG`/`ScanPortsWG` همان و H2 دیگر به 443 محدود نیست. `Scanner.Adapt` + `Pacer(adapt=)` (AIMD بین ۸ و ۴۰ در ثانیه، `report` در `stage1`/`roundRobin`).

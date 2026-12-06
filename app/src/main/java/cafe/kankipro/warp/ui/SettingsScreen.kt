@@ -54,7 +54,7 @@ import cafe.kankipro.warp.core.EndpointStore
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.Frag
 import cafe.kankipro.warp.core.FragMode
-import cafe.kankipro.warp.core.GameJunk
+import cafe.kankipro.warp.core.Junk
 import cafe.kankipro.warp.core.IpFamily
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Kanki
@@ -66,10 +66,8 @@ import cafe.kankipro.warp.core.Sni
 import cafe.kankipro.warp.core.TlsPrint
 
 /**
- * «تنظیمات»: five folding cards, each with its icon, title and a one-line summary of what is set,
- * so the page stays short: all closed at the start, and what is opened stays open across tabs. One MTU for every mode (in
- * the gamer's card, where it matters most); the account card shows what is saved and how big the
- * reserve pools and backups are, with clear buttons that ask first.
+ * «تنظیمات»: five folding cards (DNS, اتصال, Z-Core, ضد فیلترینگ, اکانت), each with its icon, title and
+ * a one-line summary; all closed at the start, and what is opened stays open across tabs.
  */
 @Composable
 internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onForget: () -> Unit) {
@@ -83,58 +81,48 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
     val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         Text("تنظیمات", style = T.title, color = K.champagne)
-        if (locked) Text("برای تغییر، اول قطع کن", style = T.small, color = K.warn)
+        if (locked) Text("قفل · متصل", style = T.small, color = K.warn)
         Spacer(Modifier.height(14.dp))
 
-        Fold("DNS", Ic.globe, K.gold, "${dns.name} · ${options.ip.title}${if (options.doh) " · DoH" else ""}", open and DNS != 0, { toggle(DNS) }) {
-            DnsCard(options.dnsId, on) { onOptions(options.copy(dnsId = it)) }
+        Fold("DNS", Ic.globe, K.gold, "${dns.name} · ${options.ip.title}${if (options.dnsBypass) " · خروج از تونل" else ""}${if (options.doh) " · DoH" else ""}",
+            open and DNS != 0, { toggle(DNS) }) {
+            DnsCard(options.dnsId, options.dnsBypass, on) { onOptions(options.copy(dnsId = it)) }
             Spacer(Modifier.height(10.dp))
+            Toggle("خروج DNS از تونل", options.dnsBypass, on) { onOptions(options.copy(dnsBypass = it)) }
             Section("نوع آی‌پی") { Choice(IpFamily.entries, options.ip, { it.title }, on) { onOptions(options.copy(ip = it)) } }
-            Toggle("DNS رمزشده (DoH) داخل تونل", options.doh, on) { onOptions(options.copy(doh = it)) }
-            Hint("پرسش‌های DNS گوشی با HTTPS داخل تونل می‌رود؛ هیچ DNS بی‌رمزی بیرون نمی‌رود. فقط با DNS کلادفلر؛ با شکن، الکترو و DNS دلخواه مستقیم خاموش می‌ماند.")
+            Toggle("DoH", options.doh, on) { onOptions(options.copy(doh = it)) }
         }
 
-        Fold("تنظیمات گیمر", Ic.gamepad, K.amber, "${options.gameJunk.title} · MTU ${mtuTitle(options.mtu)}", open and GAMER != 0, { toggle(GAMER) }) {
-            Section("پوشش Amnezia (بسته‌ی آشغال)") { Choice(GameJunk.entries, options.gameJunk, { it.title }, on) { onOptions(options.copy(gameJunk = it)) } }
-            Hint("فقط موقع دست‌دادن می‌رود، روی پینگ بازی اثری ندارد. سطحی که آخرین بار رد شد برای هر شبکه یادش می‌ماند.")
-            Spacer(Modifier.height(12.dp))
-            Section("MTU (برای همه‌ی حالت‌ها)") {
+        Fold("اتصال", Ic.bolt, K.gold, listOfNotNull(if (options.iran) "Iran" else null, if (options.autoFallback) "Fallback" else null,
+            "MTU ${mtuTitle(options.mtu)}", options.junk.title).joinToString(" · "), open and CONNECT != 0, { toggle(CONNECT) }) {
+            Toggle("حالت ایران", options.iran, on) { onOptions(options.copy(iran = it)) }
+            Toggle("پروتکل جایگزین", options.autoFallback, on && !options.iran) { onOptions(options.copy(autoFallback = it)) }
+            Section("AWG Junk") { Choice(Junk.entries, options.junk, { it.title }, on) { onOptions(options.copy(junk = it)) } }
+            Section("MTU") {
                 Choice(Options.MTU_CHOICES, options.mtu.takeIf { it in Options.MTU_CHOICES } ?: 0, { mtuTitle(it) }, on) { onOptions(options.copy(mtu = it)) }
             }
-            Hint("خودکار: ۱۲۸۰ (هیچ‌وقت کمتر، وگرنه اندروید آدرس IPv6 را نمی‌گذارد)؛ تونل داخلی Gool و Masque 2X همیشه ۱۱۸۰.")
-            Spacer(Modifier.height(12.dp))
+        }
+
+        Fold("Z-Core", Ic.lockOpen, K.z, if (options.z) "روشن" else "خاموش", open and ZCORE != 0, { toggle(ZCORE) }) {
             ZeroTrustCard(locked)
         }
 
-        Fold("کاربر عادی", Ic.shield, K.gold, listOfNotNull(if (options.iran) "حالت ایران" else null, if (options.autoFallback) "جایگزین خودکار" else "بی جایگزین").joinToString(" · "),
-            open and NORMAL != 0, { toggle(NORMAL) }) {
-            Toggle("حالت ایران", options.iran, on) { onOptions(options.copy(iran = it)) }
-            Hint("اول MASQUE · HTTP/2 روی ۴۴۳ با تکه‌تکه؛ نشد Amnezia و بعد Gool.")
-            Spacer(Modifier.height(10.dp))
-            Toggle("پروتکل جایگزین خودکار", options.autoFallback, on && !options.iran) { onOptions(options.copy(autoFallback = it)) }
-            Hint("اگر پروتکل انتخابی وصل نشد، تا دو پروتکل دیگر خودش امتحان می‌شود.")
-        }
-
         Fold("ضد فیلترینگ", Ic.lock, K.ember, antiSummary(options), open and ANTI != 0, { toggle(ANTI) }) {
-            Toggle("تکه‌تکه کردن دست‌دادن (Fragment)", options.fragment || options.iran, on && !options.iran) { onOptions(options.copy(fragment = it)) }
+            Toggle("Fragment", options.fragment || options.iran, on && !options.iran) { onOptions(options.copy(fragment = it)) }
             if (options.fragment || options.iran) {
-                Section("اندازه‌ی تکه‌ها") { Choice(Frag.entries, options.frag, { it.title }, on) { onOptions(options.copy(frag = it)) } }
-                Section("روش تکه کردن") { Choice(FragMode.entries, options.fragMode, { it.title }, on) { onOptions(options.copy(fragMode = it)) } }
+                Section("اندازه") { Choice(Frag.entries, options.frag, { it.title }, on) { onOptions(options.copy(frag = it)) } }
+                Section("روش") { Choice(FragMode.entries, options.fragMode, { it.title }, on) { onOptions(options.copy(fragMode = it)) } }
             }
-            Section("بسته‌های آشغال (Noise)") { Choice(Noize.entries, options.noize, { it.title }, on) { onOptions(options.copy(noize = it)) } }
-            Section("نام سرور MASQUE (SNI)") { Choice(Sni.entries, options.sni, { it.title }, on) { onOptions(options.copy(sni = it)) } }
-            Toggle("پنهان کردن نام سرور (ECH)", options.ech, on) { onOptions(options.copy(ech = it)) }
-            Toggle("QUIC v2 برای HTTP/3", options.quicV2, on) { onOptions(options.copy(quicV2 = it)) }
-            Hint("پیش‌فرض خاموش: روی هیچ دروازه‌ای جواب نداد و هر بار چند ثانیه وقت می‌گرفت.")
-            Spacer(Modifier.height(8.dp))
-            Section("اثر انگشت TLS") { Choice(TlsPrint.entries, options.tlsPrint, { it.title }, on) { onOptions(options.copy(tlsPrint = it)) } }
-            Toggle("همین پوشش برای ساخت اکانت", options.apiShield, on) { onOptions(options.copy(apiShield = it)) }
-            TextOption("کشور یا شهر خروج", options.exitAllow, "DE, TR, FRA", on) { onOptions(options.copy(exitAllow = it)) }
-            Hint("خالی = هر جا؛ کد کشور یا شهر، با ویرگول.")
-            Spacer(Modifier.height(8.dp))
-            TextOption("پروکسی بیرونی", options.proxy, "socks5://127.0.0.1:1080", on) { onOptions(options.copy(proxy = it)) }
+            Section("Noise") { Choice(Noize.entries, options.noize, { it.title }, on) { onOptions(options.copy(noize = it)) } }
+            Section("SNI") { Choice(Sni.entries, options.sni, { it.title }, on) { onOptions(options.copy(sni = it)) } }
+            Toggle("ECH", options.ech, on) { onOptions(options.copy(ech = it)) }
+            Toggle("QUIC v2", options.quicV2, on) { onOptions(options.copy(quicV2 = it)) }
+            Section("TLS fingerprint") { Choice(TlsPrint.entries, options.tlsPrint, { it.title }, on) { onOptions(options.copy(tlsPrint = it)) } }
+            Toggle("پوشش API", options.apiShield, on) { onOptions(options.copy(apiShield = it)) }
+            TextOption("کشور خروج", options.exitAllow, "DE, TR, FRA", on) { onOptions(options.copy(exitAllow = it)) }
+            TextOption("پروکسی", options.proxy, "socks5://127.0.0.1:1080", on) { onOptions(options.copy(proxy = it)) }
             Spacer(Modifier.height(6.dp))
-            SmallButton("برگرداندن پیش‌فرض‌ها", K.ember, on) { onOptions(antiDefaults(options)) }
+            SmallButton("پیش‌فرض", K.ember, on) { onOptions(antiDefaults(options)) }
         }
 
         AccountCard(locked, open and ACCOUNT != 0, { toggle(ACCOUNT) }, onForget)
@@ -142,8 +130,8 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
 }
 
 private const val DNS = 1
-private const val GAMER = 2
-private const val NORMAL = 4
+private const val CONNECT = 2
+private const val ZCORE = 4
 private const val ANTI = 8
 private const val ACCOUNT = 16
 
@@ -157,8 +145,8 @@ internal object SettingsFolds {
     /** For tests: back to the start. */
     fun reset() { open = DEFAULT }
     const val CARD_DNS = DNS
-    const val CARD_GAMER = GAMER
-    const val CARD_NORMAL = NORMAL
+    const val CARD_CONNECT = CONNECT
+    const val CARD_ZCORE = ZCORE
     const val CARD_ANTI = ANTI
     const val CARD_ACCOUNT = ACCOUNT
 }
@@ -186,7 +174,7 @@ private fun antiSummary(o: Options): String = listOfNotNull(
 private fun AccountCard(locked: Boolean, expanded: Boolean, onToggle: () -> Unit, onForget: () -> Unit) {
     val ctx = LocalContext.current
     val account by Engine.account.collectAsState()
-    val busy = account?.startsWith("در حال") == true
+    val busy = Engine.accountBusy
     val info = remember(account, busy) { Engine.accountInfo(ctx) }
     val endpoint = remember(account) { Kanki.account(ctx, Kanki.WG)?.endpoint.orEmpty() }
     val lists by IpTest.state.collectAsState()
@@ -194,26 +182,26 @@ private fun AccountCard(locked: Boolean, expanded: Boolean, onToggle: () -> Unit
     val reserve = remember(lists) { store.reserveCount() }
     val backupKb = remember(lists) { (store.backupBytes() + 1023) / 1024 }
     var ask by remember { mutableStateOf<Ask?>(null) }
-    Fold("اکانت و پشتیبان", Ic.inbox, K.ok, "${fa(reserve)} آی‌پی مخزن · بکاپ ${fa(backupKb)} KB", expanded, onToggle) {
+    Fold("اکانت و پشتیبان", Ic.inbox, K.ok, "${fa(reserve)} مخزن · ${fa(backupKb)} KB", expanded, onToggle) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("اکانت WARP", style = T.strong, color = K.champagne, modifier = Modifier.weight(1f))
             Badge(if (info.device.isNotBlank()) "فعال" else "ساخته نشده", if (info.device.isNotBlank()) K.ok else K.rose)
         }
         Spacer(Modifier.height(8.dp))
-        KeyLine("شناسه‌ی دستگاه", info.device.take(8).ifBlank { "—" } + if (info.device.length > 8) "…" else "")
-        KeyLine("آی‌پی داخلی", info.ipv4.ifBlank { "—" })
-        KeyLine("دروازه‌ی اختصاصی", endpoint.ifBlank { "—" })
-        KeyLine("کلید WireGuard / Amnezia", if (info.wireguard) "✓" else "—")
-        KeyLine("گواهی MASQUE", if (info.masque) "✓" else "—")
+        KeyLine("Device", info.device.take(8).ifBlank { "—" } + if (info.device.length > 8) "…" else "")
+        KeyLine("IPv4", info.ipv4.ifBlank { "—" })
+        KeyLine("Endpoint", endpoint.ifBlank { "—" })
+        KeyLine("WG / AWG", if (info.wireguard) "✓" else "—")
+        KeyLine("MASQUE", if (info.masque) "✓" else "—")
         Spacer(Modifier.height(10.dp))
-        SmallButton(if (busy) "در حال ساخت…" else "اکانت تازه", if (busy) K.rose else K.ember, !locked && !busy) { ask = Ask.ACCOUNT }
+        SmallButton(if (busy) "…" else "اکانت تازه", if (busy) K.rose else K.ember, !locked && !busy) { ask = Ask.ACCOUNT }
         account?.let {
             Spacer(Modifier.height(6.dp))
             Text(it, style = T.small, color = if (it.startsWith("ساخته نشد")) K.ember else K.ok)
         }
         Spacer(Modifier.height(12.dp))
-        KeyLine("آی‌پی‌های مخزن ذخیره (همه‌ی دسته‌ها)", fa(reserve))
-        KeyLine("اندازه‌ی بکاپ اسکن‌های قبلی", "${fa(backupKb)} KB")
+        KeyLine("مخزن", fa(reserve))
+        KeyLine("بکاپ", "${fa(backupKb)} KB")
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SmallButton("پاک کردن مخزن", K.ember, reserve > 0) { ask = Ask.RESERVE }
@@ -242,9 +230,9 @@ private fun AccountCard(locked: Boolean, expanded: Boolean, onToggle: () -> Unit
 }
 
 private enum class Ask(val title: String, val body: String, val yes: String) {
-    ACCOUNT("اکانت تازه بسازم؟", "اکانت فعلی از این گوشی پاک و همین الان یک اکانت تازه ساخته می‌شود.", "بساز"),
-    RESERVE("مخزن ذخیره پاک شود؟", "همه‌ی آی‌پی‌های زنده‌ی ذخیره‌شده (همه‌ی دسته‌ها و شبکه‌ها) پاک می‌شود؛ ۵۰ برتر هر دسته می‌ماند.", "پاک کن"),
-    BACKUP("بکاپ اسکن‌ها پاک شود؟", "لیست‌های اسکن قبلی پاک می‌شود و دیگر برنمی‌گردند.", "پاک کن"),
+    ACCOUNT("اکانت تازه؟", "اکانت فعلی حذف می‌شود.", "بساز"),
+    RESERVE("پاک کردن مخزن؟", "همه‌ی دسته‌ها و شبکه‌ها؛ ۵۰ برتر می‌ماند.", "پاک کن"),
+    BACKUP("پاک کردن بکاپ؟", "بکاپ اسکن‌های قبلی برنمی‌گردد.", "پاک کن"),
 }
 
 /** A folding card: icon, title and a one-line summary of what is set; tapping the head opens or closes it. */
@@ -271,8 +259,6 @@ private fun Fold(title: String, icon: ImageVector, color: Color, summary: String
     }
 }
 
-@Composable
-private fun Hint(text: String) = Text(text, style = T.small.copy(fontSize = 11.sp), color = K.rose.copy(alpha = 0.85f))
 
 
 @Composable

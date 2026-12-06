@@ -39,12 +39,12 @@ class ReleaseEighteenFiveTest {
         // the whole of 188.114.96.0/22, 162.159.204.0/24 and the 8.x ranges, on every one of the 54 ports
         for (ip in listOf("188.114.96.1", "188.114.97.200", "188.114.98.3", "188.114.99.254", "162.159.204.9",
             "8.6.112.5", "8.34.208.5", "8.35.211.5", "8.39.125.5", "8.47.69.5")) for (p in the54) {
-            assertTrue("$ip:$p", Category.NORMAL_WG.allows("$ip:$p"))
-            assertTrue("$ip:$p", Category.GAME_NORMAL_WG.allows("$ip:$p"))
+            assertTrue("$ip:$p", Category.WG.allows("$ip:$p"))
+            assertTrue("$ip:$p", Category.WG.allows("$ip:$p"))
         }
-        assertFalse(Category.NORMAL_WG.allows("188.114.100.1:2408"))
-        assertFalse(Category.NORMAL_WG.allows("8.6.113.1:2408"))
-        assertFalse(Category.NORMAL_WG.allows("162.159.192.1:443"))
+        assertFalse(Category.WG.allows("188.114.100.1:2408"))
+        assertFalse(Category.WG.allows("8.6.113.1:2408"))
+        assertFalse(Category.WG.allows("162.159.192.1:443"))
     }
 
     @Test fun theFourPoolsStayApart() {
@@ -55,16 +55,16 @@ class ReleaseEighteenFiveTest {
         assertEquals(listOf("162.159.193.0/24"), EndpointPools.pools(Route.ZERO_TRUST, Proto.WG).map { it.cidr })
         assertEquals(the54.toSet(), EndpointPools.pools(Route.ZERO_TRUST, Proto.WG).single().ports.toSet())
         assertEquals(listOf(2408, 500, 1701, 4500), EndpointPools.pools(Route.ZERO_TRUST, Proto.WG).single().quickPorts)
-        assertFalse(Category.GAME_Z_WG.allows("162.159.192.1:2408"))
-        assertFalse(Category.NORMAL_WG.allows("162.159.193.1:2408"))
+        assertFalse(Category.Z_WG.allows("162.159.192.1:2408"))
+        assertFalse(Category.WG.allows("162.159.193.1:2408"))
         // MASQUE: every one of the seven ports for H3 and for H2 (H2 is not 443 only), 198.x personal, 197.x route Z
         for (p in seven) {
-            assertTrue(Category.NORMAL_H2.allows("162.159.198.238:$p"))
-            assertTrue(Category.NORMAL_H3.allows("162.159.198.238:$p"))
-            assertTrue(Category.GAME_NORMAL_H3.allows("162.159.198.238:$p"))
-            assertTrue(Category.GAME_Z_H3.allows("162.159.197.3:$p"))
-            assertFalse(Category.NORMAL_H2.allows("162.159.197.3:$p"))
-            assertFalse(Category.GAME_Z_H3.allows("162.159.198.3:$p"))
+            assertTrue(Category.H2.allows("162.159.198.238:$p"))
+            assertTrue(Category.H3.allows("162.159.198.238:$p"))
+            assertTrue(Category.H3.allows("162.159.198.238:$p"))
+            assertTrue(Category.Z_H3.allows("162.159.197.3:$p"))
+            assertFalse(Category.H2.allows("162.159.197.3:$p"))
+            assertFalse(Category.Z_H3.allows("162.159.198.3:$p"))
         }
         assertEquals(seven, EndpointPools.pools(Route.PERSONAL, Proto.H2).single().ports)
         for (c in Category.entries) for (fast in listOf(true, false)) {
@@ -118,10 +118,10 @@ class ReleaseEighteenFiveTest {
         repeat(10) { b.report(true) }
         repeat(50) { b.report(false) }
         assertTrue(b.rate >= Scanner.MIN_RATE_PER_S)
-        // a pool that is mostly silent anyway is not mistaken for drops
+        // 0.19.0: a pool that is mostly silent (90% timeouts) settles at the cruise pace, never faster, never lower
         val c = Scanner.Adapt(start = 28.0, window = 10)
         repeat(100) { c.report(it % 10 == 0) }
-        assertEquals(0, c.slowdowns)
+        assertEquals(Scanner.CRUISE_RATE_PER_S, c.rate, 0.0)
     }
 
     @Test fun thePacerFollowsTheAdaptedRate() = runTest {
@@ -198,15 +198,14 @@ class ReleaseEighteenFiveTest {
         assertEquals(listOf(MasqueShare.Shared("162.159.198.238:4443", Proto.H2, false)), MasqueShare.parseFriend(h2))
         // the normal import path still reads the address out of it (comments dropped)
         assertEquals(listOf("162.159.198.238:4443"), IpTest.parseList(h2, Proto.H2))
-        assertEquals(Category.NORMAL_H2, MasqueShare.categoryFor(MasqueShare.parseFriend(h2).single(), gamer = true))
+        assertEquals(Category.H2, MasqueShare.categoryFor(MasqueShare.parseFriend(h2).single()))
 
         val h3 = MasqueShare.friendText("162.159.198.9:8443", Proto.H3, z = false)
         val s3 = MasqueShare.parseFriend(h3).single()
-        assertEquals(Category.NORMAL_H3, MasqueShare.categoryFor(s3, gamer = false))
-        assertEquals(Category.GAME_NORMAL_H3, MasqueShare.categoryFor(s3, gamer = true))
+        assertEquals(Category.H3, MasqueShare.categoryFor(s3))
         val zs = MasqueShare.parseFriend(MasqueShare.friendText("162.159.197.3:500", Proto.H3, z = true)).single()
-        assertEquals(Category.GAME_Z_H3, MasqueShare.categoryFor(zs, gamer = false))
-        assertTrue(Category.GAME_Z_H3.allows(zs.endpoint))
+        assertEquals(Category.Z_H3, MasqueShare.categoryFor(zs))
+        assertTrue(Category.Z_H3.allows(zs.endpoint))
         // Persian digits from a chat, bad octets dropped
         assertEquals(listOf("162.159.198.7:443"), MasqueShare.parseFriend("۱۶۲.۱۵۹.۱۹۸.۷:۴۴۳ #kanki-h2-normal\n300.1.1.1:443 #kanki-h2-normal").map { it.endpoint })
     }

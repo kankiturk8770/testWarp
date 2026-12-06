@@ -45,7 +45,7 @@ private fun clip(ctx: Context): String? {
 }
 
 /**
- * The gamer's Zero Trust card in the settings. Off: the activation code (KZ1-… from whoever runs the
+ * The Zero Trust card in the settings. Off: the activation code (KZ1-… from whoever runs the
  * team) or, under a faint link, a browser token. On: the team, whether its MASQUE certificate is there
  * («تکمیل گواهی Masque تیم» when not) and «حذف». Always: «ساخت کد دعوت (KZ1)» for the team's owner.
  */
@@ -61,7 +61,7 @@ fun ZeroTrustCard(locked: Boolean) {
     val working = z.step == ZeroTrust.Step.WORKING
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(rtl("مسیر Z") + " · Zero Trust", style = T.strong, color = K.champagne, modifier = Modifier.weight(1f))
+            Text("Z-Core · Zero Trust", style = T.strong, color = K.champagne, modifier = Modifier.weight(1f))
             Badge(if (on) "فعال" else if (working) "…" else "خاموش", if (on) K.ok else K.rose)
         }
         Spacer(Modifier.height(10.dp))
@@ -69,7 +69,7 @@ fun ZeroTrustCard(locked: Boolean) {
             working -> Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(color = K.z, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(z.message, style = T.small, color = K.amber)
+                Text(z.message, style = T.small, color = K.z)
             }
             on -> {
                 KeyLineSmall("تیم", ltr("${z.team}.cloudflareaccess.com"))
@@ -78,10 +78,10 @@ fun ZeroTrustCard(locked: Boolean) {
                 if (!z.masque) {
                     Spacer(Modifier.height(8.dp))
                     if (!ZeroTrust.hasServiceToken(ctx)) {
-                        Field("توکن تازه‌ی مرورگر همین تیم (com.cloudflare.warp://…)", link, KeyboardType.Uri) { link = it.trim() }
+                        Field("توکن مرورگر (com.cloudflare.warp://…)", link, KeyboardType.Uri) { link = it.trim() }
                         Spacer(Modifier.height(6.dp))
                     }
-                    SmallButton("تکمیل گواهی Masque تیم", K.z, !locked && (ZeroTrust.hasServiceToken(ctx) || link.length >= 32)) {
+                    SmallButton("گواهی Masque", K.z, !locked && (ZeroTrust.hasServiceToken(ctx) || link.length >= 32)) {
                         ZeroTrust.completeMasque(ctx, link)
                     }
                 }
@@ -128,7 +128,7 @@ private fun InviteBuilder() {
         modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { open = !open }.padding(vertical = 4.dp))
     if (!open) return
     Spacer(Modifier.height(6.dp))
-    Field("اسم تیم (بخش اول …cloudflareaccess.com)", team, KeyboardType.Uri) { team = it.trim(); bad = false }
+    Field("تیم", team, KeyboardType.Uri) { team = it.trim(); bad = false }
     Spacer(Modifier.height(6.dp))
     Field("CF-Access-Client-Id", id, KeyboardType.Ascii) { id = it.trim(); bad = false }
     Spacer(Modifier.height(6.dp))
@@ -157,13 +157,13 @@ private fun CodeField(value: String, onChange: (String) -> Unit) {
 
 @Composable
 private fun ManualLink(open: Boolean, onClick: () -> Unit) {
-    Text("ورود دستی با توکن مرورگر", style = T.small.copy(fontSize = 11.sp), color = K.rose.copy(alpha = if (open) 0.9f else 0.6f),
+    Text("ورود با توکن", style = T.small.copy(fontSize = 11.sp), color = K.rose.copy(alpha = if (open) 0.9f else 0.6f),
         modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(vertical = 4.dp))
 }
 
 /**
- * «فعال‌سازی مسیر Z»: the small dark window the gamer's locked Z switch opens (not the settings). On
- * success it closes and [onActive] turns the switch on.
+ * «فعال‌سازی Z-Core»: the small window the Z-Core button opens while no team is active. On success it
+ * closes and [onActive] turns Z-Core on.
  */
 @Composable
 internal fun ZDialog(onClose: () -> Unit, onActive: () -> Unit) {
@@ -177,7 +177,7 @@ internal fun ZDialog(onClose: () -> Unit, onActive: () -> Unit) {
     AlertDialog(
         onDismissRequest = { if (!working) onClose() },
         containerColor = K.night,
-        title = { Text("فعال‌سازی " + rtl("مسیر Z"), style = T.strong, color = K.champagne) },
+        title = { Text("فعال‌سازی Z-Core", style = T.strong, color = K.champagne) },
         text = {
             Column {
                 CodeField(code) { code = it }
@@ -195,7 +195,7 @@ internal fun ZDialog(onClose: () -> Unit, onActive: () -> Unit) {
                         CircularProgressIndicator(color = K.z, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text(if (working) "در حال ثبت…" else "فعال‌سازی", style = T.strong.copy(fontSize = 14.sp),
+                    Text(if (working) "ثبت…" else "فعال‌سازی", style = T.strong.copy(fontSize = 14.sp),
                         color = if (code.isNotBlank() && !working) K.night else K.champagne)
                 }
                 if (z.error.isNotEmpty()) {

@@ -14,6 +14,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import cafe.kankipro.warp.core.ConnState
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.Options
+import cafe.kankipro.warp.core.Transport
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,7 +46,7 @@ class NarrowShotsTest {
     }
 
     @Test fun home() = shot("9a-narrow-home", Tab.HOME, Options())
-    @Test fun gamer() = shot("9b-narrow-gamer", Tab.HOME, Options(gamer = true, gameZ = false))
-    @Test fun ipTest() = shot("9c-narrow-iptest", Tab.IPTEST, Options(gamer = true, gameZ = false))
+    @Test fun zCore() = shot("9b-narrow-z", Tab.HOME, Options(transport = Transport.AMNEZIA, z = true))
+    @Test fun ipTest() = shot("9c-narrow-iptest", Tab.IPTEST, Options(transport = Transport.AMNEZIA))
     @Test fun settings() = shot("9d-narrow-settings", Tab.SETTINGS, Options())
 }

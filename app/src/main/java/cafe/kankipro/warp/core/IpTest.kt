@@ -235,6 +235,18 @@ object IpTest {
         Scanner.rank(list).groupBy { it.country.ifBlank { "??" } }.toList()
             .sortedBy { it.first == "??" }.map { it.first to it.second.size }
 
+    /** One country chip of the connect screen: its code, the best server there, its round trip. */
+    data class Country(val cc: String, val endpoint: String, val pingMs: Int)
+
+    /**
+     * The 2–4 best countries of [list] for the chips (fewer when fewer are known): each country's best
+     * measured server (Scanner.RANK), the countries ordered by that server's round trip.
+     */
+    fun topCountries(list: List<WgScan.Hit>, n: Int = 4): List<Country> =
+        Scanner.rank(list).filter { it.country.isNotBlank() && it.country != "??" && !it.unmeasured }
+            .groupBy { it.country }.map { (cc, hs) -> Country(cc, hs.first().endpoint, hs.first().pingMs) }
+            .sortedWith(compareBy({ it.pingMs }, { it.cc })).take(n)
+
     /** [list] ranked, only country [cc] ("" for all). */
     fun inCountry(list: List<WgScan.Hit>, cc: String): List<WgScan.Hit> =
         Scanner.rank(list).filter { cc.isEmpty() || it.country.ifBlank { "??" } == cc }

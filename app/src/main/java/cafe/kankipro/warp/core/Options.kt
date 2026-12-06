@@ -151,15 +151,15 @@ data class Options(
             return try {
                 val j = JSONObject(raw)
                 // before 0.19.0 the gamer mode had its own engine and Z switch: a gamer's choice carries over
-                val gamer = j.optBoolean("gamer", false)
-                val transport = (if (gamer) Transport.of(j.optString("gameTransport")) else null)
+                val wasGamer = j.optBoolean("gamer", false)
+                val transport = (if (wasGamer) Transport.of(j.optString("gameTransport")) else null)
                     ?: Transport.of(j.optString("transport")) ?: Transport.AMNEZIA
                 Options(
                     transport = transport,
                     ip = IpFamily.entries.firstOrNull { it.name == j.optString("ip") } ?: IpFamily.V4,
                     fragment = j.optBoolean("fragment", true),
                     autoFallback = j.optBoolean("autoFallback", true),
-                    z = if (j.has("z")) j.optBoolean("z") else gamer && j.optBoolean("gameZ", false),
+                    z = if (j.has("z")) j.optBoolean("z") else wasGamer && j.optBoolean("gameZ", false),
                     iran = j.optBoolean("iran", false),
                     // before profiles, «dns» was CLOUDFLARE or ADGUARD
                     dnsId = j.optString("dnsId").ifBlank { j.optString("dns").lowercase() }.ifBlank { DnsStore.DEFAULT_ID },

@@ -61,11 +61,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 
-/** The short name of list [c] in a sheet's title: «WG · گیمر · مسیر Z». */
+/** The short name of list [c] in a sheet's title: «AWG / WG», «M-H3», «Z-Core · AWG / WG». */
 internal fun listName(c: Category): String = listOfNotNull(
-    when (c.proto) { Proto.WG -> "WG / Amnezia"; Proto.H3 -> "Masque H3"; Proto.H2 -> "Masque H2" },
-    if (c.gamer) "گیمر" else "عادی",
-    if (c.route == Route.ZERO_TRUST) rtl("مسیر Z") else null,
+    if (c.route == Route.ZERO_TRUST) "Z-Core" else null,
+    when (c.proto) { Proto.WG -> "AWG / WG"; Proto.H3 -> "M-H3"; Proto.H2 -> "M-H2" },
 ).joinToString(" · ")
 
 /**
@@ -85,7 +84,7 @@ internal fun ImportSheet(c0: Category, enabled: Boolean, onClose: () -> Unit, on
     var fileName by remember { mutableStateOf<String?>(null) }
     // a friend's keyless MASQUE share («#kanki-h2-normal») goes to the list it names, used with this phone's own account
     val shared = remember(text) { MasqueShare.parseFriend(text) }
-    val c = remember(shared, c0) { shared.firstOrNull()?.let { MasqueShare.categoryFor(it, c0.gamer) } ?: c0 }
+    val c = remember(shared, c0) { shared.firstOrNull()?.let { MasqueShare.categoryFor(it) } ?: c0 }
     val found = remember(text, c) { IpTest.parseList(text, c.proto) }
     val (inside, outside) = remember(found, c) { IpTest.splitForCategory(c, found) }
     val foreign = remember(outside, c) { IpTest.foreign(c, outside) }
@@ -126,18 +125,18 @@ internal fun ImportBody(
     friend: Boolean = false,
 ) {
     Text("ورود آی‌پی", style = T.strong, color = K.champagne)
-    Text("فقط برای: ${listName(c)}", style = T.small.copy(fontSize = 11.sp), color = K.rose)
-    if (friend) Text("کانفیگ دوست (بدون کلید): با اکانت و کلید خودت ذخیره و وصل می‌شود", style = T.small.copy(fontSize = 11.sp), color = K.ok)
+    Text(listName(c), style = T.small.copy(fontSize = 11.sp), color = K.rose)
+    if (friend) Text("کانفیگ بدون کلید · با کلید همین گوشی", style = T.small.copy(fontSize = 11.sp), color = K.ok)
     Spacer(Modifier.height(10.dp))
-    ActionButton("انتخاب فایل (.txt) از گوشی", Ic.file, K.gold, filled = true, enabled = enabled, modifier = Modifier.fillMaxWidth(), onClick = onFile)
+    ActionButton("فایل .txt", Ic.file, K.gold, filled = true, enabled = enabled, modifier = Modifier.fillMaxWidth(), onClick = onFile)
     fileName?.let {
         Spacer(Modifier.height(4.dp))
         Text("فایل: " + ltr(it), style = T.small.copy(fontSize = 11.sp), color = K.ok, maxLines = 1)
     }
     Spacer(Modifier.height(8.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("یا متن را بچسبان", style = T.small.copy(fontSize = 12.sp), color = K.rose, modifier = Modifier.weight(1f))
-        SmallButton("چسباندن از کلیپ‌بورد", K.gold, enabled, onPaste)
+        Text("متن", style = T.small.copy(fontSize = 12.sp), color = K.rose, modifier = Modifier.weight(1f))
+        SmallButton("چسباندن", K.gold, enabled, onPaste)
     }
     Spacer(Modifier.height(6.dp))
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -152,16 +151,16 @@ internal fun ImportBody(
     Spacer(Modifier.height(8.dp))
     Text(
         when {
-            found == 0 -> if (c.proto == Proto.H2) "آی‌پی یا آی‌پی:پورت بچسبان" else "آی‌پی:پورت بچسبان (پورت لازم است)"
-            foreign.isEmpty() -> "${fa(found)} آی‌پی:پورت معتبر · همه سازگار با این دسته"
-            else -> "${fa(found)} آی‌پی:پورت معتبر · ${fa(inside)} سازگار با این دسته"
+            found == 0 -> if (c.proto == Proto.H2) "IP یا IP:Port" else "IP:Port"
+            foreign.isEmpty() -> "${fa(found)} معتبر"
+            else -> "${fa(found)} معتبر · ${fa(inside)} در این استخر"
         },
         style = T.small.copy(fontSize = 12.sp), color = if (inside == 0) K.rose else K.ok,
     )
     if (foreign.isNotEmpty()) {
         Spacer(Modifier.height(4.dp))
         Text(
-            "وارد این دسته نمی‌شود (استخرها قاطی نمی‌شوند): " + foreign.entries.sortedByDescending { it.value }
+            "خارج از استخر: " + foreign.entries.sortedByDescending { it.value }
                 .joinToString(" · ") { (home, k) -> "${fa(k)} آی‌پی: ${rtl(home)}" },
             style = T.small.copy(fontSize = 11.sp), color = K.warn,
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(K.warn.copy(alpha = 0.08f)).padding(8.dp),
@@ -169,8 +168,8 @@ internal fun ImportBody(
     }
     Spacer(Modifier.height(14.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ActionButton("تست واقعی و ذخیره در لیست", Ic.bolt, K.gold, filled = true, enabled = enabled && inside > 0, modifier = Modifier.weight(1f), onClick = onTest)
-        ActionButton("افزودن فوری و اتصال", Ic.power, K.gold, filled = false, enabled = enabled && inside > 0, modifier = Modifier.weight(1f), onClick = onAdd)
+        ActionButton("تست و ذخیره", Ic.bolt, K.gold, filled = true, enabled = enabled && inside > 0, modifier = Modifier.weight(1f), onClick = onTest)
+        ActionButton("افزودن و اتصال", Ic.power, K.gold, filled = false, enabled = enabled && inside > 0, modifier = Modifier.weight(1f), onClick = onAdd)
     }
 }
 
@@ -220,7 +219,7 @@ internal fun TxtExportBody(
     Spacer(Modifier.height(10.dp))
     PillRow(ListShare.Amount.entries.map { it to it.title }, amount, K.gold, enabled, onAmount)
     Spacer(Modifier.height(8.dp))
-    Text("${fa(rows.size)} آی‌پی:پورت · هر خط یکی، با پینگ و وضعیت", style = T.small.copy(fontSize = 12.sp), color = if (rows.isEmpty()) K.rose else K.ok)
+    Text("${fa(rows.size)} IP:Port", style = T.small.copy(fontSize = 12.sp), color = if (rows.isEmpty()) K.rose else K.ok)
     if (rows.isNotEmpty()) {
         Spacer(Modifier.height(6.dp))
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -236,8 +235,8 @@ internal fun TxtExportBody(
     }
     Spacer(Modifier.height(14.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ActionButton("ذخیره فایل .txt و اشتراک‌گذاری", Ic.share, K.gold, filled = true, enabled = enabled && rows.isNotEmpty(), modifier = Modifier.weight(1f), onClick = onSave)
-        ActionButton("کپی متن در کلیپ‌بورد", Ic.copy, K.gold, filled = false, enabled = rows.isNotEmpty(), modifier = Modifier.weight(1f), onClick = onCopy)
+        ActionButton("ذخیره و اشتراک", Ic.share, K.gold, filled = true, enabled = enabled && rows.isNotEmpty(), modifier = Modifier.weight(1f), onClick = onSave)
+        ActionButton("کپی", Ic.copy, K.gold, filled = false, enabled = rows.isNotEmpty(), modifier = Modifier.weight(1f), onClick = onCopy)
     }
 }
 
@@ -253,31 +252,31 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
     var picked by remember(c) { mutableStateOf(listOf<String>()) }
     var saved by remember { mutableStateOf<ConfExport.Saved?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var format by remember(c) { mutableStateOf(ConfExport.defaultFormat(o, c)) }
+    var format by remember(c) { mutableStateOf(ConfExport.defaultFormat(o)) }
     var dns by remember(c) { mutableStateOf(ConfExport.DnsChoice.STANDARD) }
     val appDns = remember(o.dnsId) { Kanki.dnsFor(ctx, o) }
     ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = K.wine) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("خروجی ZIP کانفیگ", style = T.strong, color = K.champagne)
+                    Text("خروجی ZIP", style = T.strong, color = K.champagne)
                     Text(listName(c), style = T.small.copy(fontSize = 11.sp), color = K.rose)
                 }
                 Text("${fa(picked.size)}/${fa(ConfExport.MAX)}", style = T.strong.copy(fontSize = 15.sp),
                     color = if (picked.size == ConfExport.MAX) K.warn else K.gold)
             }
             Spacer(Modifier.height(8.dp))
-            Text("فرمت خروجی", style = T.small.copy(fontSize = 11.sp), color = K.rose)
+            Text("فرمت", style = T.small.copy(fontSize = 11.sp), color = K.rose)
             Spacer(Modifier.height(4.dp))
             PillRow(ConfExport.Format.entries.map { it to it.title }, format, K.gold, !busy) { format = it; saved = null }
             Spacer(Modifier.height(8.dp))
-            Text("DNS داخل کانفیگ", style = T.small.copy(fontSize = 11.sp), color = K.rose)
+            Text("DNS", style = T.small.copy(fontSize = 11.sp), color = K.rose)
             Spacer(Modifier.height(4.dp))
             PillRow(ConfExport.DnsChoice.entries.map { it to it.title }, dns, K.gold, !busy) { dns = it; saved = null }
             Text(ltr((if (dns == ConfExport.DnsChoice.STANDARD) ConfExport.STANDARD_DNS else appDns).joinToString(", ")),
                 style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.rose)
             Spacer(Modifier.height(8.dp))
-            SmallButton("انتخاب ۱۰ تای اول", K.gold, hits.isNotEmpty()) { picked = hits.take(ConfExport.MAX).map { it.endpoint } }
+            SmallButton("۱۰ تای اول", K.gold, hits.isNotEmpty()) { picked = hits.take(ConfExport.MAX).map { it.endpoint } }
             Spacer(Modifier.height(8.dp))
             Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
                 hits.forEach { h ->
@@ -312,7 +311,7 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
                 ActionButton("ساخت ZIP", Ic.download, K.gold, filled = true, enabled = picked.isNotEmpty() && !busy, modifier = Modifier.weight(1f)) {
                     val spec = ConfExport.specFor(ctx, o, c, format, dns)
                     if (spec == null) {
-                        Toast.makeText(ctx, "اکانت این دسته هنوز روی گوشی نیست؛ یک بار وصل شو", Toast.LENGTH_LONG).show()
+                        Toast.makeText(ctx, "اکانت این دسته نیست", Toast.LENGTH_LONG).show()
                         return@ActionButton
                     }
                     busy = true
@@ -372,16 +371,13 @@ internal fun MasqueConfigBody(c: Category, endpoint: String, dns: List<String>, 
     Spacer(Modifier.height(4.dp))
     Text(ltr(endpoint), style = T.strong.copy(fontSize = 15.sp, textDirection = TextDirection.Ltr), color = K.gold)
     Spacer(Modifier.height(10.dp))
-    ActionButton("کپی کانفیگ v2rayNG / Happ (JSON کامل)", Ic.copy, K.gold, filled = true, enabled = hasKey, modifier = Modifier.fillMaxWidth(), onClick = onV2ray)
+    ActionButton("v2rayNG / Happ (JSON)", Ic.copy, K.gold, filled = true, enabled = hasKey, modifier = Modifier.fillMaxWidth(), onClick = onV2ray)
     Spacer(Modifier.height(4.dp))
     Text(
-        if (hasKey) "کلید MASQUE همین گوشی · ALPN ${MasqueShare.alpn(c.proto)} · SNI ${MasqueShare.SNI} · DNS " + ltr(dns.joinToString(", "))
-        else "اکانت MASQUE این دسته هنوز روی گوشی ساخته نشده؛ یک بار با همین پروتکل وصل شو",
+        if (hasKey) "ALPN ${MasqueShare.alpn(c.proto)} · SNI ${MasqueShare.SNI} · DNS " + ltr(dns.joinToString(", ")) else "اکانت MASQUE نیست",
         style = T.small.copy(fontSize = 11.sp), color = if (hasKey) K.rose else K.warn,
     )
-    Text("کلید خصوصی داخل این JSON است؛ فقط برای خودت.", style = T.small.copy(fontSize = 11.sp), color = K.warn)
+    Text("شامل کلید خصوصی", style = T.small.copy(fontSize = 11.sp), color = K.warn)
     Spacer(Modifier.height(12.dp))
-    ActionButton("کپی بدون کلید (برای دوستان در KankiWarp)", Ic.share, K.gold, filled = false, enabled = true, modifier = Modifier.fillMaxWidth(), onClick = onFriend)
-    Spacer(Modifier.height(4.dp))
-    Text("فقط آی‌پی:پورت و نوع؛ دوستت در «ورود آی‌پی» می‌چسباند و با کلید خودش وصل می‌شود.", style = T.small.copy(fontSize = 11.sp), color = K.rose)
+    ActionButton("بدون کلید (KankiWarp)", Ic.share, K.gold, filled = false, enabled = true, modifier = Modifier.fillMaxWidth(), onClick = onFriend)
 }

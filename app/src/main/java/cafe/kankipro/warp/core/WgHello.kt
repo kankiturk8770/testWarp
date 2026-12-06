@@ -159,13 +159,6 @@ class WgHello private constructor(
             return b
         }
 
-        /** The sender index a handshake answer (or cookie reply) names: ours, to match it to its handshake. */
-        fun answerFor(packet: ByteArray): Int? = when {
-            packet.size == RESP_LEN -> getLe32(packet, 8).toInt()
-            packet.size == COOKIE_LEN -> getLe32(packet, 4).toInt()
-            else -> null
-        }
-
         /** TAI64N: ۸ بایت ثانیه (از 2^62 + 10) و ۴ بایت نانوثانیه، big-endian */
         internal fun tai64n(ms: Long): ByteArray {
             val sec = 0x400000000000000aL + ms / 1000

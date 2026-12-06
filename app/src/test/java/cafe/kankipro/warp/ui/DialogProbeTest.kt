@@ -30,19 +30,19 @@ class DialogProbeTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun import() {
-        rule.setContent { KankiTheme { ImportSheet(Category.NORMAL_WG, true, {}, { _, _ -> }, { _, _ -> }) } }
-        rule.onNodeWithText("انتخاب فایل (.txt) از گوشی").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText("تست واقعی و ذخیره در لیست").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText("افزودن فوری و اتصال").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText("چسباندن از کلیپ‌بورد").assertIsDisplayed()
+        rule.setContent { KankiTheme { ImportSheet(Category.WG, true, {}, { _, _ -> }, { _, _ -> }) } }
+        rule.onNodeWithText("فایل .txt").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("تست و ذخیره").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("افزودن و اتصال").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("چسباندن").assertIsDisplayed()
     }
 
     @Test fun txtExport() {
         val top = listOf(cafe.kankipro.warp.core.WgScan.Hit("162.159.192.7:2408", 70, 2, 0, "FRA", true, "AWG"))
-        rule.setContent { KankiTheme { TxtExportSheet(Category.NORMAL_WG, cafe.kankipro.warp.core.NetKind.WIFI, top, emptyList(), {}) } }
+        rule.setContent { KankiTheme { TxtExportSheet(Category.WG, cafe.kankipro.warp.core.NetKind.WIFI, top, emptyList(), {}) } }
         rule.onNodeWithText("خروجی لیست (.txt)").assertIsDisplayed()
-        rule.onNodeWithText("ذخیره فایل .txt و اشتراک‌گذاری").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText("کپی متن در کلیپ‌بورد").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("ذخیره و اشتراک").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("کپی").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("همه‌ی آی‌پی‌های سالم").assertIsDisplayed()
     }
 
@@ -51,7 +51,7 @@ class DialogProbeTest {
         rule.onNodeWithText("کد فعال‌سازی").assertIsDisplayed()
         rule.onNodeWithText("چسباندن").assertIsDisplayed()
         rule.onNodeWithText("فعال‌سازی").assertIsDisplayed()
-        rule.onNodeWithText("ورود دستی با توکن مرورگر").assertIsDisplayed()
+        rule.onNodeWithText("ورود با توکن").assertExists()
     }
 
     /** 0.18.1: the gamer's popup, the code pasted and «فعال‌سازی» pressed, the core failing: the popup stays, with the code. */
@@ -80,14 +80,14 @@ class DialogProbeTest {
 
     @Test fun export() {
         val hits = (1..12).map { cafe.kankipro.warp.core.WgScan.Hit("162.159.192.$it:2408", 80 + it, 3, 0, "FRA", true, "AWG") }
-        rule.setContent { KankiTheme { ExportSheet(cafe.kankipro.warp.core.Options(), Category.NORMAL_WG, hits) {} } }
+        rule.setContent { KankiTheme { ExportSheet(cafe.kankipro.warp.core.Options(), Category.WG, hits) {} } }
         rule.onNodeWithText("۰/۱۰").assertExists()
         // the sheet slides in, so a touch may land outside it in the test: the click action itself
-        rule.onNodeWithText("انتخاب ۱۰ تای اول").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        rule.onNodeWithText("۱۰ تای اول").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         rule.waitForIdle()
         rule.onNodeWithText("۱۰/۱۰").assertExists()
         // the two quick choices: the format (AmneziaVPN / plain WireGuard) and the DNS inside the files
-        rule.onNodeWithText("فرمت خروجی").assertExists()
+        rule.onNodeWithText("فرمت").assertExists()
         rule.onNodeWithText("AmneziaVPN").assertExists()
         rule.onNodeWithText("WireGuard ساده").assertExists()
         rule.onNodeWithText("1.1.1.1 (استاندارد)").assertExists()

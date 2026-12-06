@@ -25,10 +25,10 @@
 | تأیید واقعی تونل | `core/Probe.kt` |
 | پروتکل‌ها و تنظیمات | `core/Options.kt`، `core/Prefs.kt` |
 | پل C (بارگذاری `libkanki.so`، گزارش) | `app/src/main/cpp/bridge.c` |
-| حالت گیمر: Amnezia/WireGuard/H3 روی هسته‌ی ما | `service/WarpService.kt` (`bringUpGame`)، `core/WarpWg.kt` |
-| اسکن دروازه‌ها (گیمر و آی‌پی سفید) | `core/WgScan.kt` (با `WgHello.kt`، `Crypto.kt`)، `core/H2Scan.kt`، `core/H3Scan.kt` |
-| صفحه‌ی «تست آی‌پی» (اسکن تصادفی، بایگانی، فهرست طلایی) | `core/IpTest.kt`، `ui/IpTestScreen.kt` |
-| شهر دیتاسنترها (آلمان، ترکیه) | `core/Colos.kt` |
+| صفحه‌ی اتصال (پنج دکمه، کشورها، شیت سرورها) | `ui/Home.kt`، `ui/ServerSheet.kt` |
+| اسکن دروازه‌ها | `core/Scanner.kt`، `core/EndpointPools.kt`، `core/WgScan.kt` (با `WgHello.kt`، `Crypto.kt`)، `core/H2Scan.kt` |
+| صفحه‌ی «تست آی‌پی» (اسکن، ۵۰ برتر و مخزن، رنج‌ها) | `core/IpTest.kt`، `ui/IpTestScreen.kt` |
+| شهر و کشور دیتاسنترها | `core/Colos.kt` |
 | ظاهر | `ui/Theme.kt`، `ui/Icons.kt`، `ui/Portal.kt` (دکمه‌ی اتصال)، `ui/Screens.kt` |
 | ساخت (هسته‌ی کانکی، APK، تلگرام) | `.github/workflows/build.yml` |
 

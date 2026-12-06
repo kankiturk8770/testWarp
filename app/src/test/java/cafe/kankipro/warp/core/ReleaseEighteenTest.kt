@@ -75,8 +75,8 @@ class ReleaseEighteenTest {
         assertTrue(both.ok)
         assertEquals("162.159.193.10:2408", both.wg?.endpoint)
         assertEquals("162.159.197.3:443", both.masque?.endpoint)
-        assertTrue(Category.GAME_Z_WG.allows(both.wg!!.endpoint))
-        assertTrue(Category.GAME_Z_H3.allows(both.masque!!.endpoint))
+        assertTrue(Category.Z_WG.allows(both.wg!!.endpoint))
+        assertTrue(Category.Z_H3.allows(both.masque!!.endpoint))
 
         val wgOnly = Kanki.teamReply("""{"ok":true,"wg":{"ok":true,"v4":"100.96.0.2","endpoint":"162.159.193.10:2408"},
             "masque":{"ok":false,"code":"CERT_REJECTED","error":"tls: unknown certificate"}}""")
@@ -97,52 +97,52 @@ class ReleaseEighteenTest {
 
     @Test fun everyListTakesOnlyItsOwnPool() {
         val samples = mapOf(
-            "162.159.192.5:2408" to setOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG),
-            "162.159.195.40:4500" to setOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG),
-            "188.114.97.3:500" to setOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG),
-            "188.114.99.200:1701" to setOf(Category.NORMAL_WG, Category.GAME_NORMAL_WG),
-            "162.159.198.1:443" to setOf(Category.NORMAL_H3, Category.GAME_NORMAL_H3, Category.NORMAL_H2),
-            "162.159.198.12:8095" to setOf(Category.NORMAL_H3, Category.GAME_NORMAL_H3, Category.NORMAL_H2),
-            "162.159.193.10:2408" to setOf(Category.GAME_Z_WG),
-            "162.159.197.3:443" to setOf(Category.GAME_Z_H3),
-            "162.159.197.3:4443" to setOf(Category.GAME_Z_H3),
+            "162.159.192.5:2408" to setOf(Category.WG, Category.WG),
+            "162.159.195.40:4500" to setOf(Category.WG, Category.WG),
+            "188.114.97.3:500" to setOf(Category.WG, Category.WG),
+            "188.114.99.200:1701" to setOf(Category.WG, Category.WG),
+            "162.159.198.1:443" to setOf(Category.H3, Category.H3, Category.H2),
+            "162.159.198.12:8095" to setOf(Category.H3, Category.H3, Category.H2),
+            "162.159.193.10:2408" to setOf(Category.Z_WG),
+            "162.159.197.3:443" to setOf(Category.Z_H3),
+            "162.159.197.3:4443" to setOf(Category.Z_H3),
         )
         for ((ep, want) in samples) for (c in Category.entries) {
             assertEquals("$ep in ${c.key}", c in want, c.allows(ep))
         }
         // ports outside each list's own ones
-        assertFalse(Category.NORMAL_WG.allows("162.159.192.5:443"))
-        assertFalse(Category.NORMAL_H2.allows("162.159.198.1:2408"))
-        assertTrue(Category.GAME_Z_WG.allows("162.159.193.10:854")) // the 54 ports (0.18.5)
-        assertFalse(Category.GAME_Z_WG.allows("162.159.193.10:855"))
-        assertFalse(Category.GAME_Z_H3.allows("162.159.197.3:2408"))
+        assertFalse(Category.WG.allows("162.159.192.5:443"))
+        assertFalse(Category.H2.allows("162.159.198.1:2408"))
+        assertTrue(Category.Z_WG.allows("162.159.193.10:854")) // the 54 ports (0.18.5)
+        assertFalse(Category.Z_WG.allows("162.159.193.10:855"))
+        assertFalse(Category.Z_H3.allows("162.159.197.3:2408"))
         // 199.x is in no pool
-        assertFalse(Category.NORMAL_H3.allows("162.159.199.2:443"))
+        assertFalse(Category.H3.allows("162.159.199.2:443"))
     }
 
     @Test fun listsAreKeptApartPerCategoryAndNetwork() {
         val st = EndpointStore.of(ctx)
         Category.entries.forEach { c -> NetKind.entries.forEach { st.clearCategory(c, it) } }
         val hit = WgScan.Hit("162.159.193.10:2408", 80, 3, 0, "IST", true, "Z WG")
-        st.save(Category.GAME_Z_WG, NetKind.WIFI, listOf(hit), listOf(ReserveHit("162.159.193.20:2408", 95, "")))
-        st.select(Category.GAME_Z_WG, NetKind.WIFI, hit.endpoint)
+        st.save(Category.Z_WG, NetKind.WIFI, listOf(hit), listOf(ReserveHit("162.159.193.20:2408", 95, "")))
+        st.select(Category.Z_WG, NetKind.WIFI, hit.endpoint)
         for (c in Category.entries) for (n in NetKind.entries) {
-            val mine = c == Category.GAME_Z_WG && n == NetKind.WIFI
+            val mine = c == Category.Z_WG && n == NetKind.WIFI
             // the live reserve gateway fills the top up (fewer than 50 passed)
             assertEquals("${c.key}@${n.key}", if (mine) 2 else 0, st.list(c, n).size)
             assertEquals("${c.key}@${n.key} reserve", 0, st.reserve(c, n).size)
             assertEquals("${c.key}@${n.key} selected", if (mine) hit.endpoint else null, st.selected(c, n))
         }
         // a Z gateway pasted into the normal list is refused there
-        assertEquals(0, st.addUnmeasured(Category.GAME_NORMAL_WG, NetKind.WIFI, IpTest.splitForCategory(Category.GAME_NORMAL_WG, listOf(hit.endpoint)).first))
+        assertEquals(0, st.addUnmeasured(Category.WG, NetKind.WIFI, IpTest.splitForCategory(Category.WG, listOf(hit.endpoint)).first))
     }
 
     @Test fun addedWithoutMeasuringClaimsNoPing() {
         val st = EndpointStore.of(ctx)
-        st.clearCategory(Category.NORMAL_WG, NetKind.WIFI)
-        st.save(Category.NORMAL_WG, NetKind.WIFI, listOf(WgScan.Hit("162.159.192.7:2408", 70, 2, 0, "FRA", true, "AWG")))
-        assertEquals(2, st.addUnmeasured(Category.NORMAL_WG, NetKind.WIFI, listOf("162.159.192.9:2408", "188.114.97.3:500", "162.159.192.7:2408")))
-        val list = st.list(Category.NORMAL_WG, NetKind.WIFI)
+        st.clearCategory(Category.WG, NetKind.WIFI)
+        st.save(Category.WG, NetKind.WIFI, listOf(WgScan.Hit("162.159.192.7:2408", 70, 2, 0, "FRA", true, "AWG")))
+        assertEquals(2, st.addUnmeasured(Category.WG, NetKind.WIFI, listOf("162.159.192.9:2408", "188.114.97.3:500", "162.159.192.7:2408")))
+        val list = st.list(Category.WG, NetKind.WIFI)
         assertEquals("162.159.192.7:2408", list.first().endpoint)
         val added = list.drop(1)
         assertTrue(added.all { it.unmeasured && it.pingMs == EndpointStore.UNMEASURED_RTT })
@@ -151,15 +151,14 @@ class ReleaseEighteenTest {
     // ------------------------------------------------ scoped errors
 
     @Test fun anErrorShowsOnlyOnItsOwnScreen() {
-        val zH3 = ErrScope.of(Options(gamer = true, gameTransport = Transport.MASQUE_H3, gameZ = true), z = true)
+        val zH3 = ErrScope.of(Options(transport = Transport.MASQUE_H3, z = true))
         val s = ConnState(phase = Phase.ERROR, error = Err(Err.Z_MASQUE_NO_CERT, "no cert").short, errCode = Err.Z_MASQUE_NO_CERT, errScope = zH3)
         assertEquals("ERR: Z_MASQUE_NO_CERT", s.errorFor(zH3))
-        // the normal screen never sees Z's error, nor the gamer without Z, nor another engine
-        assertNull(s.errorFor(ErrScope.of(Options(gamer = false, transport = Transport.MASQUE_H3), false)))
-        assertNull(s.errorFor(ErrScope.of(Options(gamer = true, gameTransport = Transport.MASQUE_H3, gameZ = false), false)))
-        assertNull(s.errorFor(ErrScope.of(Options(gamer = true, gameTransport = Transport.WIREGUARD, gameZ = true), true)))
-        // the normal user's scope ignores the gamer's Z switch
-        assertEquals(ErrScope(false, Transport.AMNEZIA, false), ErrScope.of(Options(gamer = false, transport = Transport.AMNEZIA, gameZ = true), true))
+        // the personal route never sees Z-Core's error, nor another protocol
+        assertNull(s.errorFor(ErrScope.of(Options(transport = Transport.MASQUE_H3))))
+        assertNull(s.errorFor(ErrScope.of(Options(transport = Transport.WIREGUARD, z = true))))
+        // Gool / MiM ignore the Z switch
+        assertEquals(ErrScope(Transport.GOOL, false), ErrScope.of(Options(transport = Transport.GOOL, z = true)))
     }
 
     @Test fun errorsAreOneShortEnglishLine() {
@@ -171,12 +170,11 @@ class ReleaseEighteenTest {
             assertTrue(code, Err(code, "").short.matches(Regex("ERR: [A-Z0-9_]+")))
     }
 
-    @Test fun changingModeProtocolOrZClearsTheError() {
+    @Test fun changingProtocolOrZClearsTheError() {
         val o = Options()
-        assertTrue(Engine.scopeChanged(o, o.copy(gamer = true)))
+        assertTrue(Engine.scopeChanged(o, o.copy(z = true)))
         assertTrue(Engine.scopeChanged(o, o.copy(transport = Transport.MASQUE_H2)))
-        assertTrue(Engine.scopeChanged(o, o.copy(gameTransport = Transport.MASQUE_H3)))
-        assertTrue(Engine.scopeChanged(o, o.copy(gameZ = !o.gameZ)))
+        assertTrue(Engine.scopeChanged(o, o.copy(iran = true)))
         assertFalse(Engine.scopeChanged(o, o.copy(dnsId = "shecan")))
         Engine.update { ConnState(phase = Phase.ERROR, error = "ERR: NO_GATEWAY", errCode = Err.NO_GATEWAY) }
         Engine.clearError()
@@ -186,34 +184,31 @@ class ReleaseEighteenTest {
 
     @Test fun repeatedErrorsAreNotSpammedInTheLog() {
         Engine.clearLog()
-        repeat(5) { Engine.noteError("game WireGuard [game_normal_wg@wifi]", Err(Err.HANDSHAKE_TIMEOUT, "no gateway answered in 7 s")) }
+        repeat(5) { Engine.noteError("WG [normal_wg@wifi]", Err(Err.HANDSHAKE_TIMEOUT, "no gateway answered in 7 s")) }
         val lines = Engine.log.value.filter { "HANDSHAKE_TIMEOUT" in it }
         assertEquals(1, lines.size)
     }
 
-    // ------------------------------------------------ gamer: empty list → its own quick scan
+    // ------------------------------------------------ every list scans only its own pool
 
-    @Test fun theGamersEmptyListScansOnlyItsOwnPool() {
-        for (t in listOf(Transport.WIREGUARD, Transport.AMNEZIA, Transport.MASQUE_H3)) for (z in listOf(false, true)) {
-            val job = ScanJob.gamer(t, z, fast = true)
-            assertEquals(Category.gamer(t, z), job.category)
+    @Test fun everyListScansOnlyItsOwnPool() {
+        for (c in Category.entries) {
+            val job = ScanJob.of(c, fast = true)
+            assertEquals(c, job.category)
             val pools = EndpointPools.pools(job.route, job.proto)
             val targets = EndpointPools.scanTargets(pools, job.proto, fast = true, seedIp = null, rnd = kotlin.random.Random(4)).take(160)
             assertTrue(targets.isNotEmpty())
-            assertTrue("${job.category.key}: ${targets.filterNot { job.category.allows(it) }}", targets.all { job.category.allows(it) })
+            assertTrue("${c.key}: ${targets.filterNot { c.allows(it) }}", targets.all { c.allows(it) })
         }
-        val auto = IpTest.Profile.AUTO
-        assertTrue(auto.budget!! <= 200 && auto.verify == 0 && auto.rounds >= 3)
     }
 
-    @Test fun theZListWithoutATeamSaysSoInsteadOfScanningAnotherList() = runBlocking {
+    @Test fun zCoreWithoutATeamHasNoAccountToConnectWith() {
         ZeroTrust.remove(ctx)
-        try {
-            IpTest.autoFill(ctx, ScanJob.gamer(Transport.WIREGUARD, true, fast = true))
-            fail("Z without a team must not scan")
-        } catch (e: ErrException) {
-            assertEquals(Err.Z_NOT_ACTIVE, e.err.code)
-        }
+        assertNull(Kanki.accountFile(ctx, Options(transport = Transport.WIREGUARD, z = true)))
+        assertNull(Kanki.accountFile(ctx, Options(transport = Transport.MASQUE_H3, z = true)))
+        assertEquals(Kanki.WG, Kanki.accountFile(ctx, Options(transport = Transport.AMNEZIA)))
+        assertEquals(Kanki.MASQUE, Kanki.accountFile(ctx, Options(transport = Transport.MASQUE_H2)))
+        assertEquals(Kanki.MASQUE2, Kanki.accountFile(ctx, Options(transport = Transport.MIM, z = true)))
     }
 
     // ------------------------------------------------ counters
@@ -271,7 +266,7 @@ class ReleaseEighteenTest {
         assertEquals(listOf("162.159.198.2:443"), IpTest.parseList("162.159.198.2 فقط", Proto.H2))
         assertTrue(IpTest.parseList("162.159.198.2 فقط", Proto.WG).isEmpty())
         // only the current list's pool is used
-        val (inside, outside) = IpTest.splitForCategory(Category.NORMAL_WG, found)
+        val (inside, outside) = IpTest.splitForCategory(Category.WG, found)
         assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:500", "162.159.195.40:4500"), inside)
         assertEquals(1, outside.size)
     }

@@ -155,28 +155,28 @@ class PhaseOneTest {
     @Test fun aNewScanPushesTheOldListToTheBackup() {
         val kv = MapKv()
         val st = EndpointStore(kv)
-        val first = st.save(Category.NORMAL_WG, NetKind.WIFI, (1..60).map { hit(it) })
+        val first = st.save(Category.WG, NetKind.WIFI, (1..60).map { hit(it) })
         assertEquals(EndpointStore.TOP, first.size)
-        assertEquals(10, st.reserve(Category.NORMAL_WG, NetKind.WIFI).size)
-        assertEquals(first, st.list(Category.NORMAL_WG, NetKind.WIFI))
-        assertTrue(st.backup(Category.NORMAL_WG, NetKind.WIFI).isEmpty())
-        val second = st.save(Category.NORMAL_WG, NetKind.WIFI, listOf(hit(200), hit(201, loss = 20)))
+        assertEquals(10, st.reserve(Category.WG, NetKind.WIFI).size)
+        assertEquals(first, st.list(Category.WG, NetKind.WIFI))
+        assertTrue(st.backup(Category.WG, NetKind.WIFI).isEmpty())
+        val second = st.save(Category.WG, NetKind.WIFI, listOf(hit(200), hit(201, loss = 20)))
         assertEquals(listOf("162.159.192.200:2408", "162.159.192.201:2408"), second.map { it.endpoint })
-        assertEquals(first, st.backup(Category.NORMAL_WG, NetKind.WIFI))
+        assertEquals(first, st.backup(Category.WG, NetKind.WIFI))
         // other categories and networks are their own
-        assertTrue(st.list(Category.NORMAL_WG, NetKind.MOBILE).isEmpty())
-        assertTrue(st.list(Category.GAME_Z_WG, NetKind.WIFI).isEmpty())
+        assertTrue(st.list(Category.WG, NetKind.MOBILE).isEmpty())
+        assertTrue(st.list(Category.Z_WG, NetKind.WIFI).isEmpty())
         // an empty scan changes nothing
-        st.save(Category.NORMAL_WG, NetKind.WIFI, emptyList())
-        assertEquals(second, st.list(Category.NORMAL_WG, NetKind.WIFI))
+        st.save(Category.WG, NetKind.WIFI, emptyList())
+        assertEquals(second, st.list(Category.WG, NetKind.WIFI))
         // restore swaps, so it can be undone
-        assertTrue(st.restoreBackup(Category.NORMAL_WG, NetKind.WIFI))
-        assertEquals(first, st.list(Category.NORMAL_WG, NetKind.WIFI))
-        assertEquals(second, st.backup(Category.NORMAL_WG, NetKind.WIFI))
-        st.clearBackup(Category.NORMAL_WG, NetKind.WIFI)
-        assertFalse(st.restoreBackup(Category.NORMAL_WG, NetKind.WIFI))
-        st.clearCategory(Category.NORMAL_WG, NetKind.WIFI)
-        assertTrue(st.list(Category.NORMAL_WG, NetKind.WIFI).isEmpty())
+        assertTrue(st.restoreBackup(Category.WG, NetKind.WIFI))
+        assertEquals(first, st.list(Category.WG, NetKind.WIFI))
+        assertEquals(second, st.backup(Category.WG, NetKind.WIFI))
+        st.clearBackup(Category.WG, NetKind.WIFI)
+        assertFalse(st.restoreBackup(Category.WG, NetKind.WIFI))
+        st.clearCategory(Category.WG, NetKind.WIFI)
+        assertTrue(st.list(Category.WG, NetKind.WIFI).isEmpty())
         // a few kilobytes at most
         assertTrue(kv.keys().sumOf { kv.get(it)!!.length } < 8192)
     }
@@ -190,10 +190,10 @@ class PhaseOneTest {
         val st = EndpointStore(kv)
         st.migrateLegacy()
         assertTrue(kv.keys().none { it.startsWith("game:") })
-        val wifi = st.list(Category.GAME_NORMAL_WG, NetKind.WIFI)
+        val wifi = st.list(Category.WG, NetKind.WIFI)
         assertEquals(EndpointStore.TOP, wifi.size)
         assertTrue(wifi.none { it.endpoint.startsWith("162.159.198.") }) // not a WireGuard pool address
-        assertEquals("188.114.97.3:4500", st.best(Category.GAME_NORMAL_WG, NetKind.MOBILE)!!.endpoint)
+        assertEquals("188.114.97.3:4500", st.best(Category.WG, NetKind.MOBILE)!!.endpoint)
     }
 
     // ------------------------------------------------------------ connection
@@ -211,19 +211,13 @@ class PhaseOneTest {
         assertEquals(0, Options.fromJson("{\"mtu\":1380}").mtu)
     }
 
-    @Test fun smartFallbackPinsTheSavedBestAndKeepsTheCoresScanAsBackup() {
-        val saved = mapOf(Transport.MASQUE_H2 to "162.159.198.7:443", Transport.WIREGUARD to "162.159.192.9:2408")
-        val c = Options.chain(Options(transport = Transport.WIREGUARD), null) { saved[it] }
-        assertEquals(listOf(Transport.WIREGUARD, Transport.WIREGUARD, Transport.MASQUE_H2), c.map { it.transport })
-        assertEquals("162.159.192.9:2408", c[0].pins[Transport.WIREGUARD])
-        assertNull(c[1].pins[Transport.WIREGUARD])
-        assertEquals("162.159.198.7:443", c[2].pins[Transport.MASQUE_H2])
-        // the user's own pin stays theirs
-        val own = Options(transport = Transport.WIREGUARD, pins = mapOf(Transport.WIREGUARD to "188.114.97.3:1002"))
-        assertEquals("188.114.97.3:1002", Options.chain(own, null) { saved[it] }[0].pins[Transport.WIREGUARD])
-        // the gamer mode takes MASQUE over QUIC
-        assertEquals(Transport.MASQUE_H3, Options.fromJson(Options(gameTransport = Transport.MASQUE_H3).toJson()).gameTransport)
-        assertEquals(Transport.AMNEZIA, Options.fromJson(Options(gameTransport = Transport.GOOL).toJson()).gameTransport)
+    @Test fun fallbackChainNeverRepeatsAndZCoreIsOneTry() {
+        val c = Options.chain(Options(transport = Transport.WIREGUARD), Transport.MASQUE_H2)
+        assertEquals(listOf(Transport.WIREGUARD, Transport.MASQUE_H2, Transport.AMNEZIA), c.map { it.transport })
+        assertTrue(c.drop(1).all { it.fragment && !it.z })
+        assertEquals(listOf(Transport.MASQUE_H3), Options.chain(Options(transport = Transport.MASQUE_H3, z = true), Transport.AMNEZIA).map { it.transport })
+        // Gool / MiM never run on the Zero Trust route
+        assertTrue(!Options(transport = Transport.GOOL, z = true).zRoute)
     }
 
     @Test fun amneziaToCloudflareChangesOnlyTheJunkAndSignatures() {
@@ -246,11 +240,11 @@ class PhaseOneTest {
     }
 
     @Test fun eachIpTestKindKeepsToItsOwnPoolAndList() {
-        assertEquals(Category.GAME_NORMAL_WG, ScanJob.gamer(Transport.AMNEZIA, false, true).category)
-        assertEquals(Category.NORMAL_WG, ScanJob.normal(Proto.WG, Transport.AMNEZIA, true).category)
-        assertEquals(Category.NORMAL_WG, ScanJob.normal(Proto.WG, Transport.WIREGUARD, true).category)
-        assertEquals(Category.NORMAL_H2, ScanJob.normal(Proto.H2, Transport.AMNEZIA, true).category)
-        assertEquals(Category.NORMAL_H3, ScanJob.normal(Proto.H3, Transport.AMNEZIA, true).category)
+        assertEquals(Category.WG, ScanJob(Route.PERSONAL, Proto.WG, true).category)
+        assertEquals(Category.H2, ScanJob(Route.PERSONAL, Proto.H2, true).category)
+        assertEquals(Category.H3, ScanJob(Route.PERSONAL, Proto.H3, true).category)
+        assertEquals(Category.Z_WG, ScanJob(Route.ZERO_TRUST, Proto.WG, true).category)
+        assertEquals(Category.Z_H3, ScanJob(Route.ZERO_TRUST, Proto.H3, true).category)
         assertEquals(EndpointStore.netOf("cell:Turkcell"), NetKind.MOBILE)
         assertEquals(EndpointStore.netOf("wifi"), NetKind.WIFI)
     }

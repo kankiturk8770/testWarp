@@ -133,7 +133,7 @@ object ConfExport {
      * of [dns] (1.1.1.1, or the one the app uses now: Shecan Pro, Electro, the user's…). Null when that
      * account is not on this phone yet.
      */
-    fun specFor(ctx: Context, o: Options, c: Category, format: Format = defaultFormat(o, c), dns: DnsChoice = DnsChoice.STANDARD): Spec? {
+    fun specFor(ctx: Context, o: Options, c: Category, format: Format = defaultFormat(o), dns: DnsChoice = DnsChoice.STANDARD): Spec? {
         if (!exportable(c)) return null
         val file = if (c.route == Route.ZERO_TRUST) ZeroTrust.team(ctx)?.let { ZeroTrust.wgName(it) } ?: return null else Kanki.WG
         val wg = WarpWg.load(File(Kanki.dir(ctx), file)) ?: return null

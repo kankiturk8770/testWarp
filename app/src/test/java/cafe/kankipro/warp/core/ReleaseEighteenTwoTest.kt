@@ -31,7 +31,7 @@ class ReleaseEighteenTwoTest {
         // then every address on the priority seven before any other port
         val head = t.drop(54).take(253 * 7)
         assertTrue(head.all { it.substringAfterLast(':').toInt() in EndpointPools.WG_PRIORITY })
-        assertTrue(t.all { Category.GAME_Z_WG.allows(it) })
+        assertTrue(t.all { Category.Z_WG.allows(it) })
     }
 
     @Test fun aFullZMasqueScanIsEveryAddressOnAllSevenPortsBaseFirst() {
@@ -43,7 +43,7 @@ class ReleaseEighteenTwoTest {
         assertEquals(EndpointPools.MASQUE_PORTS.map { "162.159.197.77:$it" }, t.take(7))
         val head = t.take(33 * 7)
         assertEquals((listOf(77) + (1..32)).map { "162.159.197.$it" }.toSet(), ips(head))
-        assertTrue(t.all { Category.GAME_Z_H3.allows(it) })
+        assertTrue(t.all { Category.Z_H3.allows(it) })
     }
 
     @Test fun aFullPersonalScanCoversBothSlash24sAndTheWholeAnycastRange() {
@@ -56,7 +56,7 @@ class ReleaseEighteenTwoTest {
             assertEquals(254, ips(mine).size)
             assertEquals(EndpointPools.WG_PORTS.toSet(), ports(mine))
         }
-        assertTrue(wg.all { Category.NORMAL_WG.allows(it) })
+        assertTrue(wg.all { Category.WG.allows(it) })
         // the ranges take turns: a scan stopped early has touched all twelve
         val early = wg.take(24)
         assertEquals(12, early.map { it.substringBeforeLast('.') }.toSet().size)
@@ -89,7 +89,7 @@ class ReleaseEighteenTwoTest {
         assertEquals(EndpointPools.WG_PORTS.toSet(), ports(wg))
         assertTrue(wg.size in 300..500)
         for (s in 96..99) assertEquals(EndpointPools.WG_PRIORITY.toSet(), ports(wg.filter { it.startsWith("188.114.$s.") }).intersect(EndpointPools.WG_PRIORITY.toSet()))
-        assertTrue(wg.all { Category.NORMAL_WG.allows(it) })
+        assertTrue(wg.all { Category.WG.allows(it) })
     }
 
     @Test fun noPoolEverLendsAnAddressToAnotherList() {
@@ -184,7 +184,7 @@ class ReleaseEighteenTwoTest {
 
     @Test fun theTopFiftyIsFilledFromTheLiveReserve() {
         val st = EndpointStore(MapKv())
-        val c = Category.GAME_Z_WG
+        val c = Category.Z_WG
         val measured = (1..12).map { WgScan.Hit("162.159.193.$it:2408", 70 + it, 2, if (it == 12) 66 else 0, tag = "Z·AWG") }
         val alive = (20..120).map { ReserveHit("162.159.193.$it:500", 60 + it, "") } +
             ReserveHit("162.159.193.12:2408", 30, "") + // lost two rounds of three: never back in
@@ -196,7 +196,8 @@ class ReleaseEighteenTwoTest {
         assertEquals((20..58).map { "162.159.193.$it:500" }, top.drop(11).map { it.endpoint })
         assertTrue(top.drop(11).all { it.samples == 1 && !it.lossMeasured && !it.verified && it.tag == "Z·AWG" })
         val reserve = st.reserve(c, NetKind.WIFI)
-        assertTrue(reserve.none { it.endpoint == "162.159.193.12:2408" })
+        // 0.19.0: a lossy gateway is kept, at the very end of the reserve
+        assertEquals("162.159.193.12:2408", reserve.last().endpoint)
         assertTrue(reserve.any { it.endpoint == "162.159.193.200:1701" })
         assertTrue(reserve.none { r -> top.any { it.endpoint == r.endpoint } })
         // nothing measured at all, but alive: the top 50 is still never empty
@@ -221,18 +222,17 @@ class ReleaseEighteenTwoTest {
         assertTrue(shown.all { it.samples == 1 && !it.verified })
         val top = listOf(WgScan.Hit("162.159.192.1:2408", 50, 1, 0))
         assertEquals(top, IpTest.shown(top, reserve))
-        val st = IpTest.State(lists = mapOf(Category.NORMAL_WG to emptyList()), reserves = mapOf(Category.NORMAL_WG to reserve))
-        assertEquals(2, st.shownOf(Category.NORMAL_WG).size)
+        val st = IpTest.State(lists = mapOf(Category.WG to emptyList()), reserves = mapOf(Category.WG to reserve))
+        assertEquals(2, st.shownOf(Category.WG).size)
     }
 
     // ------------------------------------------------ 3. .txt out and in, pools kept apart
 
     @Test fun theTxtFileIsStandardAndReadsBackExactly() {
         val at = LocalDateTime.of(2026, 12, 3, 18, 30)
-        assertEquals("KankiWarp-Z-H3-20261203-1830.txt", ListShare.fileName(Category.GAME_Z_H3, at))
-        assertEquals("KankiWarp-Normal-WG-20261203-1830.txt", ListShare.fileName(Category.NORMAL_WG, at))
-        assertEquals("KankiWarp-Game-WG-20261203-1830.txt", ListShare.fileName(Category.GAME_NORMAL_WG, at))
-        assertEquals("KankiWarp-Normal-H2-20261203-1830.txt", ListShare.fileName(Category.NORMAL_H2, at))
+        assertEquals("KankiWarp-Z-H3-20261203-1830.txt", ListShare.fileName(Category.Z_H3, at))
+        assertEquals("KankiWarp-WG-20261203-1830.txt", ListShare.fileName(Category.WG, at))
+        assertEquals("KankiWarp-H2-20261203-1830.txt", ListShare.fileName(Category.H2, at))
         val top = listOf(
             WgScan.Hit("162.159.197.1:1701", 88, 2, 0, "IST", verified = true),
             WgScan.Hit("162.159.197.4:443", 95, 3, 33),
@@ -243,10 +243,10 @@ class ReleaseEighteenTwoTest {
         assertEquals(top.size, ListShare.rows(top, reserve, ListShare.Amount.TOP_50).size)
         val all = ListShare.rows(top, reserve, ListShare.Amount.ALL)
         assertEquals(top.size + 2, all.size)
-        val text = ListShare.text(Category.GAME_Z_H3, NetKind.WIFI, all, at)
+        val text = ListShare.text(Category.Z_H3, NetKind.WIFI, all, at)
         val lines = text.lines()
         assertTrue(lines[0].startsWith("# Kanki Warp"))
-        assertTrue(text.contains("# list: game_z_h3 (Masque H3 · gamer · route Z)"))
+        assertTrue(text.contains("# list: game_z_h3 (Masque H3 · Z-Core)"))
         assertTrue(text.contains("# pool: 162.159.197.0/24 on 443,500,1701,4500,4443,8443,8095"))
         assertTrue(text.contains("# exported: 2026-12-03 18:30"))
         assertTrue("162.159.197.1:1701  # 88ms | verified" in lines)
@@ -283,9 +283,9 @@ class ReleaseEighteenTwoTest {
     @Test fun aFileOfAnotherPoolNeverMixesIn() {
         val file = listOf("162.159.198.1:443", "162.159.198.2:8443", "162.159.197.3:443", "162.159.193.4:2408",
             "162.159.192.5:2408", "188.114.97.3:1002", "162.159.197.6:2408", "[2606:4700::1]:443", "8.8.8.8:53")
-        val (inside, outside) = IpTest.splitForCategory(Category.GAME_Z_H3, file)
+        val (inside, outside) = IpTest.splitForCategory(Category.Z_H3, file)
         assertEquals(listOf("162.159.197.3:443"), inside)
-        val why = IpTest.foreign(Category.GAME_Z_H3, outside)
+        val why = IpTest.foreign(Category.Z_H3, outside)
         assertEquals(2, why["استخر Masque عادی"])
         assertEquals(1, why["استخر WG مسیر Z"])
         assertEquals(2, why["استخر WG عادی"])
@@ -294,13 +294,13 @@ class ReleaseEighteenTwoTest {
         assertEquals(1, why["بیرون از استخرهای WARP"])
         // and the store refuses them as well
         val st = EndpointStore(MapKv())
-        assertEquals(1, st.addUnmeasured(Category.GAME_Z_H3, NetKind.WIFI, file))
-        assertEquals(listOf("162.159.197.3:443"), st.list(Category.GAME_Z_H3, NetKind.WIFI).map { it.endpoint })
+        assertEquals(1, st.addUnmeasured(Category.Z_H3, NetKind.WIFI, file))
+        assertEquals(listOf("162.159.197.3:443"), st.list(Category.Z_H3, NetKind.WIFI).map { it.endpoint })
     }
 
     @Test fun addedForConnectGoesOnTopWithoutAPing() {
         val st = EndpointStore(MapKv())
-        val c = Category.GAME_NORMAL_WG
+        val c = Category.WG
         st.save(c, NetKind.WIFI, (1..50).map { WgScan.Hit("162.159.192.$it:2408", 60 + it, 1, 0) })
         assertEquals(2, st.addUnmeasured(c, NetKind.WIFI, listOf("162.159.195.9:500", "162.159.192.7:2408"), front = true))
         val top = st.list(c, NetKind.WIFI)

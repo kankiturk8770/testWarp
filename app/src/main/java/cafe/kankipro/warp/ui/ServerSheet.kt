@@ -45,24 +45,32 @@ import androidx.compose.ui.unit.sp
 import cafe.kankipro.warp.core.Category
 import cafe.kankipro.warp.core.Colos
 import cafe.kankipro.warp.core.IpTest
+import cafe.kankipro.warp.core.CustomServer
 import cafe.kankipro.warp.core.WgScan
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.input.KeyboardType
 
 /**
- * The gamer's server list, as a sheet over the connect screen (drawn in the screen itself, so it
- * shows in every picture and never fights a popup window): a header with «تست آی‌پی جدید», the
- * countries that have healthy servers, one clear «اتصال هوشمند از مخزن ذخیره», then the top 50
- * (loss 0 → ping → jitter). Tapping a row makes it the server connect goes to, exactly that one.
+ * The servers of the active list, as a sheet over the connect screen (drawn in the screen itself, so
+ * it shows in every picture): «خودکار», the user's own servers, «افزودن دلخواه» (IP, port, name; connect
+ * right away with this phone's key), the countries, the reserve, then the top 50 as slim rows.
  */
 @Composable
 internal fun ServerSheet(
     cat: Category, lists: IpTest.State, z: Boolean, enabled: Boolean,
-    onClose: () -> Unit, onPick: (WgScan.Hit) -> Unit, onReserve: () -> Unit, onIpTest: () -> Unit,
+    onClose: () -> Unit, onPick: (String?) -> Unit, onAdd: (CustomServer) -> Unit, onRemove: (String) -> Unit,
+    onReserve: () -> Unit, onIpTest: () -> Unit,
 ) {
-    val accent = if (z) K.z else K.amber
+    val accent = if (z) K.z else K.gold
     val hits = lists.of(cat)
+    val customs = lists.customOf(cat)
     val reserve = lists.reserveOf(cat).size
-    val chosen = lists.chosen(cat)
+    val picked = lists.selected[cat]
     var cc by remember(cat) { mutableStateOf("") }
+    var adding by remember { mutableStateOf(false) }
     val countries = IpTest.countries(hits).filter { it.first != "??" }
     if (cc.isNotEmpty() && countries.none { it.first == cc }) cc = ""
     val slide = remember { Animatable(1f) }
@@ -74,47 +82,100 @@ internal fun ServerSheet(
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClose)
         )
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = h * 0.86f).offset(y = h * slide.value)
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max = h * 0.88f).offset(y = h * slide.value)
                 .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(K.night)
                 .border(1.dp, K.wineLine, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                 .padding(horizontal = 16.dp),
         ) {
             Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp).size(width = 36.dp, height = 4.dp).clip(CircleShape).background(K.wineLine))
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("سرورهای گیم", style = T.strong, color = K.champagne)
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("سرورها", style = T.strong, color = K.champagne)
                 Spacer(Modifier.width(6.dp))
-                Badge(if (z) "Z" else "عادی", accent)
+                Badge(listName(cat), accent)
                 Spacer(Modifier.weight(1f))
-                SmallButton("تست آی‌پی جدید", accent, true, onIpTest)
+                SmallButton("تست آی‌پی", accent, true, onIpTest)
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionButton("خودکار", Ic.bolt, accent, filled = picked == null, enabled = enabled, modifier = Modifier.weight(1f)) { onPick(null) }
+                ActionButton("افزودن دلخواه", Ic.plus, accent, filled = false, enabled = enabled, modifier = Modifier.weight(1f)) { adding = !adding }
+            }
+            if (adding) {
+                Spacer(Modifier.height(8.dp))
+                AddCustom(accent, enabled) { adding = false; onAdd(it) }
+            }
+            Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(vertical = 2.dp)) {
                 item { SheetChip("همه", hits.size, cc == "", accent) { cc = "" } }
                 items(countries, key = { it.first }) { (code, n) ->
                     SheetChip(listOfNotNull(flag(code), Colos.countryName(code)).joinToString(" "), n, cc == code, accent) { cc = code }
                 }
+                if (reserve > 0) item { SheetChip("مخزن", reserve, false, K.ok) { onReserve() } }
             }
-            Spacer(Modifier.height(10.dp))
-            ActionButton(
-                "اتصال هوشمند از مخزن ذخیره (${fa(reserve)} آی‌پی)", Ic.inbox, K.ok, filled = true, enabled = enabled && reserve > 0,
-                modifier = Modifier.fillMaxWidth(), onClick = onReserve,
-            )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             // the top 50 empty but the reserve not: the reserve's live gateways are the list (fastest first)
             val shown = if (hits.isEmpty()) lists.shownOf(cat) else IpTest.inCountry(hits, cc)
-            if (hits.isEmpty() && shown.isNotEmpty()) {
-                Text("لیست ۵۰ برتر خالی است؛ آی‌پی‌های زنده‌ی مخزن ذخیره", style = T.small.copy(fontSize = 11.sp), color = K.ok,
-                    modifier = Modifier.padding(bottom = 4.dp))
-            } else if (shown.isEmpty()) {
-                Text("هنوز سروری نیست؛ «تست آی‌پی جدید» را بزن",
-                    style = T.small, color = K.rose, textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp))
+            if (shown.isEmpty() && customs.isEmpty()) {
+                Text("—", style = T.small, color = K.rose, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp))
             }
             LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                items(customs, key = { "c:" + it.endpoint }) { c ->
+                    CustomRow(c, c.endpoint == picked, accent, enabled, onRemove = { onRemove(c.endpoint) }) { onPick(c.endpoint) }
+                }
                 items(shown, key = { it.endpoint }) { hit ->
-                    ServerRow(hit, hit.endpoint == chosen, z, accent, enabled) { onPick(hit) }
+                    ServerRow(hit, hit.endpoint == picked, accent, enabled) { onPick(hit.endpoint) }
                 }
             }
+        }
+    }
+}
+
+/** «افزودن دلخواه»: IP, port and a name or country code; checked before it is added. */
+@Composable
+internal fun AddCustom(accent: Color, enabled: Boolean, onAdd: (CustomServer) -> Unit) {
+    var ip by remember { mutableStateOf("") }
+    var port by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    val ep = CustomServer.parse(ip, port)
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(K.wine).border(1.dp, K.wineLine, RoundedCornerShape(14.dp)).padding(10.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(2f)) { Field("IP", ip, KeyboardType.Uri) { ip = it.trim() } }
+            Column(Modifier.weight(1f)) { Field("Port", port, KeyboardType.Number) { port = it.filter(Char::isDigit).take(5) } }
+        }
+        Spacer(Modifier.height(6.dp))
+        Field("نام / کشور (DE)", name, KeyboardType.Text) { name = it.take(24) }
+        Spacer(Modifier.height(8.dp))
+        ActionButton("ذخیره و اتصال", Ic.power, accent, filled = true, enabled = enabled && ep != null, modifier = Modifier.fillMaxWidth()) {
+            ep?.let { onAdd(CustomServer(it, name.trim())) }
+        }
+        if (ip.isNotBlank() && port.isNotBlank() && ep == null) {
+            Text("ERR: INVALID_ENDPOINT", style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.ember)
+        }
+    }
+}
+
+/** One of the user's own servers: name (or flag), ip:port, «دلخواه», a ✕ that removes it. */
+@Composable
+private fun CustomRow(c: CustomServer, chosen: Boolean, accent: Color, enabled: Boolean, onRemove: () -> Unit, onPick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (chosen) accent.copy(alpha = 0.10f) else K.wine)
+            .border(if (chosen) 1.5.dp else 1.dp, if (chosen) accent else K.wineLine, RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onPick).padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(listOfNotNull(flag(c.country), c.name.ifBlank { null }).joinToString(" ").ifBlank { "دلخواه" },
+            style = T.strong.copy(fontSize = 13.sp), color = if (chosen) accent else K.champagne, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f))
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(c.endpoint, style = T.small.copy(fontSize = 12.sp, textDirection = TextDirection.Ltr), color = K.rose, maxLines = 1)
+        }
+        Spacer(Modifier.width(6.dp))
+        Badge("دلخواه", accent)
+        Box(Modifier.size(32.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onRemove), contentAlignment = Alignment.Center) {
+            Icon(Ic.close, "حذف", tint = K.rose, modifier = Modifier.size(14.dp))
         }
     }
 }

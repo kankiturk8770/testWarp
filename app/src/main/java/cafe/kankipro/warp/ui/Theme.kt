@@ -14,10 +14,8 @@ import cafe.kankipro.warp.R
 
 /**
  * Deep night (#0B0F17) with matte cards (#131A26) and fine borders (#1F2937); emerald for connected
- * and good ping, indigo for the Zero Trust route, amber for a middling ping, red for errors.
- * Earlier: AMOLED black with a blue cast: the screen is off where nothing is drawn, and one electric blue
- * carries every action. The gamer mode swaps the accent for a cyan, so the mode shows at a glance.
- * (The old names stay so every screen keeps compiling: gold is the accent, wine the surface.)
+ * and good ping, purple for Z-Core (light while off, solid while on), amber for a middling ping,
+ * red for errors; one electric blue carries every action. (gold is the accent, wine the surface.)
  */
 object K {
     val night = Color(0xFF0B0F17)     // background: deep night
@@ -29,8 +27,8 @@ object K {
     val ember = Color(0xFFEF4444)     // error
     val ok = Color(0xFF10B981)        // emerald: connected, excellent ping
     val warn = Color(0xFFF59E0B)      // amber: middling ping
-    val z = Color(0xFF6366F1)         // indigo: the Zero Trust route («مسیر Z»)
-    val amber = Color(0xFF2EE6D6)     // the gamer mode's accent (cyan)
+    val z = Color(0xFF8B5CF6)         // purple: Z-Core (the Zero Trust route) when on
+    val zLight = Color(0xFFC4B5FD)    // light purple: Z-Core when off
     val ash = Color(0xFF5B6B86)       // timestamps in the log
     val glass = Color(0x66131A26)     // tile fill over the background
 }

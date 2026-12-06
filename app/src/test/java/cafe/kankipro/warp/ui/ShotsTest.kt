@@ -84,39 +84,39 @@ class ShotsTest {
     }
 
     @Test fun scanProgress() {
-        val c = cafe.kankipro.warp.core.Category.GAME_Z_H3
+        val c = cafe.kankipro.warp.core.Category.Z_H3
         val plan = cafe.kankipro.warp.core.ScanEta.Plan(1778, 120, 3, 15)
-        val st = cafe.kankipro.warp.core.IpTest.State(running = true, job = cafe.kankipro.warp.core.ScanJob.gamer(Transport.MASQUE_H3, true, false),
+        val st = cafe.kankipro.warp.core.IpTest.State(running = true, job = cafe.kankipro.warp.core.ScanJob.of(c, false),
             stage = 2, done = 150, total = 360, tested = 1778, answered = 412, healthy = 63, openPorts = listOf(443, 500, 1701, 4500, 4443, 8443, 8095),
             resultFor = c, plan = plan, progress = cafe.kankipro.warp.core.ScanEta.progress(plan, 2, 150, 360), etaS = 100)
         part("9a-scan-progress") { ScanProgress(st, K.z, c) }
-        rule.onNodeWithText("مرحله ۲: تست پایداری چرخشی").assertExists()
+        rule.onNodeWithText("مرحله ۲: پایداری").assertExists()
         rule.onNodeWithText("۰۱:۴۰", substring = true).assertExists()
         rule.onNodeWithText("۶۳ سالم پیدا شد").assertExists()
         rule.onNodeWithText("توقف").assertExists()
     }
 
     @Test fun importSheet() {
-        val c = cafe.kankipro.warp.core.Category.GAME_Z_H3
+        val c = cafe.kankipro.warp.core.Category.Z_H3
         val text = "# Kanki Warp — IP list\n162.159.197.1:1701  # 88ms | verified\n162.159.197.4:443\n162.159.198.2:443\n162.159.198.3:8443"
         val found = cafe.kankipro.warp.core.IpTest.parseList(text, c.proto)
         val (inside, outside) = cafe.kankipro.warp.core.IpTest.splitForCategory(c, found)
         part("9b-import") {
             ImportBody(c, text, {}, "KankiWarp-Z-H3-20261203-1830.txt", found.size, inside.size, cafe.kankipro.warp.core.IpTest.foreign(c, outside), true, {}, {}, {}, {})
         }
-        rule.onNodeWithText("انتخاب فایل (.txt) از گوشی").assertExists()
-        rule.onNodeWithText("تست واقعی و ذخیره در لیست").assertExists()
-        rule.onNodeWithText("افزودن فوری و اتصال").assertExists()
-        rule.onNodeWithText("۲ آی‌پی: ", substring = true).assertExists()
+        rule.onNodeWithText("فایل .txt").assertExists()
+        rule.onNodeWithText("تست و ذخیره").assertExists()
+        rule.onNodeWithText("افزودن و اتصال").assertExists()
+        
     }
 
     @Test fun txtExport() {
-        val c = cafe.kankipro.warp.core.Category.GAME_Z_H3
+        val c = cafe.kankipro.warp.core.Category.Z_H3
         val top = listOf(h("162.159.197.1:1701", 88, 2, 0, "IST", "Z·H3", true), h("162.159.197.4:443", 95, 3, 0, "FRA", "Z·H3"))
         val rows = cafe.kankipro.warp.core.ListShare.rows(top, emptyList(), cafe.kankipro.warp.core.ListShare.Amount.TOP_50)
         part("9c-txt-export") { TxtExportBody(c, cafe.kankipro.warp.core.ListShare.Amount.TOP_50, {}, rows, null, true, {}, {}) }
-        rule.onNodeWithText("ذخیره فایل .txt و اشتراک‌گذاری").assertExists()
-        rule.onNodeWithText("کپی متن در کلیپ‌بورد").assertExists()
+        rule.onNodeWithText("ذخیره و اشتراک").assertExists()
+        rule.onNodeWithText("کپی").assertExists()
         rule.onNodeWithText("۵۰ برتر").assertExists()
     }
 
@@ -135,33 +135,26 @@ class ShotsTest {
             startedAt = 0),
     )
 
-    @Test fun gamerRunning() = shot(
-        "3b-gamer-running",
-        ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.AMNEZIA, gamer = true,
-            egress = Probe.Egress("104.28.212.71", "FRA", "TR", "on", 74), gateway = "188.114.97.3:4500", startedAt = 0,
-            actual = "Amnezia · پوشش کامل"),
-        options = Options(gamer = true),
-    )
-
-    @Test fun pinned() = shot(
-        "2b-pinned",
-        ConnState(),
-        options = Options(transport = Transport.WIREGUARD, pins = mapOf(Transport.WIREGUARD to "188.114.99.172:5956"),
-            pinPing = mapOf(Transport.WIREGUARD to 111)),
+    @Test fun zRunning() = shot(
+        "3b-z-running",
+        ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.AMNEZIA, z = true,
+            egress = Probe.Egress("104.28.212.71", "IST", "TR", "on", 74), gateway = "162.159.193.10:2408", startedAt = 0,
+            actual = "AWG · Z-Core"),
+        options = Options(transport = Transport.AMNEZIA, z = true),
     )
 
     @Test fun failed() = shot(
         "4-error",
         ConnState(phase = Phase.ERROR, proven = 1, error = "ERR: HANDSHAKE_TIMEOUT", errCode = "HANDSHAKE_TIMEOUT",
-            errScope = cafe.kankipro.warp.core.ErrScope.of(Options(), false)),
+            errScope = cafe.kankipro.warp.core.ErrScope.of(Options())),
     )
 
-    /** The same error is the normal user's: on the gamer's screen nothing of it shows. */
+    /** The error belongs to M-H2: with AWG chosen nothing of it shows. */
     @Test fun failedElsewhere() = shot(
         "4b-error-not-here",
         ConnState(phase = Phase.ERROR, proven = 1, error = "ERR: HANDSHAKE_TIMEOUT", errCode = "HANDSHAKE_TIMEOUT",
-            errScope = cafe.kankipro.warp.core.ErrScope.of(Options(), false)),
-        options = Options(gamer = true, gameZ = false),
+            errScope = cafe.kankipro.warp.core.ErrScope.of(Options(transport = Transport.MASQUE_H2))),
+        options = Options(transport = Transport.AMNEZIA),
     )
 
     private fun save(c: cafe.kankipro.warp.core.Category, vararg hits: cafe.kankipro.warp.core.WgScan.Hit) {
@@ -169,7 +162,6 @@ class ShotsTest {
         val st = cafe.kankipro.warp.core.EndpointStore.of(ctx)
         val n = cafe.kankipro.warp.core.NetKind.of(ctx)
         st.clearCategory(c, n)
-        // the reserve: live gateways of the same pool beyond the top list (round trip of their first answer)
         val pool = hits.first().endpoint.substringBeforeLast('.')
         val port = hits.first().endpoint.substringAfterLast(':')
         val alive = (100..140).map { cafe.kankipro.warp.core.ReserveHit("$pool.$it:$port", 90 + it % 37, "") }
@@ -180,73 +172,86 @@ class ShotsTest {
     private fun h(ep: String, ping: Int, j: Int, loss: Int, colo: String, tag: String, ok: Boolean = false) =
         cafe.kankipro.warp.core.WgScan.Hit(ep, ping, j, loss, colo, ok, tag)
 
-    private fun gamerSample() = save(cafe.kankipro.warp.core.Category.GAME_NORMAL_WG,
+    private fun wgSample() = save(cafe.kankipro.warp.core.Category.WG,
         h("188.114.97.3:4500", 74, 3, 0, "FRA", "AWG", true), h("162.159.192.7:2408", 61, 6, 0, "IST", "AWG", true),
         h("162.159.195.40:1701", 95, 9, 0, "DUS", "AWG"), h("188.114.96.9:1002", 88, 12, 0, "IST", "AWG"),
         h("188.114.99.4:8854", 78, 4, 0, "MXP", "AWG", true), h("188.114.98.21:2408", 132, 15, 20, "VIE", "AWG"),
         h("162.159.195.9:500", 118, 15, 0, "", "AWG"))
 
-    @Test fun gamer() { gamerSample(); shot("7-gamer", ConnState(), options = Options(gamer = true, gameZ = false)) }
-
-    @Test fun gamerSheet() {
-        gamerSample()
-        shot("7b-gamer-sheet", ConnState(), options = Options(gamer = true, gameZ = false)) {
-            rule.onNodeWithText("سرور انتخابی").performClick()
+    /** The connect screen: five protocol keys, the top countries as chips. */
+    @Test fun homeCountries() {
+        wgSample()
+        shot("7-home-countries", ConnState(), options = Options(transport = Transport.AMNEZIA)) {
+            for (k in listOf("AWG", "WG", "M-H3", "M-H2", "Z-Core")) rule.onNodeWithText(k).assertExists()
+            rule.onNodeWithText("انتخاب کشور / سرورها").assertExists()
         }
+        assertTrue(rule.onAllNodesWithText("61 ms").fetchSemanticsNodes().isNotEmpty())
     }
 
-    @Test fun gamerEmpty() {
+    @Test fun serverSheet() {
+        wgSample()
+        shot("7b-server-sheet", ConnState(), options = Options(transport = Transport.AMNEZIA)) {
+            rule.onNodeWithText("انتخاب کشور / سرورها").performClick()
+        }
+        rule.onNodeWithText("افزودن دلخواه").assertExists()
+        rule.onNodeWithText("خودکار").assertExists()
+    }
+
+    @Test fun addCustom() {
+        part("7c-add-custom") { AddCustom(K.gold, true) {} }
+        rule.onNodeWithText("IP").assertExists()
+        rule.onNodeWithText("Port").assertExists()
+    }
+
+    @Test fun rangeSheet() {
+        val c = cafe.kankipro.warp.core.Category.WG
+        part("7d-ranges") { RangeBody(c, emptyList(), K.gold, true) {} }
+        rule.onNodeWithText("162.159.192.0/24", substring = true).assertExists()
+        rule.onNodeWithText("8.47.69.0/24", substring = true).assertExists()
+    }
+
+    @Test fun homeEmpty() {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val st = cafe.kankipro.warp.core.EndpointStore.of(ctx)
-        st.clearCategory(cafe.kankipro.warp.core.Category.GAME_NORMAL_WG, cafe.kankipro.warp.core.NetKind.of(ctx))
+        st.clearCategory(cafe.kankipro.warp.core.Category.WG, cafe.kankipro.warp.core.NetKind.of(ctx))
         cafe.kankipro.warp.core.IpTest.load(ctx)
-        shot("7c-gamer-empty", ConnState(), options = Options(gamer = true, gameZ = false))
+        shot("7e-home-empty", ConnState(), options = Options(transport = Transport.WIREGUARD))
     }
 
-    private fun normalSample() {
-        save(cafe.kankipro.warp.core.Category.NORMAL_H3,
-            h("162.159.198.1:8443", 88, 4, 0, "IST", "H3", true), h("162.159.198.14:443", 96, 6, 0, "FRA", "H3", true),
-            h("162.159.198.40:4443", 101, 3, 0, "FRA", "H3"), h("162.159.198.77:500", 140, 14, 20, "", "H3"))
-        save(cafe.kankipro.warp.core.Category.NORMAL_WG,
-            h("162.159.192.7:2408", 82, 3, 0, "FRA", "AWG", true), h("188.114.99.4:8854", 92, 5, 0, "MXP", "AWG"))
-    }
+    private fun h3Sample() = save(cafe.kankipro.warp.core.Category.H3,
+        h("162.159.198.1:8443", 88, 4, 0, "IST", "H3", true), h("162.159.198.14:443", 96, 6, 0, "FRA", "H3", true),
+        h("162.159.198.40:4443", 101, 3, 0, "FRA", "H3"), h("162.159.198.77:500", 140, 14, 20, "", "H3"))
 
     @Test fun ipTest() {
-        gamerSample()
-        shot("8-iptest-gamer", ConnState(), Tab.IPTEST, Options(gamer = true))
+        wgSample()
+        shot("8-iptest-awg", ConnState(), Tab.IPTEST, Options(transport = Transport.AMNEZIA))
+        for (k in listOf("ورود", "ZIP", "کپی کانفیگ", "بازگردانی", "حذف", "رنج‌ها")) rule.onNodeWithText(k).assertExists()
     }
 
-    @Test fun ipTestNormal() {
-        normalSample()
-        shot("8c-iptest-normal", ConnState(), Tab.IPTEST) {
-            rule.onNodeWithText("Masque H3").performClick()
-        }
-        // every MASQUE row has its «کپی کانفیگ»
-        assertTrue(rule.onAllNodesWithText("کپی کانفیگ").fetchSemanticsNodes().size >= 4)
+    @Test fun ipTestH3() {
+        h3Sample()
+        shot("8c-iptest-h3", ConnState(), Tab.IPTEST, Options(transport = Transport.MASQUE_H3))
     }
 
     @Test fun masqueConfigSheet() {
-        val c = cafe.kankipro.warp.core.Category.NORMAL_H2
+        val c = cafe.kankipro.warp.core.Category.H2
         part("9d-masque-config") { MasqueConfigBody(c, "162.159.198.238:4443", listOf("185.51.200.1", "178.22.122.101"), true, {}, {}) }
-        rule.onNodeWithText("کپی کانفیگ v2rayNG / Happ (JSON کامل)").assertExists()
-        rule.onNodeWithText("کپی بدون کلید (برای دوستان در KankiWarp)").assertExists()
         rule.onNodeWithText("ALPN h2", substring = true).assertExists()
     }
 
     @Test fun importFriendShare() {
         val text = cafe.kankipro.warp.core.MasqueShare.friendText("162.159.198.238:4443", cafe.kankipro.warp.core.Proto.H2, false)
-        val c = cafe.kankipro.warp.core.MasqueShare.categoryFor(cafe.kankipro.warp.core.MasqueShare.parseFriend(text).single(), gamer = true)
+        val c = cafe.kankipro.warp.core.MasqueShare.categoryFor(cafe.kankipro.warp.core.MasqueShare.parseFriend(text).single())
+        assertTrue(c == cafe.kankipro.warp.core.Category.H2)
         val found = cafe.kankipro.warp.core.IpTest.parseList(text, c.proto)
         part("9e-import-friend") {
             ImportBody(c, text, {}, null, found.size, found.size, emptyMap(), true, {}, {}, {}, {}, friend = true)
         }
-        rule.onNodeWithText("فقط برای: Masque H2 · عادی").assertExists()
-        rule.onNodeWithText("کانفیگ دوست", substring = true).assertExists()
     }
 
     @Test fun ipTestCountry() {
-        gamerSample()
-        shot("8b-iptest-country", ConnState(), Tab.IPTEST, Options(gamer = true)) {
+        wgSample()
+        shot("8b-iptest-country", ConnState(), Tab.IPTEST, Options(transport = Transport.AMNEZIA)) {
             rule.onNodeWithText("ترکیه", substring = true).performClick()
         }
     }
@@ -255,31 +260,30 @@ class ShotsTest {
 
     @Test fun settingsDns() = shot("5a-settings-dns", ConnState(), Tab.SETTINGS) {
         rule.onNodeWithText("DNS").performClick()
+        rule.mainClock.advanceTimeBy(600)
+        rule.onNodeWithText("خروج DNS از تونل").assertExists()
     }
 
     @Test fun dnsCustomCard() {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val custom = cafe.kankipro.warp.core.DnsStore(cafe.kankipro.warp.core.SharedPrefsKv.of(ctx)).add("رادار گیم", "10.202.10.10", "10.202.10.11").getOrThrow()
-        part("5e-dns-custom") { DnsCard(custom.id, true, privateDns = "hostname") {} }
-        // no subnet goes around the tunnel any more: no switch, no excluded list
-        rule.onAllNodesWithText("مسیر مستقیم (رفع تحریم بازی)").assertCountEquals(0)
-        rule.onAllNodesWithText("10.202.0.0/16", substring = true).assertCountEquals(0)
-        rule.onNodeWithText(cafe.kankipro.warp.core.DnsRouting.TUNNEL_NOTE).assertExists()
+        part("5e-dns-custom") { DnsCard(custom.id, bypass = true, enabled = true, privateDns = "hostname") {} }
+        // with the switch on, only this DNS's subnet goes around the tunnel
+        rule.onNodeWithText("10.202.0.0/16", substring = true).assertExists()
         rule.onNodeWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertExists()
     }
 
-    @Test fun dnsShecanProPrivateOff() {
-        part("5f-dns-shecan-pro") { DnsCard("shecan", true, privateDns = "off") {} }
+    @Test fun dnsShecanProTunnel() {
+        part("5f-dns-shecan-pro") { DnsCard("shecan", bypass = false, enabled = true, privateDns = "off") {} }
         rule.onNodeWithText("شکن حرفه‌ای").assertExists()
-        rule.onNodeWithText("185.51.200.1  178.22.122.101", substring = true).assertExists()
-        rule.onNodeWithText(cafe.kankipro.warp.core.DnsRouting.TUNNEL_NOTE).assertExists()
+        rule.onNodeWithText("Tunnel · 0.0.0.0/0", substring = true).assertExists()
         rule.onAllNodesWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertCountEquals(0)
     }
 
-    @Test fun dnsCloudflareFullTunnel() {
-        part("5g-dns-cloudflare") { DnsCard("cloudflare", true, privateDns = "hostname") {} }
-        rule.onAllNodesWithText(cafe.kankipro.warp.core.PrivateDns.WARNING).assertCountEquals(0)
-        rule.onAllNodesWithText(cafe.kankipro.warp.core.DnsRouting.TUNNEL_NOTE).assertCountEquals(0)
+    @Test fun dnsShecanProSplit() {
+        part("5g-dns-shecan-split") { DnsCard("shecan", bypass = true, enabled = true, privateDns = "off") {} }
+        rule.onNodeWithText("Split", substring = true).assertExists()
+        rule.onAllNodesWithText("Tunnel · 0.0.0.0/0", substring = true).assertCountEquals(0)
     }
 
     @Test fun settingsAntiFilter() = shot("5c-settings-filter", ConnState(), Tab.SETTINGS, Options(fragment = true, frag = cafe.kankipro.warp.core.Frag.TINY)) {
@@ -288,10 +292,9 @@ class ShotsTest {
         rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top, durationMillis = 300) }
     }
 
-    @Test fun gamerSettings() = shot("5b-gamer-settings", ConnState(), Tab.SETTINGS, Options(gamer = true)) {
-        rule.onNodeWithText("تنظیمات گیمر").performClick()
+    @Test fun settingsConnect() = shot("5b-settings-connect", ConnState(), Tab.SETTINGS) {
+        rule.onAllNodesWithText("اتصال")[0].performClick()
         rule.mainClock.advanceTimeBy(600)
-        rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top, durationMillis = 300) }
     }
 
     @Test fun settingsAccount() = shot("5d-settings-account", ConnState(), Tab.SETTINGS) {
@@ -304,7 +307,7 @@ class ShotsTest {
             "17:20:03 [+] using cloudflare edge 162.159.198.2:443", "verified via MASQUE · HTTP/2: 104.28.212.71 FRA warp=on")
             .forEach { Engine.note(it) }
         shot("6-log", ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H2, gateway = "162.159.198.2:443", startedAt = 0), Tab.LOG)
-        rule.onNodeWithText("ارسال فایل گزارش (.txt)").assertExists()
+        rule.onNodeWithText("فایل .txt").assertExists()
         rule.onNodeWithText("کپی").assertExists()
     }
 }

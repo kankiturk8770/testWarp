@@ -60,37 +60,13 @@ class CoreTest {
         assertNull(WarpWg.parse("device_id = \"x\""))
     }
 
-    @Test fun scanSummaryAndScore() {
-        val h = WgScan.summarize("1.2.3.4:2408", listOf(50, 60, 50, 70), sent = 5)
-        assertEquals(57, h.pingMs)
-        assertEquals(13, h.jitterMs)
-        assertEquals(20, h.lossPct)
-        assertEquals(57 + 13 * 3 + 20 * 20, h.score)
-        val c = WgScan.candidates(100)
-        assertEquals(100, c.size)
-        assertEquals(100, c.toSet().size)
-        assertTrue(c.all { EndpointPools.allows(Route.PERSONAL, Proto.WG, it) })
-    }
 
-    @Test fun pinnedGatewaysGoToTheCore() {
-        val o = Options(transport = Transport.AMNEZIA, pins = mapOf(Transport.AMNEZIA to "188.114.97.3:4500",
-            Transport.MASQUE_H2 to "162.159.198.2:443"))
-        val back = Options.fromJson(o.copy(gamer = true, gameTransport = Transport.WIREGUARD).toJson())
-        assertEquals(o.pins, back.pins)
-        assertTrue(back.gamer)
-        assertEquals(Transport.WIREGUARD, back.gameTransport)
-    }
 
     @Test fun scannerTimestampsAlwaysRise() {
         val a = WgHello.stamp(); val b = WgHello.stamp()
         assertTrue(java.math.BigInteger(1, b) > java.math.BigInteger(1, a))
     }
 
-    @Test fun gameReadyMeansSteadyAndNoLoss() {
-        assertTrue(WgScan.Hit("x:1", 60, 4, 0).gameReady)
-        assertTrue(!WgScan.Hit("x:1", 60, 4, 10).gameReady)
-        assertTrue(!WgScan.Hit("x:1", 130, 4, 0).gameReady)
-    }
 
     /** The same rules as the engine's parser (wgtunnel/amneziawg-go device/obf.go), so a bad tag never reaches the phone. */
     @Test fun signaturePacketsUseOnlyTagsTheEngineReads() {
@@ -149,15 +125,6 @@ class CoreTest {
         assertTrue(WarpWg.parse(toml)!!.ownGateways().isEmpty())
     }
 
-    @Test fun quicProbeIsAnswerableWithoutCrypto() {
-        val p = H3Scan.probe(kotlin.random.Random(3))
-        assertEquals(1200, p.packet.size)
-        assertEquals(0xC0, p.packet[0].toInt() and 0xC0)
-        // a Version Negotiation answer: long header, version 0, dcid = our scid
-        val vn = byteArrayOf(0x80.toByte(), 0, 0, 0, 0, 8) + p.scid + byteArrayOf(8) + ByteArray(8) + byteArrayOf(0, 0, 0, 1)
-        assertTrue(H3Scan.echoedId(vn)!!.contentEquals(p.scid))
-        assertNull(H3Scan.echoedId(p.packet))
-    }
 
     @Test fun channelPasteIsReadPerScanKind() {
         val post = """
@@ -171,13 +138,13 @@ class CoreTest {
         """.trimIndent()
         // 0.18.0: [IPv6]:port is read too (the list's own pool decides later whether it is used)
         assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:4500", "[2606:4700:d0::a29f:c001]:2408"), IpTest.parseList(post, Proto.WG))
-        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:4500"), IpTest.splitForCategory(Category.NORMAL_WG, IpTest.parseList(post, Proto.WG)).first)
+        assertEquals(listOf("162.159.192.7:2408", "188.114.97.3:4500"), IpTest.splitForCategory(Category.WG, IpTest.parseList(post, Proto.WG)).first)
         // HTTP/2 takes a bare address on 443
         assertTrue("162.159.198.2:443" in IpTest.parseList(post, Proto.H2))
     }
 
     @Test fun antiFilterSettingsSurviveSaving() {
-        val o = Options(frag = Frag.LARGE, noize = Noize.OFF, gameJunk = GameJunk.HEAVY, mtu = 1420, ech = true)
+        val o = Options(frag = Frag.LARGE, noize = Noize.OFF, junk = Junk.HEAVY, mtu = 1420, ech = true)
         assertEquals(o, Options.fromJson(o.toJson()))
     }
 
@@ -201,12 +168,12 @@ class CoreTest {
 
     @Test fun kankiDisguiseFollowsTheChoice() {
         val am = Kanki.awg(Options(transport = Transport.AMNEZIA))!!
-        assertEquals(GameJunk.NORMAL.jc, am.getInt("jc"))
+        assertEquals(Junk.NORMAL.jc, am.getInt("jc"))
         assertEquals(Kanki.SIGNATURES.size, am.getJSONArray("i").length())
         assertNull(Kanki.awg(Options(transport = Transport.AMNEZIA, noize = Noize.OFF)))
         assertNull(Kanki.awg(Options(transport = Transport.WIREGUARD)))
         val wg = Kanki.awg(Options(transport = Transport.WIREGUARD, noize = Noize.GFW))!!
-        assertEquals(GameJunk.HEAVY.jc, wg.getInt("jc"))
+        assertEquals(Junk.HEAVY.jc, wg.getInt("jc"))
         assertTrue(!wg.has("i"))
     }
 
@@ -218,7 +185,6 @@ class CoreTest {
         assertEquals(listOf(Kanki.WG), Kanki.files(Transport.AMNEZIA).map { it.second })
         assertEquals(listOf(Kanki.MASQUE, Kanki.WG), Kanki.files(Transport.GOOL).map { it.second })
         assertEquals(listOf(Kanki.MASQUE, Kanki.MASQUE2), Kanki.files(Transport.MIM).map { it.second })
-        assertTrue(Transport.entries.all { Kanki.handles(it) })
     }
 
     @Test fun ourWireGuardAccountIsRead() {

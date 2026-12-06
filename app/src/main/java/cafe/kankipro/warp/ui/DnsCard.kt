@@ -47,6 +47,7 @@ import cafe.kankipro.warp.core.SharedPrefsKv
 @Composable
 fun DnsCard(
     selected: String,
+    bypass: Boolean,
     enabled: Boolean,
     privateDns: String? = null,
     onPick: (String) -> Unit,
@@ -56,7 +57,7 @@ fun DnsCard(
     var version by remember { mutableIntStateOf(0) }
     val all = remember(version) { store.all() }
     val chosen = all.firstOrNull { it.id == selected } ?: DnsStore.BUILT_IN[0]
-    val plan = remember(chosen) { DnsRouting.plan(chosen) }
+    val plan = remember(chosen, bypass) { DnsRouting.plan(chosen, bypass) }
     // read again every time the card is drawn: the user may have just come back from the phone's settings
     val pdns = privateDns ?: remember(selected, version) { PrivateDns.mode(ctx) }
     var editing by remember { mutableStateOf<DnsProfile?>(null) }
@@ -100,9 +101,8 @@ fun DnsCard(
                 Box16(on)
             }
         }
-        if (!plan.ipv6) {
-            Text(DnsRouting.TUNNEL_NOTE, style = T.small.copy(fontSize = 11.sp), color = K.ok)
-        }
+        Text(if (plan.bypass) "Split · " + ltr(plan.excluded.joinToString(", ")) else "Tunnel · 0.0.0.0/0" + if (plan.ipv6) "" else " · IPv4",
+            style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Ltr), color = K.ok)
         if (chosen.id != DnsStore.DEFAULT_ID && chosen.id != "adguard" && PrivateDns.blocks(pdns)) {
             Spacer(Modifier.height(4.dp))
             Text(PrivateDns.WARNING, style = T.small.copy(fontSize = 11.sp), color = K.ember)
@@ -111,9 +111,9 @@ fun DnsCard(
         if (adding || editing != null) {
             Field("اسم", name, KeyboardType.Text) { name = it }
             Spacer(Modifier.height(6.dp))
-            Field("آدرس اول (IPv4 یا IPv6)", primary, KeyboardType.Uri) { primary = it.trim() }
+            Field("DNS 1", primary, KeyboardType.Uri) { primary = it.trim() }
             Spacer(Modifier.height(6.dp))
-            Field("آدرس دوم (اختیاری)", secondary, KeyboardType.Uri) { secondary = it.trim() }
+            Field("DNS 2", secondary, KeyboardType.Uri) { secondary = it.trim() }
             error?.let { Spacer(Modifier.height(4.dp)); Text(it, style = T.small, color = K.ember) }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
