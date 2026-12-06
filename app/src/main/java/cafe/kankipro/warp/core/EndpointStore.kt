@@ -5,42 +5,30 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 
 /**
- * The seven separate lists of gateways, one per use. Each one is a single pool (EndpointPools: its
- * route's account and its tunnel's ranges and ports) and nothing of another list ever goes in it:
- * the normal user's, the gamer's on personal WARP, and the gamer's on the Zero Trust route («مسیر Z»).
- * [legacy] is the key the same list had in 0.16.0 (moved over once by [EndpointStore.migrateLegacy]).
+ * The five separate lists, one per pool (EndpointPools: its route's account and its tunnel's ranges
+ * and ports), and nothing of another list ever goes in it. AWG and WG share one (an Amnezia scan
+ * proves the gateway for plain WireGuard too). [legacy]: the keys that fed it before 0.19.0, when the
+ * gamer kept lists of its own (merged in once by [EndpointStore.migrateLegacy]).
  */
-enum class Category(val key: String, val route: Route, val proto: Proto, val gamer: Boolean, val legacy: String? = null) {
-    NORMAL_WG("normal_wg", Route.PERSONAL, Proto.WG, false),
-    NORMAL_H3("normal_h3", Route.PERSONAL, Proto.H3, false),
-    NORMAL_H2("normal_h2", Route.PERSONAL, Proto.H2, false),
-    GAME_NORMAL_WG("game_normal_wg", Route.PERSONAL, Proto.WG, true, "game_normal"),
-    GAME_NORMAL_H3("game_normal_h3", Route.PERSONAL, Proto.H3, true, "game_h3"),
-    GAME_Z_WG("game_z_wg", Route.ZERO_TRUST, Proto.WG, true, "game_z"),
-    GAME_Z_H3("game_z_h3", Route.ZERO_TRUST, Proto.H3, true);
+enum class Category(val key: String, val route: Route, val proto: Proto, val legacy: List<String>) {
+    WG("normal_wg", Route.PERSONAL, Proto.WG, listOf("game_normal_wg", "game_normal")),
+    H3("normal_h3", Route.PERSONAL, Proto.H3, listOf("game_normal_h3", "game_h3")),
+    H2("normal_h2", Route.PERSONAL, Proto.H2, emptyList()),
+    Z_WG("game_z_wg", Route.ZERO_TRUST, Proto.WG, listOf("game_z")),
+    Z_H3("game_z_h3", Route.ZERO_TRUST, Proto.H3, emptyList());
 
     /** Whether [endpoint] belongs in this list (its pool's ranges and ports). */
     fun allows(endpoint: String): Boolean = EndpointPools.allows(route, proto, endpoint)
 
-    companion object {
-        /** The normal user's list for [t] (Gool's outer hop is MASQUE over QUIC, MIM's too). */
-        fun normal(t: Transport): Category? = when (Proto.of(t)) {
-            Proto.WG -> NORMAL_WG
-            Proto.H3 -> NORMAL_H3
-            Proto.H2 -> NORMAL_H2
-            null -> null
-        }
+    val z: Boolean get() = route == Route.ZERO_TRUST
 
-        /** The gamer's list: engine [t] (WireGuard and Amnezia share one), on the Zero Trust route or not. */
-        fun gamer(t: Transport, z: Boolean): Category {
-            val h3 = t == Transport.MASQUE_H3
-            return when {
-                z && h3 -> GAME_Z_H3
-                z -> GAME_Z_WG
-                h3 -> GAME_NORMAL_H3
-                else -> GAME_NORMAL_WG
-            }
-        }
+    companion object {
+        /** The list of [route] and [proto]; none for MASQUE over HTTP/2 on the Zero Trust route. */
+        fun of(route: Route, proto: Proto): Category? = entries.firstOrNull { it.route == route && it.proto == proto }
+
+        /** The list a connection with [o] reads: its (outer) tunnel, on the Zero Trust route when Z-Core takes it. */
+        fun of(o: Options): Category =
+            of(if (o.zRoute) Route.ZERO_TRUST else Route.PERSONAL, Kanki.protoOf(o)) ?: H2
     }
 }
 
@@ -94,6 +82,7 @@ class EndpointStore(private val kv: Kv) {
         const val MAX_LOSS = 34
         /** The round trip a reserve row added by hand carries: none was measured, so it sorts last and shows «—». */
         const val UNMEASURED_RTT = 9999
+        const val CUSTOM_MAX = 30
         private const val LEGACY = "game:"
 
         fun of(ctx: Context) = EndpointStore(SharedPrefsKv.of(ctx))
@@ -123,10 +112,12 @@ class EndpointStore(private val kv: Kv) {
         /**
          * What a scan's results become: the healthy ones (loss ≤ [MAX_LOSS]) ranked, the first [TOP]
          * on top, the rest of them and every other gateway that answered ([alive]) in the reserve,
-         * fastest first, each endpoint once and only if [allowed] (the list's own pool). When fewer
-         * than [TOP] are healthy, the fastest of the reserve that really answered (not ones added by
-         * hand) move up until the top holds [TOP]: the top list is never empty while live gateways
-         * are known. They come as one live answer each (samples 1: no loss claimed), tagged [tag].
+         * fastest first, each endpoint once and only if [allowed] (the list's own pool). A gateway that
+         * answered stage 1 but lost too much in stage 2 is never on top: it goes to the very end of the
+         * reserve (alive once on this network; a connect walk tries it last). When fewer than [TOP] are
+         * healthy, the fastest of the reserve that really answered and were not lossy (not ones added
+         * by hand) move up until the top holds [TOP]. They come as one live answer each (samples 1: no
+         * loss claimed), tagged [tag].
          */
         fun split(measured: List<WgScan.Hit>, alive: List<ReserveHit>, allowed: (String) -> Boolean = { true }, tag: String = ""): Pair<List<WgScan.Hit>, List<ReserveHit>> {
             val healthy = Scanner.rank(measured.filter { it.lossPct <= MAX_LOSS && allowed(it.endpoint) }).distinctBy { it.endpoint }
@@ -134,12 +125,13 @@ class EndpointStore(private val kv: Kv) {
             val sick = measured.filter { it.lossPct > MAX_LOSS }.map { it.endpoint }.toSet()
             val inTop = measuredTop.map { it.endpoint }.toSet()
             val overflow = healthy.drop(TOP).map { ReserveHit(it.endpoint, it.pingMs, it.colo) }
-            val pool = (overflow + alive.sortedBy { it.rttMs })
+            val fine = (overflow + alive.sortedBy { it.rttMs })
                 .filter { it.endpoint !in inTop && it.endpoint !in sick && allowed(it.endpoint) }
                 .distinctBy { it.endpoint }.sortedBy { it.rttMs }
-            val fill = pool.filter { it.rttMs < UNMEASURED_RTT }.take((TOP - measuredTop.size).coerceAtLeast(0)).map { it.asHit(tag) }
+            val lossy = alive.filter { it.endpoint in sick && allowed(it.endpoint) }.distinctBy { it.endpoint }.sortedBy { it.rttMs }
+            val fill = fine.filter { it.rttMs < UNMEASURED_RTT }.take((TOP - measuredTop.size).coerceAtLeast(0)).map { it.asHit(tag) }
             val promoted = fill.map { it.endpoint }.toSet()
-            return (measuredTop + fill) to pool.filter { it.endpoint !in promoted }.take(RESERVE_MAX)
+            return (measuredTop + fill) to (fine.filter { it.endpoint !in promoted } + lossy).take(RESERVE_MAX)
         }
     }
 
@@ -180,7 +172,7 @@ class EndpointStore(private val kv: Kv) {
     }
 
     /**
-     * New gateways joining [c] without replacing it (a pasted list tested, or the gamer's quick fill):
+     * New gateways joining [c] without replacing it (a pasted list tested):
      * the healthy ones of [measured] are ranked in with the top list (the first [TOP] stay, the rest go
      * to the reserve), [alive] joins the reserve; the backup is not touched. Only [c]'s pool gets in.
      */
@@ -271,11 +263,48 @@ class EndpointStore(private val kv: Kv) {
         kv.put(reserveKey(c, n), encodeReserve(reserve(c, n).filter { it.endpoint !in bad }).ifBlank { null })
     }
 
-    /** The server the user picked for [c] (the gamer's card): connect goes to exactly that one first. */
-    fun selected(c: Category, n: NetKind): String? = kv.get(selKey(c, n))?.takeIf { it.isNotBlank() && c.allows(it) }
+    /** The server the user picked for [c] (from its list or its own servers): connect tries that one first. */
+    fun selected(c: Category, n: NetKind): String? =
+        kv.get(selKey(c, n))?.takeIf { it.isNotBlank() && (c.allows(it) || custom(c).any { s -> s.endpoint == it }) }
 
     fun select(c: Category, n: NetKind, endpoint: String?) {
-        kv.put(selKey(c, n), endpoint?.takeIf { c.allows(it) })
+        kv.put(selKey(c, n), endpoint?.takeIf { c.allows(it) || custom(c).any { s -> s.endpoint == it } })
+    }
+
+    // ---------------------------------------------------------------- the user's own servers
+
+    private fun customKey(c: Category) = "custom_${c.key}"
+
+    /** «افزودن دلخواه»: servers typed by hand for [c], any network, any address (the user's own clean IPs). */
+    fun custom(c: Category): List<CustomServer> = kv.get(customKey(c)).orEmpty().lines().mapNotNull { CustomServer.decode(it) }
+
+    /** Adds (or renames) [s] at the head of [c]'s own servers; at most [CUSTOM_MAX]. */
+    fun addCustom(c: Category, s: CustomServer) {
+        val all = listOf(s) + custom(c).filter { it.endpoint != s.endpoint }
+        kv.put(customKey(c), all.take(CUSTOM_MAX).joinToString("\n") { it.encode() })
+    }
+
+    fun removeCustom(c: Category, n: NetKind, endpoint: String) {
+        kv.put(customKey(c), custom(c).filter { it.endpoint != endpoint }.joinToString("\n") { it.encode() }.ifBlank { null })
+        if (kv.get(selKey(c, n)) == endpoint) kv.put(selKey(c, n), null)
+    }
+
+    // ---------------------------------------------------------------- the ranges a scan covers
+
+    private fun rangesKey(c: Category) = "ranges_${c.key}"
+
+    /** The ranges of [c]'s pool the user left on for scanning (all of them unless some were turned off). */
+    fun ranges(c: Category): List<String> {
+        val all = EndpointPools.pools(c.route, c.proto).map { it.cidr }
+        val off = kv.get(rangesKey(c)).orEmpty().split(',').filter { it.isNotBlank() }.toSet()
+        return all.filter { it !in off }.ifEmpty { all }
+    }
+
+    /** Keeps [on] (at least one of [c]'s ranges; none means all). */
+    fun setRanges(c: Category, on: Collection<String>) {
+        val all = EndpointPools.pools(c.route, c.proto).map { it.cidr }
+        val off = all.filter { it !in on }
+        kv.put(rangesKey(c), if (off.size == all.size) null else off.joinToString(",").ifBlank { null })
     }
 
     /** Swaps the lists and their backup, so a restore can itself be undone. False when there is no backup. */
@@ -308,27 +337,64 @@ class EndpointStore(private val kv: Kv) {
     fun clearAllBackups() = kv.keys().filter { it.startsWith("backup_") }.forEach { kv.put(it, null) }
 
     /**
-     * Once: the old gamer lists («game:<network>») become the personal gamer list of their kind of
-     * network, and 0.16.0's keys (game_normal, game_z, game_h3) move to their new names.
+     * Once: the lists that fed one pool in older versions (the gamer's own lists of 0.16–0.18, and the
+     * «game:<network>» lists before them) are ranked into the pool's single list; only what belongs to
+     * its pool goes in. The old keys, their backups and their picked server are removed.
      */
     fun migrateLegacy() {
-        for (c in Category.entries) {
-            val old = c.legacy ?: continue
-            for (n in NetKind.entries) for ((from, to) in listOf("$old@${n.key}" to key(c, n), "backup_$old@${n.key}" to backupKey(c, n))) {
-                val v = kv.get(from) ?: continue
-                if (kv.get(to).isNullOrBlank()) kv.put(to, encode(decode(v).filter { c.allows(it.endpoint) }).ifBlank { null })
-                kv.put(from, null)
+        for (c in Category.entries) for (old in c.legacy) for (n in NetKind.entries) {
+            val top = kv.get("$old@${n.key}")
+            val res = kv.get("reserve_$old@${n.key}")
+            if (top != null || res != null) {
+                val hits = decode(top).filter { c.allows(it.endpoint) && it.lossPct <= MAX_LOSS }
+                merge(c, n, hits, decodeReserve(res).filter { c.allows(it.endpoint) })
             }
+            listOf("$old@${n.key}", "reserve_$old@${n.key}", "backup_$old@${n.key}", "backup_reserve_$old@${n.key}", "sel_$old@${n.key}")
+                .forEach { if (kv.get(it) != null) kv.put(it, null) }
         }
         val old = kv.keys().filter { it.startsWith(LEGACY) }
         if (old.isEmpty()) return
         for (n in NetKind.entries) {
             val mine = old.filter { (it.removePrefix(LEGACY).startsWith("cell")) == (n == NetKind.MOBILE) }
-            val hits = mine.flatMap { decode(kv.get(it)) }.filter { Category.GAME_NORMAL_WG.allows(it.endpoint) && it.lossPct <= MAX_LOSS }
-            if (hits.isNotEmpty() && list(Category.GAME_NORMAL_WG, n).isEmpty()) {
-                kv.put(key(Category.GAME_NORMAL_WG, n), encode(Scanner.rank(hits).distinctBy { it.endpoint }.take(TOP)))
-            }
+            val hits = mine.flatMap { decode(kv.get(it)) }.filter { Category.WG.allows(it.endpoint) && it.lossPct <= MAX_LOSS }
+            if (hits.isNotEmpty()) merge(Category.WG, n, hits)
         }
         old.forEach { kv.put(it, null) }
+    }
+}
+
+/** A server the user typed for a list: «ip:port» and an optional name or country code. */
+data class CustomServer(val endpoint: String, val name: String = "") {
+    /** The two-letter country when [name] is one («DE»), for its flag. */
+    val country: String get() = name.trim().uppercase().takeIf { it.length == 2 && it.all { c -> c in 'A'..'Z' } }.orEmpty()
+
+    fun encode(): String = "$endpoint,${name.replace(',', ' ').replace('\n', ' ').trim()}"
+
+    companion object {
+        fun decode(line: String): CustomServer? {
+            val ep = line.substringBefore(',').trim()
+            return if (parse(ep) == null) null else CustomServer(ep, line.substringAfter(',', "").trim())
+        }
+
+        /**
+         * «ip:port» from what was typed: an IPv4 or IPv6 address and a port 1..65535, else null.
+         * IPv6 comes back bracketed («[2606:4700::1]:443»).
+         */
+        fun parse(ip: String, port: String): String? {
+            val p = port.trim().toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+            val a = ip.trim().removePrefix("[").removeSuffix("]")
+            return when {
+                IpCheck.isIpv4(a) -> "$a:$p"
+                IpCheck.isIpv6(a) -> "[${a.lowercase()}]:$p"
+                else -> null
+            }
+        }
+
+        fun parse(endpoint: String): String? {
+            val e = endpoint.trim()
+            if (e.startsWith("[")) return parse(e.substringBefore(']'), e.substringAfter("]:", ""))
+            if (e.count { it == ':' } != 1) return null
+            return parse(e.substringBefore(':'), e.substringAfter(':'))
+        }
     }
 }

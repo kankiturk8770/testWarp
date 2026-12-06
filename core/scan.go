@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/binary"
 
 	"fmt"
@@ -42,6 +43,13 @@ type ScanReq struct {
 	V6          bool `json:"v6,omitempty"`
 	// stamp a team's client id (wg)
 	StampClientID bool `json:"stamp_client_id,omitempty"`
+	// Only: probe exactly Targets (no pool check, no padding): the app's stage 2 (0.19.0)
+	Only bool `json:"only,omitempty"`
+	// Tries: handshakes per target until one answers (default 1); WaitMs: each one's wait
+	Tries  int `json:"tries,omitempty"`
+	WaitMs int `json:"wait_ms,omitempty"`
+	// Quiet: no log lines and no claim on CancelScan (many small probes next to a running scan)
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // ScanHit is one gateway that answered.
@@ -73,6 +81,7 @@ var (
 )
 
 type scanPlan struct {
+	tries   int
 	targets int
 	wait    time.Duration
 	conc    int
@@ -117,11 +126,23 @@ func Scan(ctx context.Context, r ScanReq) ([]ScanHit, error) {
 	if r.Concurrency > 0 {
 		p.conc = r.Concurrency
 	}
+	if r.WaitMs > 0 {
+		p.wait = time.Duration(r.WaitMs) * time.Millisecond
+	}
+	if r.Tries > 1 {
+		p.tries = r.Tries
+	}
 	ctx, cancel := context.WithTimeout(ctx, p.budget)
 	defer cancel()
-	scanCancel.Lock()
-	scanCancel.f = cancel
-	scanCancel.Unlock()
+	if !r.Quiet {
+		scanCancel.Lock()
+		scanCancel.f = cancel
+		scanCancel.Unlock()
+	}
+	logf := logf
+	if r.Quiet {
+		logf = func(string, ...any) {}
+	}
 
 	file := r.Account
 	if file == "" {
@@ -205,6 +226,14 @@ func scanTargets(r ScanReq, n int) ([]netip.AddrPort, error) {
 			}
 		}
 		return false
+	}
+	if r.Only {
+		for _, t := range r.Targets {
+			if a, err := netip.ParseAddrPort(strings.TrimSpace(t)); err == nil {
+				add(a)
+			}
+		}
+		return out, nil
 	}
 	for _, t := range r.Targets {
 		// an IPv4 target outside the scan's own pool is never probed (the pools stay apart)
@@ -385,40 +414,53 @@ func scanMasque(ctx context.Context, acc *Account, targets []netip.AddrPort, p s
 			defer wg.Done()
 			defer func() { <-gate }()
 			tried.Add(1)
-			dctx, cancel := context.WithTimeout(ctx, p.wait)
-			defer cancel()
-			start := time.Now()
-			var err error
-			if h2 {
-				var raw net.Conn
-				raw, err = dialTCP(dctx, []netip.AddrPort{t})
-				if err == nil {
-					var tc net.Conn
-					tc, _, err = tlsClient(dctx, raw, tlsConf, nil, nil)
-					if tc != nil {
-						_ = tc.Close()
-					}
-					_ = raw.Close()
+			for try := 0; try < max(1, p.tries); try++ {
+				if rtt, ok := masqueOnce(ctx, tr, tlsConf, t, p.wait, h2); ok {
+					mu.Lock()
+					hits = append(hits, ScanHit{Endpoint: t.String(), RTT: rtt})
+					mu.Unlock()
+					return
 				}
-			} else {
-				var qc *quic.Conn
-				qc, err = tr.Dial(dctx, net.UDPAddrFromAddrPort(t), tlsConf.Clone(), &quic.Config{HandshakeIdleTimeout: p.wait, Versions: []quic.Version{quic.Version1}})
-				if err == nil {
-					_ = qc.CloseWithError(0, "")
+				if ctx.Err() != nil {
+					return
 				}
 			}
-			if err != nil {
-				return
-			}
-			mu.Lock()
-			hits = append(hits, ScanHit{Endpoint: t.String(), RTT: int(time.Since(start).Milliseconds())})
-			mu.Unlock()
 		}(t)
 	}
 	wg.Wait()
 	mu.Lock()
 	defer mu.Unlock()
 	return append([]ScanHit(nil), hits...), nil
+}
+
+// masqueOnce is one real handshake to t: QUIC v1 for HTTP/3, TLS over TCP for HTTP/2.
+func masqueOnce(ctx context.Context, tr *quic.Transport, tlsConf *tls.Config, t netip.AddrPort, wait time.Duration, h2 bool) (int, bool) {
+	dctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	start := time.Now()
+	var err error
+	if h2 {
+		var raw net.Conn
+		raw, err = dialTCP(dctx, []netip.AddrPort{t})
+		if err == nil {
+			var tc net.Conn
+			tc, _, err = tlsClient(dctx, raw, tlsConf, nil, nil)
+			if tc != nil {
+				_ = tc.Close()
+			}
+			_ = raw.Close()
+		}
+	} else {
+		var qc *quic.Conn
+		qc, err = tr.Dial(dctx, net.UDPAddrFromAddrPort(t), tlsConf.Clone(), &quic.Config{HandshakeIdleTimeout: wait, Versions: []quic.Version{quic.Version1}})
+		if err == nil {
+			_ = qc.CloseWithError(0, "")
+		}
+	}
+	if err != nil {
+		return 0, false
+	}
+	return int(time.Since(start).Milliseconds()), true
 }
 
 // proveHits brings a real tunnel up through the best gateways and sends a request through

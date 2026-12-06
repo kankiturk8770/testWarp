@@ -73,8 +73,8 @@ object EndpointPools {
     /**
      * The four pools, nothing else and never mixed: an address of one is refused by the others in
      * the scanner, the saved lists, a .txt import and an export alike.
-     *  - personal WireGuard / Amnezia (normal and gamer): the twelve /24s of [PERSONAL_WG_RANGES] on [WG_PORTS];
-     *  - personal MASQUE H3 / H2 (normal and gamer): 162.159.198.0/24 on [MASQUE_PORTS];
+     *  - personal WireGuard / Amnezia (AWG and WG share it): the twelve /24s of [PERSONAL_WG_RANGES] on [WG_PORTS];
+     *  - personal MASQUE H3 and H2 (each its own list): 162.159.198.0/24 on [MASQUE_PORTS];
      *  - Zero Trust (route Z) WireGuard / Amnezia: 162.159.193.0/24 on [WG_PORTS] (quick scan: [ZT_QUICK_PORTS]);
      *  - Zero Trust (route Z) MASQUE H3: 162.159.197.0/24 on [MASQUE_PORTS].
      */

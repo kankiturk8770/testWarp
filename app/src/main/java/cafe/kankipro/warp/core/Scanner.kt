@@ -55,6 +55,17 @@ object Scanner {
     /** One probe per round: the loss figure of a scanned row comes from this many. */
     const val SAMPLES = ROUNDS
 
+    /**
+     * MASQUE's stage 2 (0.19.0): Cloudflare answers the version-negotiation probe of one address
+     * once and then stays quiet for a while, so 0.18.5 saw 75 answers in stage 1 and 0 healthy in
+     * stage 2. Stage 2 of M-H3, M-H2 and Z-Core H3 is a real handshake by our core (Kanki.handshake),
+     * a longer wait, one retry, few at once and a wider gap between rounds.
+     */
+    const val MASQUE_STAGE2_WAIT_MS = 3500
+    const val MASQUE_STAGE2_TRIES = 2
+    const val MASQUE_STAGE2_WORKERS = 6
+    const val MASQUE_ROUND_GAP_MS = 3000L
+
     /** The reserved QUIC version of the probe (RFC 9000 §15: 0x?a?a?a?a never names a real one). */
     const val PROBE_VERSION = 0x0a0a0a0a
 
@@ -82,14 +93,17 @@ object Scanner {
 
     const val MIN_RATE_PER_S = 8.0
     const val MAX_RATE_PER_S = 40.0
+    /** A pool that drowns in timeouts is scanned no faster than this. */
+    const val CRUISE_RATE_PER_S = 14.0
 
     /**
      * When to slow down and speed up (pure, tested): the outcomes are judged in windows of [window]
      * probes. A window whose timeout share jumps [spike] or more above the scan's usual share (and
      * is at least [floor]) means the phone's buffer or Cloudflare's flood guard is dropping: the rate
-     * is cut to [cut] of itself. A window no worse than usual + [calm] raises it by [step]. The usual
-     * share follows each window slowly ([weight]), so a pool where most targets are silent anyway
-     * (a port the operator blocks) is not mistaken for drops.
+     * is cut to [cut] of itself. A window with [heavy] or more timeouts never speeds up (0.18.5 rose
+     * from 30 to 40 a second at 94 % timeouts, because 94 % was "usual"); one with [drown] or more
+     * cuts the rate to [cut] while it is above [cruise]. Only a window no worse than usual + [calm]
+     * and below [heavy] raises it by [step]. The usual share follows each window slowly ([weight]).
      */
     class Adapt(
         start: Double = RATE_PER_S,
@@ -102,6 +116,9 @@ object Scanner {
         val cut: Double = 0.6,
         val step: Double = 2.0,
         val weight: Double = 0.2,
+        val heavy: Double = 0.6,
+        val drown: Double = 0.9,
+        val cruise: Double = CRUISE_RATE_PER_S,
     ) {
         var rate: Double = start.coerceIn(min, max); private set
         /** The usual timeout share so far (-1 before the first window). */
@@ -118,12 +135,13 @@ object Scanner {
             val share = lost.toDouble() / seen
             seen = 0; lost = 0
             val before = rate
-            if (usual < 0) usual = share
-            else {
-                if (share - usual >= spike && share >= floor) { rate = maxOf(min, rate * cut); slowdowns++ }
-                else if (share <= usual + calm) rate = minOf(max, rate + step)
-                usual += (share - usual) * weight
+            val spiked = usual >= 0 && share - usual >= spike && share >= floor
+            when {
+                spiked -> { rate = maxOf(min, rate * cut); slowdowns++ }
+                share >= drown && rate > cruise -> { rate = maxOf(cruise, rate * cut); slowdowns++ }
+                usual >= 0 && share < heavy && share <= usual + calm -> rate = minOf(max, rate + step)
             }
+            usual = if (usual < 0) share else usual + (share - usual) * weight
             return if (rate != before) rate else null
         }
     }

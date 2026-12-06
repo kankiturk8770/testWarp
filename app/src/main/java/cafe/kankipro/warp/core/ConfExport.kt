@@ -56,9 +56,8 @@ object ConfExport {
     /** Only the lists whose servers speak WireGuard can be exported. */
     fun exportable(c: Category): Boolean = c.proto == Proto.WG
 
-    /** The format of the tab the sheet is opened from: Amnezia when that list connects with Amnezia. */
-    fun defaultFormat(o: Options, c: Category): Format =
-        if ((if (c.gamer) o.gameTransport else o.transport) == Transport.AMNEZIA) Format.AMNEZIA else Format.WIREGUARD
+    /** Amnezia when the protocol picked is AWG, else plain WireGuard. */
+    fun defaultFormat(o: Options): Format = if (o.transport == Transport.AMNEZIA) Format.AMNEZIA else Format.WIREGUARD
 
     /** «FRA» → «DE», «GYD» → «AZ»; [UNKNOWN_CC] when the data centre is blank or not in [Colos]. */
     fun countryCode(colo: String): String =

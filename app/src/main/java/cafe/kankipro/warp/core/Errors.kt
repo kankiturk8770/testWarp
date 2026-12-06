@@ -42,13 +42,11 @@ class ErrException(val err: Err) : Exception(err.detail)
 fun fail(code: String, detail: String): Nothing = throw ErrException(Err(code, detail))
 
 /**
- * Whose screen an error belongs to: the mode (normal or gamer), the protocol, and for the gamer whether
- * «مسیر Z» was on. An error is shown only where its key is the one on the screen now, so nothing of the
- * gamer's Z route ever shows in the normal mode, and switching mode, protocol or route clears it.
+ * Whose screen an error belongs to: the protocol and whether Z-Core was on. An error is shown only
+ * where its key is the one on the screen now, so switching protocol or route clears it.
  */
-data class ErrScope(val gamer: Boolean, val transport: Transport, val z: Boolean) {
+data class ErrScope(val transport: Transport, val z: Boolean) {
     companion object {
-        fun of(o: Options, z: Boolean): ErrScope =
-            if (o.gamer) ErrScope(true, o.gameTransport, z) else ErrScope(false, o.transport, false)
+        fun of(o: Options): ErrScope = ErrScope(o.transport, o.zRoute)
     }
 }

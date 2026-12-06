@@ -2,19 +2,13 @@ package cafe.kankipro.warp.core
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import kotlin.random.Random
 
 /**
  * Our own core (libkanki.so, the Go module in /core): WARP accounts, MASQUE over HTTP/3 and
@@ -32,10 +26,6 @@ object Kanki {
     fun available(): Boolean = Native.kankiEnsure()
 
     fun dir(ctx: Context): File = File(ctx.filesDir, "kanki").apply { mkdirs() }
-
-    /** Every transport runs on our core. */
-    @Suppress("UNUSED_PARAMETER")
-    fun handles(t: Transport): Boolean = true
 
     /** (kind, file) of every account [t] needs. */
     fun files(t: Transport): List<Pair<String, String>> = when (t) {
@@ -215,21 +205,30 @@ object Kanki {
         "<r 80>",
     )
 
-    /** The Amnezia disguise for [o]: Amnezia always has one (AUTO = the usual), WireGuard only when picked by hand. */
+    /**
+     * The Amnezia disguise for [o]: AmneziaWG always has one ([Options.junk] unless the noise level says
+     * otherwise), plain WireGuard only when a noise level is picked by hand.
+     */
     fun awg(o: Options): JSONObject? {
         val junk = when (o.noize) {
             Noize.OFF -> return null
-            Noize.AUTO -> if (o.transport == Transport.AMNEZIA) GameJunk.NORMAL else return null
-            Noize.LIGHT, Noize.BALANCED -> GameJunk.LIGHT
-            Noize.FIREWALL, Noize.LADDER -> GameJunk.NORMAL
-            Noize.AGGRESSIVE, Noize.GFW -> GameJunk.HEAVY
+            Noize.AUTO -> if (o.transport == Transport.AMNEZIA) o.junk else return null
+            Noize.LIGHT, Noize.BALANCED -> Junk.LIGHT
+            Noize.FIREWALL, Noize.LADDER -> Junk.NORMAL
+            Noize.AGGRESSIVE, Noize.GFW -> Junk.HEAVY
         }
         val j = JSONObject().put("jc", junk.jc).put("jmin", junk.jmin).put("jmax", junk.jmax)
         if (o.transport == Transport.AMNEZIA) j.put("i", JSONArray(SIGNATURES))
         return j
     }
 
-    fun config(ctx: Context, o: Options, tunFd: Int, peers: List<String>): JSONObject {
+    /**
+     * The core's whole config for [o]. On the Zero Trust route [account] is the team's file (WireGuard
+     * or its MASQUE certificate) and the core's own «last gateway» memory is off: it keeps one per
+     * tunnel kind, shared with the personal account. With [picked] (a server the user chose leads
+     * [peers]) the memory is off too, so that one is really tried first.
+     */
+    fun config(ctx: Context, o: Options, tunFd: Int, peers: List<String>, account: String? = null, picked: Boolean = false): JSONObject {
         val (transport, h2) = mode(o)
         val j = JSONObject()
             .put("transport", transport)
@@ -253,8 +252,10 @@ object Kanki {
         if (o.apiShield) j.put("frag_api", o.fragment || o.iran).put("ech_api", o.ech)
         o.noize.value?.takeIf { it != "off" }?.let { j.put("noize", it) }
         if (o.iran && o.noize == Noize.AUTO) j.put("noize", "auto")
-        val learnt = if (o.transport == Transport.AMNEZIA) Prefs.awgLevel(ctx, gamer = false) else null
+        val learnt = if (o.transport == Transport.AMNEZIA) Prefs.awgLevel(ctx, o.zRoute) else null
         AwgMemory.apply(awg(o), learnt)?.let { j.put("awg", it) }
+        if (account != null) j.put(if (transport == "wg") "wg_account" else "masque_account", account)
+        if (account != null || picked) j.put("remember", false)
         j.put("tls", JSONObject().put("profile", o.tlsPrint.value))
         val dns = dnsPlan(ctx, o)
         when {
@@ -269,41 +270,18 @@ object Kanki {
         (if (dns.dohAllowed) dohFor(dns.dns, o.doh) else null)?.let { j.put("doh", it) }
             ?: run { if (o.doh) Engine.note("dns: DoH stays off: the DNS chosen is not Cloudflare's, and it must answer the games itself") }
         exitList(o.exitAllow).takeIf { it.isNotEmpty() }?.let { j.put("exit", JSONObject().put("allow", JSONArray(it))) }
+        // WireGuard / Amnezia straight to Cloudflare (games): a dead tunnel is noticed in 10 s, two misses and it reconnects
+        if (protoOf(o) == Proto.WG && o.transport in Options.Z_TRANSPORTS) j.put("keepalive", 15).put("health", 10)
         j.put("verify_wait", if (o.iran) 15 else 10)
-        return j
-    }
-
-    /**
-     * The gamer mode on our core: WireGuard straight to the gateway (no fragmenting, no MASQUE),
-     * the gamer's own Amnezia junk and MTU, and [account] (wg.json, or a Zero Trust team's file).
-     */
-    fun gameConfig(ctx: Context, o: Options, tunFd: Int, peers: List<String>, account: String): JSONObject {
-        val g = o.copy(transport = o.gameTransport, iran = false, fragment = false, noize = Noize.OFF)
-        val j = config(ctx, g, tunFd, peers)
-            .put(if (o.gameTransport == Transport.MASQUE_H3) "masque_account" else "wg_account", account)
-            .put("mtu", o.mtuFor(o.gameTransport))
-            // the core's memory.json keeps one «last gateway» per tunnel kind («wg»), the normal user's
-            // too: the gamer never reads or writes it, so the server picked here is the one used
-            .put("remember", false)
-            .put("keepalive", 15)
-            .put("peer_wait", 6)
-            // a game notices a dead tunnel quickly: check every 10 s, two misses and it reconnects
-            .put("health", 10)
-        j.remove("fragment"); j.remove("frag_mode"); j.remove("noize")
-        if (o.gameTransport == Transport.AMNEZIA) {
-            val k = o.gameJunk
-            val full = JSONObject().put("jc", k.jc).put("jmin", k.jmin).put("jmax", k.jmax).put("i", JSONArray(SIGNATURES))
-            j.put("awg", AwgMemory.apply(full, Prefs.awgLevel(ctx, gamer = true)))
-        } else j.remove("awg")
         return j
     }
 
     /** The DNS the phone (VpnService.Builder) and the core (its «dns») both use: the profile the user chose, never another. */
     fun dnsFor(ctx: Context, o: Options): List<String> = dnsPlan(ctx, o).dns
 
-    /** How the DNS chosen rides the tunnel: always all of it, IPv4 only (no DoH) with a sanctions DNS. */
+    /** How the DNS chosen rides the tunnel (all of it, or its own subnets outside with «خروج DNS از تونل»). */
     fun dnsPlan(ctx: Context, o: Options): DnsRouting.Plan =
-        DnsRouting.plan(DnsStore(SharedPrefsKv.of(ctx)).byId(o.dnsId))
+        DnsRouting.plan(DnsStore(SharedPrefsKv.of(ctx)).byId(o.dnsId), o.dnsBypass)
 
     private val CLOUDFLARE_DNS = setOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
 
@@ -321,25 +299,14 @@ object Kanki {
 
     // ------------------------------------------------------------------- peers
 
-    const val MTU = 1280
-
-    private fun withPort(ep: String, port: Int): String = when {
-        ep.startsWith("[") -> if ("]:" in ep) ep else "$ep:$port"
-        ep.count { it == ':' } == 1 -> ep
-        ep.count { it == ':' } > 1 -> "[$ep]:$port"
-        else -> "$ep:$port"
-    }
-
-    private fun defaultPort(t: Transport) = if (t == Transport.AMNEZIA || t == Transport.WIREGUARD) 2408 else 443
-
     private fun sp(ctx: Context) = ctx.getSharedPreferences("kwarp", Context.MODE_PRIVATE)
 
-    /** The gateway that last carried [t] on this kind of network (the normal user's; the gamer keeps none here). */
-    fun remembered(ctx: Context, t: Transport): String? =
-        sp(ctx).getString("kanki_gw:${t.name}@${NetKind.of(ctx).key}", null)?.takeIf { it.isNotBlank() }
+    /** The gateway that last carried list [c] on this kind of network. */
+    fun remembered(ctx: Context, c: Category): String? =
+        sp(ctx).getString("kanki_gw:${c.key}@${NetKind.of(ctx).key}", null)?.takeIf { it.isNotBlank() && c.allows(it) }
 
-    fun remember(ctx: Context, t: Transport, gateway: String) {
-        if (gateway.isNotBlank()) sp(ctx).edit().putString("kanki_gw:${t.name}@${NetKind.of(ctx).key}", gateway).apply()
+    fun remember(ctx: Context, c: Category, gateway: String) {
+        if (gateway.isNotBlank() && c.allows(gateway)) sp(ctx).edit().putString("kanki_gw:${c.key}@${NetKind.of(ctx).key}", gateway).apply()
     }
 
     /** The (outer) tunnel [o] connects with, and so the list its gateways come from. */
@@ -349,32 +316,42 @@ object Kanki {
         else -> Proto.H3
     }
 
+    /** The account file a connection with [o] uses for its (outer) tunnel: the team's on the Zero Trust route. */
+    fun accountFile(ctx: Context, o: Options): String? = when {
+        o.zRoute && protoOf(o) == Proto.WG -> ZeroTrust.team(ctx)?.let { ZeroTrust.wgName(it) }
+        o.zRoute -> ZeroTrust.masqueFile(ctx)?.name
+        o.transport == Transport.MIM -> MASQUE2
+        protoOf(o) == Proto.WG -> WG
+        else -> MASQUE
+    }
+
     /** What [peers] found, for the log and to promote / demote once the core says which one carried it. */
-    data class Walk(val peers: List<String>, val category: Category, val tried: List<String>, val scanned: Boolean)
+    data class Walk(val peers: List<String>, val category: Category, val tried: List<String>, val scanned: Boolean, val picked: String?)
 
     @Volatile var lastWalk: Walk? = null
         private set
 
     /**
-     * The gateways the core tries, in order. A pinned one is all there is (the user asked for it).
-     * Otherwise no scan first: the one that worked last time on this network, then this network's
-     * saved lists walked by Failover (top 50, then the reserve pool; [fromReserve]: the reserve only),
-     * a batch at a time with one live probe each, until some answer. Only when every saved one is
-     * silent (or there are none) a quick scan. [onScan] says the scan is under way.
+     * The gateways the core tries, in order, all from [o]'s own list (Category.of: its tunnel, on the
+     * Zero Trust route or not, this kind of network). The server the user picked comes first, untested
+     * (it may be one typed by hand). Then no scan: the one that worked last time, then the saved lists
+     * walked by Failover (top 50, then the reserve pool; [fromReserve]: the reserve only), a batch at a
+     * time with one live probe each, until some answer. Only when every saved one is silent (or there are
+     * none) a quick scan of the list's own pool by our core. [file] is the account the probes use.
      */
-    suspend fun peers(ctx: Context, o: Options, fromReserve: Boolean = false, onScan: () -> Unit): List<String> {
-        val t = o.transport
-        o.pins[t]?.takeIf { o.pinnable && it.isNotBlank() && !fromReserve }?.let { return listOf(withPort(it.trim(), defaultPort(t))) }
-        val proto = protoOf(o)
-        val cat = Category.normal(if (proto == Proto.WG) Transport.WIREGUARD else if (proto == Proto.H2) Transport.MASQUE_H2 else Transport.MASQUE_H3)!!
+    suspend fun peers(ctx: Context, o: Options, file: String, fromReserve: Boolean = false, onScan: () -> Unit): List<String> {
+        val cat = Category.of(o)
+        val proto = cat.proto
         val n = NetKind.of(ctx)
         val store = EndpointStore.of(ctx)
+        val picked = if (fromReserve) null else store.selected(cat, n)
         val out = LinkedHashSet<String>()
-        if (!fromReserve) remembered(ctx, t)?.takeIf { cat.allows(it) }?.let { out += it }
+        picked?.let { out += it }
+        if (!fromReserve) remembered(ctx, cat)?.let { out += it }
         val top = if (fromReserve) emptyList() else store.list(cat, n)
         val order = Failover.order(null, top, store.reserve(cat, n), cat::allows, skip = out)
-        val wg = if (proto == Proto.WG) WarpWg.load(ctx) else null
-        val cfg: ((String) -> String)? = wg?.let { w -> { ep: String -> w.config(ep, t == Transport.AMNEZIA, junk = GameJunk.NORMAL) } }
+        val wg = if (proto == Proto.WG) WarpWg.load(File(dir(ctx), file)) else null
+        val cfg: ((String) -> String)? = wg?.let { w -> { ep: String -> w.config(ep, o.transport == Transport.AMNEZIA, junk = o.junk) } }
         val tried = ArrayList<String>()
         var live = emptyList<String>()
         for ((i, batch) in Failover.batches(order).withIndex()) {
@@ -389,96 +366,92 @@ object Kanki {
         }
         out += live
         var scanned = false
-        if (out.isEmpty()) {
+        if (out.size <= (if (picked != null) 1 else 0)) {
             onScan()
             scanned = true
-            val found = withTimeoutOrNull(if (o.iran) 20_000L else 12_000L) { quickScan(ctx, o) }.orEmpty()
+            val found = withTimeoutOrNull(if (o.iran) 20_000L else 12_000L) { coreScan(ctx, o, cat, file) }.orEmpty()
             out += found.filter { cat.allows(it) }.take(6)
-            out += if (proto == Proto.WG) WG_DEFAULTS else MASQUE_DEFAULTS
+            out += defaults(ctx, cat, file)
         }
         val before = out.size
-        out.retainAll { EndpointPools.allows(Route.PERSONAL, proto, it) }
-        if (out.size < before) Engine.note("kanki peers: ${before - out.size} outside the ${proto.name} pool dropped")
-        Engine.note("kanki peers: ${out.size}${if (scanned) " (after a quick scan)" else " from the saved lists, no scan"}")
+        out.retainAll { it == picked || cat.allows(it) }
+        if (out.size < before) Engine.note("kanki peers: ${before - out.size} outside the ${cat.key} pool dropped")
+        Engine.note("kanki peers: ${out.size}${if (picked != null) " (picked $picked first)" else ""}${if (scanned) " (after a quick scan)" else " from the saved lists, no scan"}")
         val peers = out.take(10).toList()
-        lastWalk = Walk(peers, cat, tried, scanned)
+        lastWalk = Walk(peers, cat, tried, scanned, picked)
         return peers
     }
 
     /**
      * After a connect from the saved lists: [gateway] carried it (to the front of the top list, from
-     * the reserve too), the ones handed out before it did not (to the end of the reserve).
+     * the reserve too), the ones handed out before it did not (to the end of the reserve). A server
+     * typed by hand that did not carry it stays picked (only the user takes it away).
      */
     fun settle(ctx: Context, gateway: String?, pingMs: Int? = null, colo: String = "") {
         val w = lastWalk ?: return
         val n = NetKind.of(ctx)
         val store = EndpointStore.of(ctx)
-        val losers = Failover.losers(w.peers, gateway)
+        val losers = Failover.losers(w.peers, gateway).filter { it != w.picked }
         store.demote(w.category, n, losers)
         if (gateway != null && w.category.allows(gateway)) store.promote(w.category, n, gateway, pingMs, colo)
         lastWalk = null
     }
 
-    /** A few well-known gateways of each kind, for when nothing else answered. */
-    private val WG_DEFAULTS = listOf("162.159.192.1:2408", "162.159.195.1:2408", "188.114.97.1:2408", "162.159.192.1:500")
-    private val MASQUE_DEFAULTS = listOf("162.159.198.1:443", "162.159.198.2:443", "162.159.198.3:443")
-    private const val MAX_BATCHES = 8
-
-    /** Gateways of [o]'s (outer) kind that answer from this network right now, fastest first. */
-    private suspend fun quickScan(ctx: Context, o: Options): List<String> = withContext(Dispatchers.IO) {
-        coreScan(ctx, o)?.let { return@withContext it }
-        val rnd = Random(System.nanoTime())
-        when {
-            o.transport == Transport.AMNEZIA || o.transport == Transport.WIREGUARD -> {
-                val id = WarpWg.load(ctx) ?: return@withContext emptyList()
-                WgScan.scan(id, o.transport == Transport.AMNEZIA, wide = if (o.iran) 500 else 260, keep = 6, samples = 2)
-                    .map { it.endpoint }
-            }
-            mode(o).second -> {
-                // only the personal MASQUE pool (162.159.198.0/24) on its own ports
-                val targets = EndpointPools.stratified(Route.PERSONAL, Proto.H2, 40, rnd = rnd)
-                val gate = Semaphore(16)
-                coroutineScope {
-                    targets.map { ep -> async { gate.withPermit {
-                        H2Scan.handshake(ep.substringBeforeLast(':'), ep.substringAfterLast(':').toInt(), 2500)?.let { ep to it } } } }
-                        .awaitAll().filterNotNull().sortedBy { it.second }.map { it.first }
-                }
-            }
-            else -> {
-                val targets = EndpointPools.stratified(Route.PERSONAL, Proto.H3, 60, rnd = rnd)
-                H3Scan.probe(targets, 1500, rnd, { 8L }).entries.sortedBy { it.value }.map { it.key }
-            }
+    /** The account's own gateway on each of its pool's main ports, then a few well-known ones (personal pools only). */
+    private fun defaults(ctx: Context, c: Category, file: String): List<String> {
+        val own = account(ctx, file)?.endpoint?.substringBefore(':')?.takeIf { runCatching { EndpointPools.ipToLong(it) }.isSuccess }
+        val ports = if (c.proto == Proto.WG) EndpointPools.ZT_QUICK_PORTS else listOf(443)
+        return listOfNotNull(own).flatMap { ip -> ports.map { "$ip:$it" } } + when (c) {
+            Category.WG -> listOf("162.159.192.1:2408", "162.159.195.1:2408", "188.114.97.1:2408", "162.159.192.1:500")
+            Category.H3, Category.H2 -> listOf("162.159.198.1:443", "162.159.198.2:443", "162.159.198.3:443")
+            else -> emptyList()
         }
     }
 
+    private const val MAX_BATCHES = 8
+
     /**
-     * The same scan by our core: a real WireGuard handshake with our key, a QUIC handshake with
-     * the MASQUE key, or TLS over TCP. Null when the core is not here (then the app's own scan).
+     * Gateways of [c]'s pool (the ranges the user left on) that answer from this network right now,
+     * by our core: a real WireGuard handshake with the account's key, a QUIC handshake with its MASQUE
+     * key, or TLS over TCP. Fastest first; empty when the core is not here or nothing answered.
      */
-    private fun coreScan(ctx: Context, o: Options): List<String>? {
-        if (!available()) return null
-        val wg = o.transport == Transport.AMNEZIA || o.transport == Transport.WIREGUARD
-        val kind = when {
-            wg -> "wg"
-            mode(o).second -> "h2"
-            else -> "h3"
-        }
-        val req = JSONObject().put("kind", kind).put("accounts", dir(ctx).absolutePath)
+    private fun coreScan(ctx: Context, o: Options, c: Category, file: String): List<String> {
+        if (!available()) return emptyList()
+        val kind = c.proto.key
+        val req = JSONObject().put("kind", kind).put("accounts", dir(ctx).absolutePath).put("account", file)
             .put("mode", if (o.iran) "thorough" else "balanced")
             .put("budget", if (o.iran) 18 else 10).put("keep", 6)
-        // the core scans only the personal pool of this tunnel (never MASQUE's range for WireGuard, nor route Z's)
-        val pools = EndpointPools.pools(Route.PERSONAL, if (wg) Proto.WG else if (kind == "h2") Proto.H2 else Proto.H3)
+        // the core scans only this list's own pool (never MASQUE's range for WireGuard, nor another route's)
+        val ranges = EndpointStore.of(ctx).ranges(c)
+        val pools = EndpointPools.pools(c.route, c.proto).filter { it.cidr in ranges }
         req.put("prefixes", JSONArray(pools.map { it.cidr })).put("ports", JSONArray(pools.flatMap { it.ports }.distinct()))
-        if (o.proxy.isNotBlank() && !wg) req.put("proxy", o.proxy.trim())
+        if (o.proxy.isNotBlank() && c.proto != Proto.WG) req.put("proxy", o.proxy.trim())
         if (o.ip == IpFamily.V6) req.put("v6", true)
         val reply = runCatching { JSONObject(Native.kankiScan(req.toString()) ?: "{}") }.getOrElse { JSONObject() }
         pumpLog()
         if (!reply.optBoolean("ok")) {
             Engine.note("kanki scan $kind: ${reply.optString("error").ifBlank { "no answer" }}")
-            return null
+            return emptyList()
         }
         val hits = reply.optJSONArray("hits") ?: JSONArray()
         return (0 until hits.length()).map { hits.getJSONObject(it).optString("endpoint") }.filter { it.isNotBlank() }
+    }
+
+    /**
+     * One real MASQUE handshake by our core to [endpoint] with the account [file] (QUIC for «h3», TLS
+     * over TCP for «h2»), up to [tries] times, each given [waitMs]: its time in ms, or null (also when
+     * the core is not here). Stage 2 of a MASQUE scan measures with this: Cloudflare does not answer
+     * the version-negotiation probe of stage 1 again to the same address soon after.
+     */
+    fun handshake(ctx: Context, kind: String, file: String, endpoint: String, waitMs: Int, tries: Int): Int? {
+        if (!available()) return null
+        val req = JSONObject().put("kind", kind).put("accounts", dir(ctx).absolutePath).put("account", file)
+            .put("targets", JSONArray(listOf(endpoint))).put("only", true).put("quiet", true)
+            .put("wait_ms", waitMs).put("tries", tries).put("concurrency", 1).put("keep", 1)
+            .put("budget", (waitMs * tries + 999) / 1000 + 2)
+        val reply = runCatching { JSONObject(Native.kankiScan(req.toString()) ?: "{}") }.getOrElse { JSONObject() }
+        if (!reply.optBoolean("ok")) return null
+        return reply.optJSONArray("hits")?.optJSONObject(0)?.optInt("rtt_ms")?.takeIf { it > 0 }
     }
 
     /**

@@ -35,8 +35,8 @@ data class ConnState(
     val egress: Probe.Egress? = null,
     val gateway: String = "",
     val startedAt: Long = 0,
-    /** This connection is the gamer mode's (WarpService.bringUpGame). */
-    val gamer: Boolean = false,
+    /** This connection runs on the Zero Trust route (Z-Core). */
+    val z: Boolean = false,
     /** What really carries the traffic, said plainly («Amnezia · پوشش aggressive» / «WireGuard ساده»). */
     val actual: String = "",
     /** The short code of [error] («HANDSHAKE_TIMEOUT», …); the whole story is in the log. */
@@ -94,9 +94,8 @@ object Engine {
     /** Clears the error on the screen (the mode, protocol or route changed, or a new connect or scan began). */
     fun clearError() = _state.update { if (it.phase == Phase.ERROR) ConnState() else it }
 
-    /** Whether going from [a] to [b] changes whose screen an error is on: the mode, the protocol or engine, or the Z switch. */
-    fun scopeChanged(a: Options, b: Options): Boolean =
-        a.gamer != b.gamer || a.transport != b.transport || a.gameTransport != b.gameTransport || a.gameZ != b.gameZ || a.iran != b.iran
+    /** Whether going from [a] to [b] changes whose screen an error is on: the protocol, the Z-Core route or «ایران». */
+    fun scopeChanged(a: Options, b: Options): Boolean = a.transport != b.transport || a.zRoute != b.zRoute || a.iran != b.iran
 
     /** Pulls our core's new lines, and anything the process wrote to stderr (a Go panic, say). */
     fun pumpLog() {
@@ -187,7 +186,7 @@ object Engine {
 
     /**
      * Makes every protocol's WARP account that is missing, one after another, as soon as the app opens
-     * (and again once a gamer connection is up, through it, for those the open network blocked), so
+     * (and again once a connection is up, through it, for those the open network blocked), so
      * connecting never waits for Cloudflare's API. Each one on its own: a failure leaves the rest.
      */
     suspend fun prepareAll(ctx: Context) {
@@ -201,16 +200,16 @@ object Engine {
             val failed = ArrayList<String>()
             for (t in missing) {
                 val st = state.value
-                if (!(st.phase == Phase.IDLE || st.phase == Phase.ERROR || (st.phase == Phase.RUNNING && st.gamer))) {
+                if (!(st.phase == Phase.IDLE || st.phase == Phase.ERROR || st.phase == Phase.RUNNING)) {
                     failed += t.title; continue
                 }
-                _account.value = "در حال ساخت اکانت ${t.title}…"
+                _account.value = "ساخت اکانت ${t.title}…"
                 val err = register(ctx, t, 120_000)
                 note("prepare ${t.title}: ${err ?: "ok"}")
                 if (err != null) failed += t.title
             }
-            _account.value = if (failed.isEmpty()) "اکانت همه‌ی پروتکل‌ها آماده است ✓"
-            else "ساخته نشد: ${failed.joinToString("، ")} (بعد از اتصال دوباره امتحان می‌شود)"
+            _account.value = if (failed.isEmpty()) "اکانت‌ها آماده ✓"
+            else "ساخته نشد: ${failed.joinToString("، ")}"
         } finally {
             accountBusy = false
         }
@@ -222,9 +221,9 @@ object Engine {
         accountBusy = true
         try {
             forgetIdentity(ctx)
-            _account.value = "در حال ساخت اکانت در کلادفلر… (تا چند دقیقه)"
+            _account.value = "ساخت اکانت…"
             val err = register(ctx, transport)
-            _account.value = if (err == null) "اکانت تازه ساخته شد ✓" else "ساخته نشد: $err"
+            _account.value = if (err == null) "اکانت تازه ✓" else "ساخته نشد: $err"
         } finally {
             accountBusy = false
         }

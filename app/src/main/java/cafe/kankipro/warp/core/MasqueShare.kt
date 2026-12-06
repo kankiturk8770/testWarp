@@ -170,16 +170,11 @@ object MasqueShare {
         Shared(ep, if (m.groupValues[2] == "h3") Proto.H3 else Proto.H2, m.groupValues[3] == "z")
     }.distinct().toList()
 
-    /**
-     * The receiver's list for [s]: H2 is only the normal user's; H3 is the gamer's when [gamer] (its
-     * Z list for route Z), else the normal user's; route Z's H3 always goes to the gamer's Z list
-     * (the normal user has none).
-     */
-    fun categoryFor(s: Shared, gamer: Boolean): Category = when {
-        s.proto == Proto.H2 -> Category.NORMAL_H2
-        s.z -> Category.GAME_Z_H3
-        gamer -> Category.GAME_NORMAL_H3
-        else -> Category.NORMAL_H3
+    /** The receiver's list for [s]: M-H2, M-H3, or Z-Core's H3 for the Zero Trust route. */
+    fun categoryFor(s: Shared): Category = when {
+        s.proto == Proto.H2 -> Category.H2
+        s.z -> Category.Z_H3
+        else -> Category.H3
     }
 }
 

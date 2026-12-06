@@ -5,9 +5,9 @@ import java.io.File
 import java.util.Base64
 
 /**
- * The WireGuard side of the WARP account the core registered (files/warp/identity.toml), turned
- * into a plain AmneziaWG config. Used by the gamer mode (straight on the TUN, no core in between)
- * and by the WireGuard scanner.
+ * The WireGuard side of a WARP account our core registered (files/kanki/wg.json, a team's
+ * team-<team>.json), turned into a plain AmneziaWG config: the scanner's and the live probe's handshake
+ * (WgHello), and the .conf export.
  *
  * For the personal account the headers stay plain WireGuard (H1..H4 = 1..4, written out with the
  * disguise, the "reserved" bytes zero), as every stock WireGuard client of a WARP account sends them;
@@ -51,7 +51,7 @@ data class WarpWg(
      */
     fun config(
         endpoint: String, disguise: Boolean, mtu: Int = 1280, dns: List<String> = listOf("1.1.1.1", "1.0.0.1"),
-        junk: GameJunk = GameJunk.NORMAL,
+        junk: Junk = Junk.NORMAL,
     ): String = buildString {
         appendLine("[Interface]")
         appendLine("PrivateKey = $privateKey")

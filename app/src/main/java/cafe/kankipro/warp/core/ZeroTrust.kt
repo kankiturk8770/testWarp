@@ -16,7 +16,7 @@ import java.io.File
 import java.util.Base64
 
 /**
- * Cloudflare Zero Trust for the gamer's «مسیر Z», with no browser and no server of ours:
+ * Cloudflare Zero Trust for Z-Core, with no browser and no server of ours:
  *  - an activation code (KZ1-…) carries the team, a service token's Client ID and Secret; our core
  *    asks the team's /warp page with the token's two Access headers (a «Service Auth» enrolment rule
  *    lets it in) and gets the enrolment token, a fresh one for each device;
@@ -169,7 +169,7 @@ object ZeroTrust {
 
     /**
      * Activates «مسیر Z» with a code (KZ1-… or team|id|secret): both devices of the team. [onDone]
-     * runs on success (the gamer's popup closes and turns the switch on).
+     * runs on success (the popup closes and Z-Core turns on).
      */
     fun activate(ctx: Context, code: String, onDone: (() -> Unit)? = null) = guard("activate") {
         val inv = decodeInvite(code)

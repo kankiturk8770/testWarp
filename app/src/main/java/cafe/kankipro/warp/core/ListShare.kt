@@ -11,7 +11,7 @@ import java.time.format.DateTimeFormatter
  * text file anyone can open, send on Telegram or WhatsApp and load again in «ورود آی‌پی».
  *
  *     # Kanki Warp — IP list
- *     # list: game_z_h3 (Masque H3 · gamer · route Z)
+ *     # list: game_z_h3 (Masque H3 · Z-Core)
  *     # pool: 162.159.197.0/24 on 443,500,1701,4500,4443,8443,8095
  *     …
  *     162.159.197.1:1701  # 88ms | verified
@@ -35,22 +35,17 @@ object ListShare {
     /** One line of the file: the endpoint, its round trip when one was measured, and what is known of it. */
     data class Row(val endpoint: String, val pingMs: Int?, val note: String)
 
-    /** «KankiWarp-Z-H3-20261203-1830.txt», «KankiWarp-Normal-WG-…», «KankiWarp-Game-WG-…». */
+    /** «KankiWarp-Z-H3-20261203-1830.txt», «KankiWarp-WG-…». */
     fun fileName(c: Category, at: LocalDateTime): String {
-        val who = when {
-            c.route == Route.ZERO_TRUST -> "Z"
-            c.gamer -> "Game"
-            else -> "Normal"
-        }
+        val who = if (c.route == Route.ZERO_TRUST) "Z-" else ""
         val proto = when (c.proto) { Proto.WG -> "WG"; Proto.H3 -> "H3"; Proto.H2 -> "H2" }
-        return "KankiWarp-$who-$proto-${STAMP.format(at)}.txt"
+        return "KankiWarp-$who$proto-${STAMP.format(at)}.txt"
     }
 
-    /** The list's English name for the header: «Masque H3 · gamer · route Z». */
+    /** The list's English name for the header: «Masque H3 · Z-Core». */
     fun title(c: Category): String = listOfNotNull(
         when (c.proto) { Proto.WG -> "WireGuard / Amnezia"; Proto.H3 -> "Masque H3"; Proto.H2 -> "Masque H2" },
-        if (c.gamer) "gamer" else "normal",
-        if (c.route == Route.ZERO_TRUST) "route Z" else null,
+        if (c.route == Route.ZERO_TRUST) "Z-Core" else null,
     ).joinToString(" · ")
 
     private fun noteOf(h: WgScan.Hit): String = when {

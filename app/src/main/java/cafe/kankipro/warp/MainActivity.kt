@@ -37,7 +37,7 @@ import cafe.kankipro.warp.ui.K
 import cafe.kankipro.warp.ui.KankiTheme
 
 class MainActivity : ComponentActivity() {
-    /** What to do once Android grants the VPN: connect, or run the gamer scan (it connects for a moment). */
+    /** What to do once Android grants the VPN. */
     private var afterVpn: () -> Unit = { start() }
     private val askVpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (VpnService.prepare(this) == null) afterVpn()
@@ -51,9 +51,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         var options by mutableStateOf(Prefs.options(this))
-        // opened from Cloudflare's Zero Trust enrolment link: join, in gamer mode, on the settings tab
+        // opened from Cloudflare's Zero Trust enrolment link: join, on the settings tab
         val fromLink = zeroTrustLink(intent)
-        if (fromLink && !options.gamer) { options = options.copy(gamer = true); Prefs.save(this, options) }
         // every protocol's WARP account now, not when connecting
         lifecycleScope.launch { Engine.prepareAll(applicationContext) }
         setContent {
@@ -62,18 +61,19 @@ class MainActivity : ComponentActivity() {
                     App(
                         options = options,
                         onOptions = {
-                            // another mode, protocol or Z switch: the last error was not about this one
+                            // another protocol or Z-Core: the last error was not about this one
                             if (Engine.scopeChanged(options, it)) { Engine.clearError(); ZeroTrust.clearError() }
                             options = it; Prefs.save(this@MainActivity, it)
                         },
                         onToggle = { toggle() },
                         initialTab = if (fromLink) Tab.SETTINGS else Tab.HOME,
-                        // every scan (IP test and the gamer bar): our core checks the best ones in the app itself, no VPN needed
+                        // every scan: our core checks the best ones in the app itself, no VPN needed
                         onScan = { job, list -> scan(job, list) },
                         onForget = {
                             lifecycleScope.launch { Engine.remakeAccount(applicationContext, options.transport) }
                         },
                         onReserve = { fromReserve() },
+                        onConnectNow = { connectNow() },
                     )
                 }
             }
@@ -128,11 +128,13 @@ class MainActivity : ComponentActivity() {
     private fun fromReserve() {
         val s = Engine.state.value
         if (s.phase == Phase.RUNNING || s.phase == Phase.CONNECTING || s.phase == Phase.STOPPING) return
-        withVpn {
-            val o = Prefs.options(this)
-            if (o.gamer) WarpService.startGame(this, null, reserve = true)
-            else WarpService.start(this, reserve = true)
-        }
+        withVpn { WarpService.start(this, reserve = true) }
+    }
+
+    /** A server picked or added by hand: connect to it now (a running connection is dropped first). */
+    private fun connectNow() {
+        if (Engine.state.value.phase == Phase.ERROR) Engine.clearError()
+        withVpn { WarpService.start(this, restart = true) }
     }
 
     private fun withVpn(then: () -> Unit) {
@@ -140,14 +142,5 @@ class MainActivity : ComponentActivity() {
         if (ask != null) { afterVpn = then; askVpn.launch(ask) } else then()
     }
 
-    /** The mode picked on the home screen decides the engine: the core (normal) or straight WireGuard (gamer). */
-    private fun start() {
-        val o = Prefs.options(this)
-        if (o.gamer) startGame(o, null) else WarpService.start(this)
-    }
-
-    /** Gamer mode on our core; when the core did not load, WarpService says so plainly. */
-    private fun startGame(o: cafe.kankipro.warp.core.Options, endpoint: String?) {
-        WarpService.startGame(this, endpoint)
-    }
+    private fun start() = WarpService.start(this)
 }

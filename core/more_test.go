@@ -611,3 +611,29 @@ func TestShapeBind(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	b.Close()
 }
+
+// The app's MASQUE stage 2 (0.19.0): one exact target, outside any default pool, a real
+// handshake with retries and no padding; a silent target is retried and stays out.
+func TestScanOnlyExactTargets(t *testing.T) {
+	r := ScanReq{Kind: "h3", Only: true, Targets: []string{"162.159.197.9:443"}}
+	got, err := scanTargets(r, 600)
+	if err != nil || len(got) != 1 || got[0].String() != "162.159.197.9:443" {
+		t.Fatalf("targets %v %v", got, err)
+	}
+	far := farStack(t)
+	addr, pemKey := h3Server(t, far)
+	dir := t.TempDir()
+	masqueAccount(t, dir, "team-x-masque.json", pemKey)
+	hits, err := Scan(context.Background(), ScanReq{Kind: "h3", Accounts: dir, Account: "team-x-masque.json", Only: true, Quiet: true,
+		Targets: []string{addr.String()}, WaitMs: 3000, Tries: 2, Concurrency: 1, Keep: 1, Budget: 8})
+	if err != nil || len(hits) != 1 || hits[0].Endpoint != addr.String() || hits[0].RTT <= 0 {
+		t.Fatalf("hits %+v %v", hits, err)
+	}
+	silent := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), 9)
+	start := time.Now()
+	hits, _ = Scan(context.Background(), ScanReq{Kind: "h3", Accounts: dir, Account: "team-x-masque.json", Only: true, Quiet: true,
+		Targets: []string{silent.String()}, WaitMs: 400, Tries: 2, Concurrency: 1, Keep: 1, Budget: 5})
+	if len(hits) != 0 || time.Since(start) < 700*time.Millisecond {
+		t.Fatalf("silent target: %+v after %s", hits, time.Since(start))
+	}
+}

@@ -2,7 +2,7 @@ package cafe.kankipro.warp.core
 
 /**
  * Cloudflare data centres by IATA code: the country of each (for the flag and the grouping) and a
- * Persian city name. The gamer list shows Turkey and Germany first (Frankfurt first: the shortest
+ * Persian city name. The country chips show Turkey and Germany first (Frankfurt first: the shortest
  * path from Iran), then every other country found, each with its flag. A code not listed here
  * still shows, under «نامعلوم».
  */

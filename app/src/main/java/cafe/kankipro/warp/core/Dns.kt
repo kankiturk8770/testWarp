@@ -86,7 +86,7 @@ object IpCheck {
 /**
  * The DNS profiles: four that come with the app, and the user's own, kept as JSON in the
  * preferences. The chosen one goes to the phone's TUN (VpnService.Builder.addDnsServer), to the
- * core's resolver (--dns) and to the gamer engine's config, so a game's lookups leave through the
+ * core's resolver (--dns) and to the WireGuard config, so a game's lookups leave through the
  * tunnel to the same server and nowhere else.
  */
 class DnsStore(private val kv: Kv) {

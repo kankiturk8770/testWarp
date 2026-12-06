@@ -3,16 +3,16 @@ package cafe.kankipro.warp.core
 import org.json.JSONObject
 
 /** How our core reaches Cloudflare. */
-enum class Transport(val title: String, val hint: String) {
+enum class Transport(val title: String, val short: String) {
     // WireGuard with AmneziaWG 1.5 style disguise: signature packets (I1–I4) that look like other
     // protocols and junk packets around the handshake. Cloudflare's plain WireGuard server drops
     // them unread, so they need no server of ours.
-    AMNEZIA("Amnezia", "WireGuard با بسته‌های پوششی شدید، مثل AmneziaVPN"),
-    WIREGUARD("WireGuard", "WireGuard ساده؛ کم‌پینگ‌ترین اگر باز باشد"),
-    MASQUE_H2("MASQUE · HTTP/2", "روی TCP 443، مثل یک سایت معمولی؛ وقتی UDP بسته است"),
-    MASQUE_H3("MASQUE · HTTP/3", "روی QUIC (UDP)؛ کم‌پینگ‌ترین اگر باز باشد"),
-    GOOL("Gool", "WireGuard داخل MASQUE؛ دو لایه"),
-    MIM("MASQUE در MASQUE", "دو تونل تو در تو؛ سخت‌ترین برای فیلتر، کندتر");
+    AMNEZIA("AmneziaWG", "AWG"),
+    WIREGUARD("WireGuard", "WG"),
+    MASQUE_H3("MASQUE · HTTP/3", "M-H3"),
+    MASQUE_H2("MASQUE · HTTP/2", "M-H2"),
+    GOOL("Gool", "Gool"),
+    MIM("Masque-in-Masque", "MiM");
 
     companion object {
         fun of(name: String?) = entries.firstOrNull { it.name == name }
@@ -52,8 +52,8 @@ enum class Sni(val title: String, val value: String?) {
     PROXY("پروکسی WARP", "consumer-masque-proxy.cloudflareclient.com"),
 }
 
-/** How many Amnezia junk packets the gamer engine sends before each handshake, and their size. */
-enum class GameJunk(val title: String, val jc: Int, val jmin: Int, val jmax: Int) {
+/** How many Amnezia junk packets go before each handshake (a scan's probe too), and their size. */
+enum class Junk(val title: String, val jc: Int, val jmin: Int, val jmax: Int) {
     LIGHT("سبک", 2, 20, 40), NORMAL("معمول", 4, 40, 70), HEAVY("سنگین", 8, 64, 128),
 }
 
@@ -67,17 +67,16 @@ data class Options(
     val fragment: Boolean = true,
     val autoFallback: Boolean = true,
     /**
-     * The one MTU setting, for every mode (the gamer's too): 0 = «خودکار هوشمند» ([mtuFor]), or by
+     * The one MTU setting, for every protocol: 0 = «خودکار هوشمند» ([mtuFor]), or by
      * hand one of [MTU_CHOICES]. Never under 1280: Android refuses an IPv6 address on a smaller TUN.
      */
     val mtu: Int = 0,
     val port: Int = 1819,
-    /** Normal mode: a gateway the white-list scan found for a transport, used instead of the core's own scan. */
-    val pins: Map<Transport, String> = emptyMap(),
-    /** The handshake time the scan measured for each pin, for its badge. */
-    val pinPing: Map<Transport, Int> = emptyMap(),
-    /** «کاربر گیمر»: Amnezia/WireGuard on our core with gaming settings (WarpService.bringUpGame). */
-    val gamer: Boolean = false,
+    /**
+     * «Z-Core»: AWG, WG and M-H3 go through the Zero Trust team's account and its own pools
+     * (162.159.193.0/24, 162.159.197.0/24). Only when a team is joined; M-H2, Gool and MiM have no Z route.
+     */
+    val z: Boolean = false,
     /**
      * «حالت ایران»: the setup the core's Android client (RIX) ships for Iran: MASQUE over HTTP/2 on TCP 443
      * first (looks like an ordinary HTTPS site, untouched by UDP blocking), the handshake cut into
@@ -86,9 +85,8 @@ data class Options(
     val iran: Boolean = false,
     /** The chosen DnsProfile (DnsStore). */
     val dnsId: String = DnsStore.DEFAULT_ID,
-    val gameTransport: Transport = Transport.AMNEZIA,
-    /** «مسیر Z»: the gamer connects with the Zero Trust team's account first (when one is joined). */
-    val gameZ: Boolean = true,
+    /** «خروج DNS از تونل»: only the chosen DNS's subnets leave outside the tunnel (DnsRouting.plan). */
+    val dnsBypass: Boolean = false,
     // ---- against heavy filtering (normal user, the core)
     val frag: Frag = Frag.STANDARD,
     val noize: Noize = Noize.AUTO,
@@ -97,8 +95,8 @@ data class Options(
     val ech: Boolean = false,
     /** The QUIC v2 opener for HTTP/3: off by default (it cost 3–4 s per HTTP/3 hop, 8 s on Masque 2X, and passed nowhere). */
     val quicV2: Boolean = false,
-    // ---- gamer engine
-    val gameJunk: GameJunk = GameJunk.NORMAL,
+    /** AmneziaWG junk before each handshake. */
+    val junk: Junk = Junk.NORMAL,
     // ---- our core
     val fragMode: FragMode = FragMode.TCP,
     val tlsPrint: TlsPrint = TlsPrint.CHROME,
@@ -128,24 +126,21 @@ data class Options(
      */
     fun tunMtu(t: Transport): Int = maxOf(TUN_MIN, if (t in DOUBLE_LAYER) TUN_MIN else mtuFor(t))
 
-    /** Transports that take a pinned gateway. */
-    val pinnable: Boolean get() = transport in PINNABLE
+    /** Whether this connection goes through the Zero Trust route: Z-Core on and a transport that has one. */
+    val zRoute: Boolean get() = z && transport in Z_TRANSPORTS
 
     fun toJson(): String = JSONObject()
         .put("transport", transport.name)
         .put("ip", ip.name)
         .put("fragment", fragment)
         .put("autoFallback", autoFallback)
-        .put("pins", JSONObject().apply { pins.forEach { (t, v) -> put(t.name, v) } })
-        .put("pinPing", JSONObject().apply { pinPing.forEach { (t, v) -> put(t.name, v) } })
-        .put("gamer", gamer)
+        .put("z", z)
         .put("iran", iran)
         .put("dnsId", dnsId)
+        .put("dnsBypass", dnsBypass)
         .put("mtu", mtu)
-        .put("gameTransport", gameTransport.name)
-        .put("gameZ", gameZ)
         .put("frag", frag.name).put("noize", noize.name).put("sni", sni.name).put("ech", ech).put("quicV2", quicV2)
-        .put("gameJunk", gameJunk.name).put("v", VERSION)
+        .put("junk", junk.name).put("v", VERSION)
         .put("fragMode", fragMode.name).put("tlsPrint", tlsPrint.name).put("doh", doh).put("exitAllow", exitAllow)
         .put("proxy", proxy).put("apiShield", apiShield)
         .toString()
@@ -155,33 +150,28 @@ data class Options(
             if (raw.isNullOrBlank()) return Options()
             return try {
                 val j = JSONObject(raw)
+                // before 0.19.0 the gamer mode had its own engine and Z switch: a gamer's choice carries over
+                val gamer = j.optBoolean("gamer", false)
+                val transport = (if (gamer) Transport.of(j.optString("gameTransport")) else null)
+                    ?: Transport.of(j.optString("transport")) ?: Transport.AMNEZIA
                 Options(
-                    transport = Transport.of(j.optString("transport")) ?: Transport.AMNEZIA,
+                    transport = transport,
                     ip = IpFamily.entries.firstOrNull { it.name == j.optString("ip") } ?: IpFamily.V4,
                     fragment = j.optBoolean("fragment", true),
                     autoFallback = j.optBoolean("autoFallback", true),
-                    pins = j.optJSONObject("pins")?.let { o ->
-                        o.keys().asSequence().mapNotNull { k -> Transport.of(k)?.let { it to o.optString(k) } }
-                            .filter { it.second.isNotBlank() }.toMap()
-                    } ?: emptyMap(),
-                    pinPing = j.optJSONObject("pinPing")?.let { o ->
-                        o.keys().asSequence().mapNotNull { k -> Transport.of(k)?.let { it to o.optInt(k) } }.toMap()
-                    } ?: emptyMap(),
-                    gamer = j.optBoolean("gamer", false),
+                    z = if (j.has("z")) j.optBoolean("z") else gamer && j.optBoolean("gameZ", false),
                     iran = j.optBoolean("iran", false),
                     // before profiles, «dns» was CLOUDFLARE or ADGUARD
                     dnsId = j.optString("dnsId").ifBlank { j.optString("dns").lowercase() }.ifBlank { DnsStore.DEFAULT_ID },
+                    dnsBypass = j.optBoolean("dnsBypass", false),
                     mtu = j.optInt("mtu", 0).takeIf { it in MTU_CHOICES } ?: 0,
-                    gameTransport = Transport.of(j.optString("gameTransport"))
-                        ?.takeIf { it in GAME_TRANSPORTS } ?: Transport.AMNEZIA,
-                    gameZ = j.optBoolean("gameZ", true),
                     frag = Frag.entries.firstOrNull { it.name == j.optString("frag") } ?: Frag.STANDARD,
                     noize = Noize.entries.firstOrNull { it.name == j.optString("noize") } ?: Noize.AUTO,
                     sni = Sni.entries.firstOrNull { it.name == j.optString("sni") } ?: Sni.CLOUDFLARE,
                     ech = j.optBoolean("ech", false),
                     // before 0.17.0 the default was on and saved with every setting: off again once
-                    quicV2 = if (j.optInt("v", 0) < VERSION) false else j.optBoolean("quicV2", false),
-                    gameJunk = GameJunk.entries.firstOrNull { it.name == j.optString("gameJunk") } ?: GameJunk.NORMAL,
+                    quicV2 = if (j.optInt("v", 0) < 17) false else j.optBoolean("quicV2", false),
+                    junk = Junk.entries.firstOrNull { it.name == j.optString("junk").ifBlank { j.optString("gameJunk") } } ?: Junk.NORMAL,
                     fragMode = FragMode.entries.firstOrNull { it.name == j.optString("fragMode") } ?: FragMode.TCP,
                     tlsPrint = TlsPrint.entries.firstOrNull { it.name == j.optString("tlsPrint") } ?: TlsPrint.CHROME,
                     doh = j.optBoolean("doh", false),
@@ -201,57 +191,45 @@ data class Options(
         val MTU_CHOICES = listOf(0, 1280, 1360, 1420)
         const val TUN_MIN = 1280
         const val INNER_MTU = 1180
-        /** The settings' format: 17 = 0.17.0 (QUIC v2 off by default, one MTU). */
-        const val VERSION = 17
+        /** The settings' format: 17 = 0.17.0 (QUIC v2 off by default, one MTU); 19 = 0.19.0 (one mode, Z-Core). */
+        const val VERSION = 19
 
         /** Tunnels inside a tunnel: each layer costs header room. */
         val DOUBLE_LAYER = setOf(Transport.GOOL, Transport.MIM)
 
-        /** What the gamer mode connects with: WireGuard straight (Amnezia, WireGuard) or MASQUE over QUIC. */
-        val GAME_TRANSPORTS = listOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H3)
+        /** The five keys of the connect screen; Gool and MiM sit in its ⋮ menu. */
+        val MAIN = listOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H3, Transport.MASQUE_H2)
+        val ADVANCED = listOf(Transport.GOOL, Transport.MIM)
+        /** What has a Zero Trust route: WireGuard (162.159.193.0/24) and MASQUE over QUIC (162.159.197.0/24). */
+        val Z_TRANSPORTS = setOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H3)
 
         /** One TUN MTU for a whole chain (the TUN is opened once): never under 1280. */
         fun chainMtu(chain: List<Options>): Int = maxOf(TUN_MIN, chain.minOfOrNull { it.tunMtu(it.transport) } ?: TUN_MIN)
-
-        val PINNABLE = setOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H2, Transport.MASQUE_H3, Transport.GOOL, Transport.MIM)
 
         /** Order tried after the user's choice: what survives a hostile network first. */
         val RANKING = listOf(
             Transport.AMNEZIA, Transport.MASQUE_H2, Transport.WIREGUARD, Transport.GOOL, Transport.MASQUE_H3, Transport.MIM
         )
 
-        /**
-         * The transports one connection tries, at most [limit]: the user's choice as it is, then the
-         * one that worked last time, then [RANKING]. The fallbacks always fragment the handshake.
-         */
         /** Iran mode's fixed order: what survives DPI and UDP blocking first. */
         val IRAN = listOf(Transport.MASQUE_H2, Transport.AMNEZIA, Transport.GOOL)
 
         /**
-         * Smart fallback: [saved] gives this network's best verified endpoint of a transport (the IP
-         * test's lists). The user's choice goes first, pinned to that endpoint when there is one and no
-         * pin of their own; then the same transport with its own gateway search, in case the saved one
-         * died; then the one that worked last time, then [RANKING] with the transports that have a
-         * verified endpoint here first. At most [limit]; the fallbacks always fragment the handshake.
+         * The transports one connection tries, at most [limit]: the user's choice as it is, then the one
+         * that worked last time, then [RANKING]; the fallbacks always fragment the handshake. Iran mode
+         * has its own order. The Zero Trust route is never left for the personal account: Z-Core is one try.
          */
-        fun chain(options: Options, remembered: Transport?, limit: Int = 3, saved: (Transport) -> String? = { null }): List<Options> {
-            if (options.iran) return IRAN.map { options.copy(transport = it, fragment = true) }
-            fun withSaved(o: Options): Options {
-                if (o.pins[o.transport] != null || o.transport !in PINNABLE) return o
-                val ep = saved(o.transport) ?: return o
-                return o.copy(pins = o.pins + (o.transport to ep))
-            }
-            val first = withSaved(options)
-            if (!options.autoFallback) return listOf(first)
-            val out = mutableListOf(first)
-            if (first.pins != options.pins) out += options
-            val ranked = RANKING.sortedBy { if (saved(it) != null) 0 else 1 }
-            for (t in listOfNotNull(remembered) + ranked) {
+        fun chain(options: Options, remembered: Transport?, limit: Int = 3): List<Options> {
+            if (options.zRoute) return listOf(options)
+            if (options.iran) return IRAN.map { options.copy(transport = it, fragment = true, z = false) }
+            if (!options.autoFallback) return listOf(options)
+            val out = mutableListOf(options)
+            for (t in listOfNotNull(remembered) + RANKING) {
                 if (out.size >= limit) break
                 if (out.any { it.transport == t }) continue
-                out += withSaved(options.copy(transport = t, fragment = true))
+                out += options.copy(transport = t, fragment = true, z = false)
             }
-            return out.take(limit)
+            return out
         }
     }
 }
