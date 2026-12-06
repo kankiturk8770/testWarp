@@ -248,6 +248,36 @@ class EndpointStore(private val kv: Kv) {
     } }
 
     /**
+     * «تست پینگ»: a fresh round trip for each of [asked] that answered ([answered]); one of the top that did
+     * not answer keeps its place in the list but shows no ping (UNMEASURED_RTT), so it sorts after the live
+     * ones (one silent try never removes it). A reserve gateway that answered joins the top with its new
+     * ping (one sample: no loss is claimed). The top is then sorted by the fresh ping, at most [TOP]; what
+     * it cannot hold goes to the reserve's front. Only [c]'s pool.
+     */
+    fun refreshPings(c: Category, n: NetKind, asked: Collection<String>, answered: Map<String, Int>): List<WgScan.Hit> { return synchronized(LOCK) {
+        val askedSet = asked.toSet()
+        val top = list(c, n)
+        val res = reserve(c, n)
+        val inTop = top.map { it.endpoint }.toSet()
+        val updated = top.map { h ->
+            when {
+                h.endpoint in answered -> h.copy(pingMs = answered.getValue(h.endpoint), samples = maxOf(h.samples, 1))
+                h.endpoint in askedSet -> h.copy(pingMs = UNMEASURED_RTT)
+                else -> h
+            }
+        }
+        val joined = res.filter { it.endpoint in answered && it.endpoint !in inTop && c.allows(it.endpoint) }
+            .map { WgScan.Hit(it.endpoint, answered.getValue(it.endpoint), 0, 0, it.colo, samples = 1) }
+        val sorted = (updated + joined).sortedBy { it.pingMs }
+        val keep = sorted.take(TOP)
+        val spill = sorted.drop(TOP).map { ReserveHit(it.endpoint, it.pingMs, it.colo) }
+        val moved = joined.map { it.endpoint }.toSet()
+        kv.put(key(c, n), encode(keep).ifBlank { null })
+        kv.put(reserveKey(c, n), encodeReserve((spill + res.filter { it.endpoint !in moved }).distinctBy { it.endpoint }.take(RESERVE_MAX)).ifBlank { null })
+        return keep
+    } }
+
+    /**
      * [endpoints] were tried and did not carry a connection: out of the top, to the very end of the
      * reserve (still alive in the last scan, maybe only blocked now), so the next walk tries them last.
      */

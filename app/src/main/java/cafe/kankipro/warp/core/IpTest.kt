@@ -380,6 +380,8 @@ object IpTest {
 
     /** Runs [scan]; [given]: addresses pasted or read from a .txt file, tested instead of a sample of the pool. */
     fun start(ctx: Context, scan: ScanJob, given: List<String>? = null) {
+        // a full scan takes the core's prober: a running «تست پینگ» ends first
+        LivePing.cancel()
         var began = false
         _state.update {
             if (it.running) it else {
@@ -479,7 +481,7 @@ object IpTest {
     }
 
     /** The account file of [scan]'s probes and core checks: the team's on the Zero Trust route. */
-    private fun accountFile(ctx: Context, scan: ScanJob): String? = when {
+    internal fun accountFile(ctx: Context, scan: ScanJob): String? = when {
         scan.route == Route.ZERO_TRUST && scan.proto == Proto.WG -> ZeroTrust.team(ctx)?.let { ZeroTrust.wgName(it) }
         scan.route == Route.ZERO_TRUST -> ZeroTrust.masqueFile(ctx)?.name
         scan.proto == Proto.WG -> Kanki.WG
@@ -487,7 +489,7 @@ object IpTest {
     }
 
     /** Amnezia's packets of a disguised scan and its core checks, with the level this network passed with last time. */
-    private fun awgOf(ctx: Context, scan: ScanJob, o: Options): JSONObject? {
+    internal fun awgOf(ctx: Context, scan: ScanJob, o: Options): JSONObject? {
         if (!scan.disguise) return null
         val k = o.junk
         val awg = JSONObject().put("jc", k.jc).put("jmin", k.jmin).put("jmax", k.jmax).put("i", JSONArray(Kanki.SIGNATURES))
