@@ -238,7 +238,7 @@ class ShotsTest {
         rule.onNodeWithText("خودکار").assertExists()
         // «تست پینگ» lives here now, with «تست آی‌پی» and ×
         rule.onNodeWithText("تست پینگ").assertExists()
-        rule.onNodeWithText("تست آی‌پی").assertExists()
+        rule.onAllNodesWithText("تست آی‌پی").assertCountEquals(2) // the sheet's key and the bottom bar's tab
         rule.onNodeWithContentDescription("بستن").assertExists()
     }
 

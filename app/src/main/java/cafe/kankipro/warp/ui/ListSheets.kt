@@ -263,7 +263,7 @@ internal fun ExportSheet(o: Options, c: Category, hits: List<WgScan.Hit>, onClos
             Spacer(Modifier.height(8.dp))
             Text("فرمت", style = T.small.copy(fontSize = 11.sp), color = K.rose)
             Spacer(Modifier.height(4.dp))
-            PillRow(ConfExport.Format.entries.map { it to rtl(it.title) }, format, K.gold, !busy) { format = it; saved = null }
+            PillRow(ConfExport.Format.entries.map { it to if (it == ConfExport.Format.WIREGUARD) rtl(it.title) else it.title }, format, K.gold, !busy) { format = it; saved = null }
             Spacer(Modifier.height(8.dp))
             Text("DNS", style = T.small.copy(fontSize = 11.sp), color = K.rose)
             Spacer(Modifier.height(4.dp))

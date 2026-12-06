@@ -99,25 +99,26 @@ internal fun ServerSheet(
                 .padding(horizontal = 16.dp),
         ) {
             Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp).size(width = 36.dp, height = 4.dp).clip(CircleShape).background(K.wineLine))
+            // the title and × on top; «تست پینگ» and «تست آی‌پی» side by side under it (fits 320dp, 0.20.1)
             Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("سرورها", style = T.strong, color = K.champagne)
                 Spacer(Modifier.width(6.dp))
                 Badge(listName(cat), accent)
                 Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier.size(34.dp).glass(CircleShape).clickable(onClick = onClose).semantics { contentDescription = "بستن" },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Ic.close, null, tint = K.champagne, modifier = Modifier.size(16.dp)) }
+            }
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 // the country on screen («همه» = the user's own and the top 50, the reserve's best if too few answer)
-                PingButton(ping, cat, accent, enabled = !lists.running) {
+                PingButton(ping, cat, accent, enabled = !lists.running, modifier = Modifier.weight(1f)) {
                     if (ping.running) LivePing.cancel()
                     else if (!LivePing.start(ctx, cat, cc.ifEmpty { null }, connected)) LivePing.state.value.note.ifBlank { null }?.let {
                         android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
-                Spacer(Modifier.width(6.dp))
-                SmallButton("تست آی‌پی", accent, true, onClick = onIpTest)
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    Modifier.size(34.dp).glass(CircleShape).clickable(onClick = onClose).semantics { contentDescription = "بستن" },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Ic.close, null, tint = K.champagne, modifier = Modifier.size(16.dp)) }
+                SmallButton("تست آی‌پی", accent, true, modifier = Modifier.weight(1f), onClick = onIpTest)
             }
             if (ping.running && ping.category == cat) {
                 val p by androidx.compose.animation.core.animateFloatAsState(

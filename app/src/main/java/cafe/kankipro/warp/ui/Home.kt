@@ -100,7 +100,10 @@ internal fun Home(
             Spacer(Modifier.height(18.dp))
             Portal(s.copy(z = if (free) options.zRoute else s.z), PORTAL, onToggle)
             Spacer(Modifier.height(10.dp))
-            Status(s, options, lists)
+            // one height for «آماده» + its line and «متصل · time · tag»: the keys and stats under it stay put
+            Box(Modifier.fillMaxWidth().heightIn(min = 72.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) { Status(s, options, lists) }
+            }
             if (s.phase == Phase.CONNECTING || s.phase == Phase.ERROR) {
                 Spacer(Modifier.height(12.dp))
                 Pipeline(s)
@@ -323,17 +326,18 @@ private fun Countries(
  * and a tap stops it.
  */
 @Composable
-internal fun PingButton(ping: LivePing.State, cat: Category, accent: Color, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun PingButton(ping: LivePing.State, cat: Category, accent: Color, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val mine = ping.running && ping.category == cat
     val other = ping.running && !mine
     Row(
-        Modifier.height(34.dp).alpha(if (enabled && !other) 1f else 0.45f)
+        modifier.height(34.dp).alpha(if (enabled && !other) 1f else 0.45f)
             .glass(RoundedCornerShape(50), fill = accent.copy(alpha = if (mine) 0.18f else 0.10f),
                 edge = Brush.verticalGradient(listOf(accent.copy(alpha = 0.6f), accent.copy(alpha = 0.2f))))
             .clickable(enabled = (enabled && !other) || mine, onClick = onClick)
             .semantics { contentDescription = if (mine) "توقف تست پینگ" else "تست پینگ" }
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
         if (mine) {
             CircularProgressIndicator(Modifier.size(14.dp), color = accent, strokeWidth = 2.dp, trackColor = accent.copy(alpha = 0.2f))

@@ -11,7 +11,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import cafe.kankipro.warp.core.ConnState
 import cafe.kankipro.warp.core.Engine
@@ -64,6 +64,7 @@ class NarrowShotsTest {
 
     /** The server sheet on 320dp at its one height: «تست پینگ», «تست آی‌پی» and × in the top bar. */
     @Test fun serverSheet() = shot("9f-narrow-sheet", Tab.HOME, Options(transport = Transport.AMNEZIA)) {
-        rule.onNodeWithText("انتخاب کشور / سرورها").performClick()
+        // under the bottom bar on 320dp: its click action itself (a scroll would wait for frames that never come)
+        rule.onNodeWithText("انتخاب کشور / سرورها").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
     }
 }
