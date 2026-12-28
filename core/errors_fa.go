@@ -17,6 +17,8 @@ func Persian(msg string) string {
 		return "کانفیگ کشور خروج جواب نداد"
 	case strings.HasPrefix(m, "handoff: "):
 		return "اتصال به خط خودت منتقل نشد؛ کانفیگ کشور نزدیک‌تر یا حالت «خودکار» را بزن"
+	case strings.HasPrefix(m, "nat64: "):
+		return "دروازه‌ی این کشور برای Gool الان جواب نمی‌دهد؛ کشور دیگر یا «خودکار» را بزن"
 	case strings.Contains(m, "not a cloudflare gateway"):
 		return "این آی‌پی دروازه‌ی کلادفلر نیست (کلید جور نیست)"
 	case strings.Contains(m, "does not know this device"):

@@ -318,8 +318,12 @@ func h3ServerOn(t *testing.T, udp net.PacketConn, far *Stack) (netip.AddrPort, s
 // wgServerOn runs a WireGuard server whose UDP is a port of the stack `on` and whose
 // tunnel ends in `far`.
 func wgServerOn(t *testing.T, on *Stack, port uint16, far *Stack, clientPub []byte, clientIP string) []byte {
+	return wgServerBind(t, &stackBind{st: on}, port, far, clientPub, clientIP)
+}
+
+func wgServerBind(t *testing.T, on conn.Bind, port uint16, far *Stack, clientPub []byte, clientIP string) []byte {
 	priv, _ := ecdh.X25519().GenerateKey(rand.Reader)
-	d := device.NewDevice(newDevTun(newStackDevice(far), 1280), &stackBind{st: on}, &device.Logger{Verbosef: device.DiscardLogf, Errorf: device.DiscardLogf})
+	d := device.NewDevice(newDevTun(newStackDevice(far), 1280), on, &device.Logger{Verbosef: device.DiscardLogf, Errorf: device.DiscardLogf})
 	cfg := fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\nallowed_ip=%s/32\n",
 		hex.EncodeToString(priv.Bytes()), port, hex.EncodeToString(clientPub), clientIP)
 	if err := d.IpcSet(cfg); err != nil {

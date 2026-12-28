@@ -61,6 +61,9 @@ type ScanReq struct {
 	// GiveUp: a MASQUE scan ends early once this many targets in a row gave no answer (the rest of
 	// a /24 after its live head, 0.20.1); 0 asks every target
 	GiveUp int `json:"give_up,omitempty"`
+	// Enough: the scan ends a moment after this many gateways answered (a connect that waits for it
+	// needs a few, not all); 0 waits for every target
+	Enough int `json:"enough,omitempty"`
 	// AWG: Amnezia's signature and junk packets before each WireGuard handshake (a disguised scan)
 	AWG *AWG `json:"awg,omitempty"`
 }
@@ -72,6 +75,8 @@ type ScanResult struct {
 	Sent      int     `json:"sent"`
 	Rate      float64 `json:"rate"`
 	Slowdowns int     `json:"slowdowns"`
+	// Cut: Enough ended the scan, so a target without an answer may only not have been waited for
+	Cut bool `json:"cut,omitempty"`
 }
 
 // ScanHit is one gateway that answered (a handshake response, or a WireGuard cookie reply: the
@@ -183,7 +188,14 @@ type scanCount struct {
 	shown    bool
 	sent     atomic.Int64
 	answered atomic.Int64
+	// after enough answers, stop ends the scan (cut) in enoughGrace
+	enough int64
+	stop   func()
+	cut    atomic.Bool
 }
+
+// enoughGrace: how long the others may still answer once enough did (a nearer one may be among them).
+const enoughGrace = 700 * time.Millisecond
 
 func (c *scanCount) send() {
 	c.sent.Add(1)
@@ -193,7 +205,9 @@ func (c *scanCount) send() {
 }
 
 func (c *scanCount) answer() {
-	c.answered.Add(1)
+	if n := c.answered.Add(1); n == c.enough && c.stop != nil {
+		time.AfterFunc(enoughGrace, func() { c.cut.Store(true); c.stop() })
+	}
 	if c.shown {
 		scanProgress.answered.Add(1)
 	}
@@ -219,7 +233,7 @@ func Scan(ctx context.Context, r ScanReq) (ScanResult, error) {
 	p.giveUp = max(r.GiveUp, 0)
 	ctx, cancel := context.WithTimeout(ctx, p.budget)
 	defer cancel()
-	count := &scanCount{shown: !r.Quiet}
+	count := &scanCount{shown: !r.Quiet, enough: int64(r.Enough), stop: cancel}
 	if !r.Quiet || r.Stoppable {
 		defer claimScan(cancel)()
 	}
@@ -278,7 +292,7 @@ func Scan(ctx context.Context, r ScanReq) (ScanResult, error) {
 		hits = hits[:p.keep*4]
 	}
 	logf("scan %s: %d gateways answered of %d probed", r.Kind, len(hits), count.sent.Load())
-	return ScanResult{Hits: hits, Sent: int(count.sent.Load()), Rate: pc.Rate(), Slowdowns: pc.slowdowns()}, nil
+	return ScanResult{Hits: hits, Sent: int(count.sent.Load()), Rate: pc.Rate(), Slowdowns: pc.slowdowns(), Cut: count.cut.Load()}, nil
 }
 
 func orDefault(s, d string) string {

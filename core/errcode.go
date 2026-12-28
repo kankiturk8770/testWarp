@@ -43,6 +43,8 @@ func CodeOf(msg string) string {
 		return "HELPER_FAILED"
 	case strings.HasPrefix(m, "handoff: "):
 		return "HANDOFF_FAILED"
+	case strings.HasPrefix(m, "nat64: "):
+		return "NAT64_FAILED"
 	case has("zero trust team_not_found"):
 		return CodeTeamNotFound
 	case has("zero trust team_auth_rejected"):

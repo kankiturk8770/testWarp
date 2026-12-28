@@ -206,17 +206,17 @@ func (st *Stack) dialAddr(ctx context.Context, network string, ap netip.AddrPort
 }
 
 // ListenUDP opens an unconnected UDP socket inside the tunnel (an inner tunnel's transport).
-func (st *Stack) ListenUDP(v6 bool) (*gonet.UDPConn, error) {
+func (st *Stack) ListenUDP(v6 bool) (*gonet.UDPConn, error) { return st.listenUDP(v6, 0) }
+
+// ListenUDPPort is ListenUDP (v4) on a given local port, 0 for any.
+func (st *Stack) ListenUDPPort(port uint16) (*gonet.UDPConn, error) { return st.listenUDP(false, port) }
+
+func (st *Stack) listenUDP(v6 bool, port uint16) (*gonet.UDPConn, error) {
 	proto := ipv4.ProtocolNumber
 	if v6 {
 		proto = ipv6.ProtocolNumber
 	}
-	return gonet.DialUDP(st.s, &tcpip.FullAddress{NIC: 1}, nil, proto)
-}
-
-// ListenUDPPort is ListenUDP (v4) on a given local port, 0 for any.
-func (st *Stack) ListenUDPPort(port uint16) (*gonet.UDPConn, error) {
-	return gonet.DialUDP(st.s, &tcpip.FullAddress{NIC: 1, Port: port}, nil, ipv4.ProtocolNumber)
+	return gonet.DialUDP(st.s, &tcpip.FullAddress{NIC: 1, Port: port}, nil, proto)
 }
 
 func fullAddr(ap netip.AddrPort) (tcpip.FullAddress, tcpip.NetworkProtocolNumber) {

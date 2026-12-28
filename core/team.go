@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // ------------------------------------------------------------ Zero Trust: service token
@@ -110,11 +111,17 @@ func TeamTokenFromService(ctx context.Context, team, clientID, secret string) (s
 		}
 		loc := rsp.Header.Get("Location")
 		for _, c := range rsp.Cookies() {
-			if c.Value == "" {
+			token := strings.EqualFold(c.Name, "CF_Authorization")
+			if c.Value == "" || c.MaxAge < 0 || (!c.Expires.IsZero() && c.Expires.Before(time.Now())) {
+				// Access takes a cookie back: a session it ended must not be sent, nor used as a token
+				delete(jar, c.Name)
+				if token {
+					cookieToken = ""
+				}
 				continue
 			}
 			jar[c.Name] = c.Value
-			if c.Name == "CF_Authorization" && strings.Count(c.Value, ".") == 2 {
+			if token && strings.Count(c.Value, ".") == 2 {
 				cookieToken = c.Value
 			}
 		}
@@ -217,21 +224,28 @@ func warpLink(page string) string {
 
 // tokenFromLocation finds token=… in a redirect such as com.cloudflare.warp://…/auth?token=…
 func tokenFromLocation(s string) string {
-	i := strings.Index(s, "token=")
-	if i < 0 {
-		return ""
+	for at := 0; ; {
+		i := strings.Index(s[at:], "token=")
+		if i < 0 {
+			return ""
+		}
+		i += at
+		at = i + len("token=")
+		// the whole name of a parameter: «org_token=…» before it is another one (0.20.1 read that one)
+		if i > 0 && !strings.ContainsRune("?&#;\"' \n\t", rune(s[i-1])) {
+			continue
+		}
+		v := s[at:]
+		if j := strings.IndexAny(v, "&\"' <\n#;"); j >= 0 {
+			v = v[:j]
+		}
+		if u, err := url.QueryUnescape(v); err == nil {
+			v = u
+		}
+		if strings.Count(v, ".") == 2 && !strings.HasPrefix(v, ".") && !strings.HasSuffix(v, ".") {
+			return v
+		}
 	}
-	v := s[i+len("token="):]
-	if j := strings.IndexAny(v, "&\"' <\n#;"); j >= 0 {
-		v = v[:j]
-	}
-	if u, err := url.QueryUnescape(v); err == nil {
-		v = u
-	}
-	if strings.Count(v, ".") != 2 {
-		return ""
-	}
-	return v
 }
 
 func shortLocation(s string) string {

@@ -36,6 +36,8 @@ type wgProfile struct {
 	name  string
 	awg   *AWG
 	noize string // our own junk beside the engine's (before, after, with keepalives)
+	// room, when set, is the largest packet that fits the path: TCP inside is told so
+	room int
 }
 
 // wgProfiles: with a disguise asked for, the full one, then junk only, then plain WireGuard;
@@ -59,15 +61,15 @@ func wgProfiles(a *AWG, noize string) []wgProfile {
 	}
 	if !disguised {
 		if strong != "" {
-			return []wgProfile{{"noize", nil, strong}, {"plain", nil, ""}}
+			return []wgProfile{{name: "noize", noize: strong}, {name: "plain"}}
 		}
-		return []wgProfile{{"plain", nil, ""}}
+		return []wgProfile{{name: "plain"}}
 	}
 	out := []wgProfile{}
 	if len(a.I) > 0 {
-		out = append(out, wgProfile{"full", a, strong})
+		out = append(out, wgProfile{name: "full", awg: a, noize: strong})
 	}
-	out = append(out, wgProfile{"junk", &AWG{Jc: a.Jc, Jmin: a.Jmin, Jmax: a.Jmax}, mild}, wgProfile{"plain", nil, ""})
+	out = append(out, wgProfile{name: "junk", awg: &AWG{Jc: a.Jc, Jmin: a.Jmin, Jmax: a.Jmax}, noize: mild}, wgProfile{name: "plain"})
 	return out
 }
 
@@ -137,6 +139,7 @@ func startWG(ctx context.Context, acc *Account, peer netip.AddrPort, prof wgProf
 	}
 	bind = newShapeBind(bind, cid, NoizeOf(prof.noize))
 	dt := newDevTun(dev, mtu)
+	dt.room = prof.room
 	d := device.NewDevice(dt, bind, wgLogger())
 	var b strings.Builder
 	fmt.Fprintf(&b, "private_key=%s\n", hex.EncodeToString(priv))
@@ -220,6 +223,7 @@ func wgLogger() *device.Logger {
 type devTun struct {
 	d      Device
 	mtu    int
+	room   int // see wgProfile.room
 	events chan tun.Event
 	closed chan struct{}
 	once   sync.Once
@@ -241,6 +245,9 @@ func (t *devTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		}
 		sizes[0] = copy(bufs[0][offset:], p.Data)
 		p.Free()
+		if t.room > 0 {
+			clampMSS(bufs[0][offset:offset+sizes[0]], t.room)
+		}
 		return 1, nil
 	case <-t.closed:
 		return 0, os.ErrClosed
@@ -250,6 +257,9 @@ func (t *devTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 func (t *devTun) Write(bufs [][]byte, offset int) (int, error) {
 	for _, b := range bufs {
 		if len(b) > offset {
+			if t.room > 0 {
+				clampMSS(b[offset:], t.room)
+			}
 			_ = t.d.In(b[offset:])
 		}
 	}
@@ -273,6 +283,7 @@ func (t *devTun) Close() error {
 // stackBind is WireGuard's transport through another tunnel's stack (Gool).
 type stackBind struct {
 	st *Stack
+	v6 bool // the gateway's address is IPv6 (through NAT64)
 	mu sync.Mutex
 	c  *gonet.UDPConn
 }
@@ -292,7 +303,7 @@ func (b *stackBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	if b.c != nil {
 		return nil, 0, conn.ErrBindAlreadyOpen
 	}
-	c, err := b.st.ListenUDPPort(port)
+	c, err := b.st.listenUDP(b.v6, port)
 	if err != nil {
 		return nil, 0, err
 	}

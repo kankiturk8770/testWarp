@@ -71,6 +71,8 @@ type Config struct {
 	Exit *ExitRule `json:"exit,omitempty"`
 	// the exit's country chosen with a server of the user's own (MASQUE hops only)
 	Helper *HelperCfg `json:"helper,omitempty"`
+	// Gool's exit country through a public NAT64 gateway: nl, gb, fi, us, auto or off (nat64.go)
+	NAT64 string `json:"nat64,omitempty"`
 	// the UDP flow of HTTP/3 opens like a call: auto (default), stun or off
 	Opener string `json:"opener,omitempty"`
 	// start with what worked last time on this phone (default on)
@@ -123,6 +125,8 @@ type Status struct {
 	Path       string `json:"path,omitempty"`
 	HelperColo string `json:"helper_colo,omitempty"`
 	HelperLoc  string `json:"helper_loc,omitempty"`
+	// the NAT64 gateway's country in use (Gool)
+	NAT64 string `json:"nat64,omitempty"`
 }
 
 // Session is one running tunnel.
@@ -144,6 +148,8 @@ type Session struct {
 	outerDetail string
 	// the user's own server that chooses the exit's country, or nil
 	helper *helperPlan
+	// the NAT64 gateway Gool's inner tunnel goes through (set before each start of it), or none
+	nat64 netip.Prefix
 }
 
 func (s *Session) set(f func(*Status)) {
@@ -265,6 +271,13 @@ func Start(raw []byte) (*Session, error) {
 		}
 		// HTTP/2 is TCP and cannot move to another line: HTTP/3, unless the helper carries it all
 		cfg.H2 = helper.mode == helperAll
+	}
+	n64, err := checkNAT64(cfg.NAT64)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.NAT64 = n64; cfg.Transport != "gool" || helper != nil {
+		cfg.NAT64 = "" // the outer tunnel has the helper's country already
 	}
 	var block []netip.Prefix
 	for _, b := range cfg.Block {
@@ -654,7 +667,7 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 			for j, lv := range steps {
 				oo := flow.next(o)
 				oo.Noize = lv
-				w := wait
+				w := s.innerWait(wait, role, connected, failRounds)
 				if j > 0 {
 					w = max(wait/2, 3*time.Second)
 				}
@@ -722,6 +735,9 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 				if stop != nil {
 					return stop
 				}
+				if role == "inner" && failRounds == 1 {
+					continue // that was the quick round: once more with the whole wait
+				}
 				return fmt.Errorf("no MASQUE gateway answered: %s", errs)
 			}
 			why := errs.String()
@@ -782,6 +798,16 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 		}
 	}
 	return nil
+}
+
+// innerWait is how long a gateway gets. The inner hop of a two-layer tunnel first goes round its
+// gateways quickly: inside a tunnel that is up, one that works answers at once, and 0.20.1 spent
+// some 20 s on those that do not.
+func (s *Session) innerWait(wait time.Duration, role string, connected bool, rounds int) time.Duration {
+	if role == "inner" && !connected && rounds == 0 {
+		return min(wait, 3500*time.Millisecond)
+	}
+	return wait
 }
 
 // liveHop is the running pump of the hop that just passed its check.
@@ -862,6 +888,13 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 		return errors.New("no WireGuard gateway to try")
 	}
 	profiles := wgProfiles(s.cfg.AWG, s.cfg.Noize)
+	if via != nil {
+		// nobody looks inside another tunnel: no disguise there, one attempt per gateway
+		profiles = []wgProfile{{name: "plain"}}
+	}
+	if s.nat64.IsValid() && role == "inner" {
+		profiles[0].room = nat64Room
+	}
 	connected := false
 	start := 0
 	failRounds := 0
@@ -885,10 +918,14 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				}
 				logf("%swireguard: trying %s (%s)", label, peer, prof.name)
 				var bind conn.Bind
+				to := peer
 				if via != nil {
-					bind = &stackBind{st: via}
+					if s.nat64.IsValid() && peer.Addr().Is4() {
+						to = netip.AddrPortFrom(embed64(s.nat64, peer.Addr()), peer.Port())
+					}
+					bind = &stackBind{st: via, v6: to.Addr().Is6()}
 				}
-				ww, err := startWG(ctx, acc, peer, prof, dev, bind, s.cfg.MTU, s.cfg.Keepalive, wait, s.cfg.StampClientID)
+				ww, err := startWG(ctx, acc, to, prof, dev, bind, s.cfg.MTU, s.cfg.Keepalive, s.innerWait(wait, role, connected, failRounds), s.cfg.StampClientID)
 				if err != nil {
 					errs.add(peer, err)
 					logf("%swireguard: %s", label, shortErr(err))
@@ -923,6 +960,9 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 		}
 		if w == nil {
 			failRounds++
+			if !connected && role == "inner" && failRounds == 1 {
+				continue // that was the quick round: once more with the whole wait
+			}
 			if !connected {
 				return fmt.Errorf("no WireGuard gateway answered: %s", errs)
 			}
@@ -1092,6 +1132,21 @@ func (s *Session) twoLayers() error {
 				continue
 			}
 		}
+		if s.cfg.NAT64 != "" {
+			p, cc, err := pickNAT64(s.ctx, outerStack, s.cfg.NAT64)
+			switch {
+			case err == nil:
+				logf("nat64: the inner tunnel goes through a gateway in %s", strings.ToUpper(cc))
+			case s.ctx.Err() != nil:
+				return nil
+			case s.cfg.NAT64 != "auto":
+				return err // the country asked for or nothing: never another one quietly
+			default:
+				logf("%v; the inner tunnel goes straight", err)
+			}
+			s.nat64 = p
+			s.set(func(x *Status) { x.NAT64 = strings.ToUpper(cc) })
+		}
 		innerCtx, cancel := context.WithCancel(s.ctx)
 		innerDone := make(chan error, 1)
 		go func() {
@@ -1114,7 +1169,8 @@ func (s *Session) twoLayers() error {
 					return
 				}
 				// the inner hop is HTTP/3 (QUIC over the outer tunnel's UDP): no TCP inside TCP
-				io := MasqueOpts{SNI: s.cfg.SNI, QUICv2: s.cfg.QUICv2, Print: s.cfg.TLS, Keepalive: time.Duration(s.cfg.Keepalive) * time.Second, Via: outerStack}
+				// nobody looks inside the outer tunnel: no QUIC v2 there (it cost half of each try)
+				io := MasqueOpts{SNI: s.cfg.SNI, Print: s.cfg.TLS, Keepalive: time.Duration(s.cfg.Keepalive) * time.Second, Via: outerStack}
 				innerDone <- s.keepMasque(innerCtx, acc, s.withMemory(peerList(s.ctx, s.cfg.InnerPeers, acc, 443), true), io, s.dev, "inner", nil)
 			}
 		}()

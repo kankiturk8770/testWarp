@@ -353,7 +353,7 @@ func scanJSON(raw string) string {
 		if res.Hits == nil {
 			res.Hits = []core.ScanHit{}
 		}
-		return replyText(map[string]any{"ok": true, "hits": res.Hits, "sent": res.Sent, "rate": res.Rate, "slowdowns": res.Slowdowns})
+		return replyText(map[string]any{"ok": true, "hits": res.Hits, "sent": res.Sent, "rate": res.Rate, "slowdowns": res.Slowdowns, "cut": res.Cut})
 	}
 }
 

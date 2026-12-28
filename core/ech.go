@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -176,7 +178,39 @@ func dohAsker(u string, dial func(ctx context.Context, network, addr string) (ne
 	}
 }
 
+// udpAsker asks a plain DNS server over UDP, and once more over TCP when the answer came cut short
+// (the ECH keys can make it too large for a datagram; a cut answer has no keys in it).
 func udpAsker(addr string) dnsAsker {
+	udp := udpOnly(addr)
+	return func(ctx context.Context, q []byte) ([]byte, error) {
+		ans, err := udp(ctx, q)
+		if err != nil || len(ans) < 4 || ans[2]&0x02 == 0 {
+			return ans, err
+		}
+		c, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return ans, nil
+		}
+		defer c.Close()
+		if dl, ok := ctx.Deadline(); ok {
+			_ = c.SetDeadline(dl)
+		}
+		if _, err := c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...)); err != nil {
+			return ans, nil
+		}
+		var n [2]byte
+		if _, err := io.ReadFull(c, n[:]); err != nil {
+			return ans, nil
+		}
+		whole := make([]byte, binary.BigEndian.Uint16(n[:]))
+		if _, err := io.ReadFull(c, whole); err != nil {
+			return ans, nil
+		}
+		return whole, nil
+	}
+}
+
+func udpOnly(addr string) dnsAsker {
 	return func(ctx context.Context, q []byte) ([]byte, error) {
 		c, err := (&net.Dialer{}).DialContext(ctx, "udp", addr)
 		if err != nil {
