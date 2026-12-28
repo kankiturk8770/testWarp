@@ -335,7 +335,12 @@ func TestUpstreamProxies(t *testing.T) {
 				if err != nil {
 					return
 				}
-				io.WriteString(c, "HTTP/1.1 200 OK\r\n\r\n")
+				// the far side's first words in one packet with the answer, as a real proxy may send them
+				first := make([]byte, 4)
+				if _, err := io.ReadFull(up, first); err != nil {
+					return
+				}
+				io.WriteString(c, "HTTP/1.1 200 OK\r\n\r\n"+string(first))
 				relay(c, up)
 			}()
 		}

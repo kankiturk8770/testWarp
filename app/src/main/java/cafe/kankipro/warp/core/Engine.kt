@@ -43,6 +43,8 @@ data class ConnState(
     val errCode: String? = null,
     /** Whose screen [error] belongs to: shown only where the mode, protocol and route are the same. */
     val errScope: ErrScope? = null,
+    /** «کشور دلخواه»: how the config of a country is used; null without one. */
+    val exit: ExitLine? = null,
 ) {
     /** The error line for the screen now showing [scope]: «ERR: <code>», or null when it is another screen's. */
     fun errorFor(scope: ErrScope): String? = if (phase == Phase.ERROR && errScope == scope) error else null
@@ -95,7 +97,7 @@ object Engine {
     fun clearError() = _state.update { if (it.phase == Phase.ERROR) ConnState() else it }
 
     /** Whether going from [a] to [b] changes whose screen an error is on: the protocol, the Z-Core route or «ایران». */
-    fun scopeChanged(a: Options, b: Options): Boolean = a.transport != b.transport || a.zRoute != b.zRoute || a.iran != b.iran
+    fun scopeChanged(a: Options, b: Options): Boolean = a.transport != b.transport || a.zRoute != b.zRoute || a.iran != b.iran || a.exitId != b.exitId || a.exitMode != b.exitMode
 
     /** Pulls our core's new lines, and anything the process wrote to stderr (a Go panic, say). */
     fun pumpLog() {

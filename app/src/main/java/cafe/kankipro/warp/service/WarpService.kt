@@ -34,6 +34,8 @@ import cafe.kankipro.warp.core.NetWatch
 import cafe.kankipro.warp.core.Err
 import cafe.kankipro.warp.core.ErrException
 import cafe.kankipro.warp.core.ErrScope
+import cafe.kankipro.warp.core.ExitConfigs
+import cafe.kankipro.warp.core.ExitLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +111,12 @@ class WarpService : VpnService() {
                 if (Kanki.protoOf(options) != Proto.WG && ZeroTrust.masqueFile(this) == null)
                     fail(Err.Z_MASQUE_NO_CERT, "Z-Core over M-H3: team $team has no MASQUE certificate (team-$team-masque.json)")
             }
+            if (options.exitOn) {
+                val c = ExitConfigs.store(this).byId(options.exitId)
+                if (c == null || ExitConfigs.store(this).text(c.id) == null) fail(Err.EXIT_LOST, "the config of the country picked is gone or does not open on this phone")
+                Engine.update { it.copy(exit = ExitLine(c.cc)) }
+                Engine.note("own country: ${c.cc.ifBlank { "?" }} (${c.kind}), mode ${options.exitMode.value}")
+            }
             val chain = Options.chain(options, Prefs.lastGood(this))
             Engine.note("chain: " + chain.joinToString(" → ") { it.transport.short } + if (options.zRoute) " (Z-Core)" else "")
             var lastError: Err? = null
@@ -162,6 +170,7 @@ class WarpService : VpnService() {
         Kanki.start(Kanki.config(this, c, coreFd, peers, account = file.takeIf { c.zRoute }, picked = picked != null))?.let { return it }
         Engine.update { it.copy(proven = 1, message = if (picked != null) "اتصال به $picked…" else "دست دادن…") }
         val budget = when {
+            c.exitOn -> EXIT_MS
             c.iran -> if (i == 0) IRAN_FIRST_MS else IRAN_NEXT_MS
             i == 0 -> FIRST_PROBE_MS
             else -> NEXT_PROBE_MS
@@ -178,6 +187,10 @@ class WarpService : VpnService() {
                 Engine.update { it.copy(gateway = st.gateway, proven = maxOf(it.proven, 2),
                     message = if (st.ready) it.message else "دست دادن با ${st.gateway}…") }
             }
+            if (c.exitOn && st.stage != Engine.state.value.exit?.stage) Engine.update { s ->
+                val line = s.exit?.copy(stage = st.stage)
+                s.copy(exit = line, message = line?.doing?.ifBlank { null } ?: s.message)
+            }
             if (!st.ready) { delay(150); continue }
             tries++
             Engine.update { it.copy(proven = 3, message = if (tries > 1) "trace · $tries" else "trace…") }
@@ -187,8 +200,9 @@ class WarpService : VpnService() {
             if (egress == null) { delay(300); continue }
             if (!alive()) return null
             val ping = egress.pingMs
-            if (!c.zRoute) Prefs.rememberGood(this, t)
-            Kanki.remember(this, Category.of(c), st.gateway)
+            // through a country's config it says nothing about this protocol or gateway on the user's own line
+            if (!c.zRoute && !c.exitOn) Prefs.rememberGood(this, t)
+            if (st.path != "helper") Kanki.remember(this, Category.of(c), st.gateway)
             Kanki.settle(this, st.gateway, ping.toInt(), egress.colo)
             if (t == Transport.AMNEZIA && st.level.isNotBlank()) Prefs.rememberAwgLevel(this, c.zRoute, st.level)
             val actual = Kanki.persian(st.detail).ifBlank { t.title } + (if (c.zRoute) " · Z-Core" else "") +
@@ -196,7 +210,9 @@ class WarpService : VpnService() {
             Engine.note("verified via ${t.title} (${st.gateway}): ${egress.ip} ${egress.colo} warp=${egress.warp}")
             Engine.note("✓ connected: $actual")
             Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
-                egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime()) }
+                egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime(), exit = it.exit?.copy(stage = "", path = st.path)) }
+            if (c.exitOn) Engine.note("own country: packets go " + if (st.path == "direct") "directly on the own line, the config is off" else "through the config")
+            if (st.nat64.isNotBlank()) Engine.note("nat64: exit in ${st.nat64}")
             foreground("وصل · ${t.short} · ${egress.colo}")
             startKankiWatch(mine, c)
             return null
@@ -259,6 +275,7 @@ class WarpService : VpnService() {
             var lastUp = 0L
             var lastDown = 0L
             var lastState = "ready"
+            var lastPath = Engine.state.value.exit?.path.orEmpty()
             while (isActive && session.get() == mine) {
                 Kanki.pumpLog()
                 // Wi-Fi ↔ mobile data: the old network's sockets are dead; up again at once from the new network's lists
@@ -279,12 +296,13 @@ class WarpService : VpnService() {
                 }
                 Engine.setTraffic(Traffic(st.up, st.down, (st.up - lastUp).coerceAtLeast(0), (st.down - lastDown).coerceAtLeast(0)))
                 lastUp = st.up; lastDown = st.down
-                if (st.state != lastState) {
+                if (st.state != lastState || (st.ready && st.path != lastPath)) {
                     lastState = st.state
-                    Engine.update { it.copy(gateway = st.gateway.ifBlank { it.gateway },
+                    if (st.ready) lastPath = st.path
+                    Engine.update { it.copy(gateway = st.gateway.ifBlank { it.gateway }, exit = it.exit?.copy(path = if (st.ready) st.path else ""),
                         message = if (st.state == "reconnecting") "اتصال دوباره…" else "",
                         actual = Kanki.persian(st.detail).ifBlank { it.actual }) }
-                    if (st.ready) Kanki.remember(this@WarpService, Category.of(o), st.gateway)
+                    if (st.ready && st.path != "helper") Kanki.remember(this@WarpService, Category.of(o), st.gateway)
                 }
                 // the core's own health checks are real requests through the tunnel: their answer is the ping
                 if (st.ready && st.checks != lastChecks) {
@@ -378,6 +396,8 @@ class WarpService : VpnService() {
         private const val IRAN_FIRST_MS = 90_000L
         private const val IRAN_NEXT_MS = 50_000L
         private const val NEXT_PROBE_MS = 35_000L
+        // to the config's server, through it to Cloudflare, the handshake, the move to the own line (twice)
+        private const val EXIT_MS = 75_000L
         const val ACTION_START = "cafe.kankipro.warp.START"
         const val ACTION_STOP = "cafe.kankipro.warp.STOP"
         const val EXTRA_RESERVE = "reserve"

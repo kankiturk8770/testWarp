@@ -64,6 +64,7 @@ import cafe.kankipro.warp.core.Colos
 import cafe.kankipro.warp.core.ConnState
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.ErrScope
+import cafe.kankipro.warp.core.ExitConfigs
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Phase
@@ -89,6 +90,16 @@ internal fun Home(
     val s = if (raw.phase == Phase.ERROR && raw.errorFor(ErrScope.of(options)) == null) ConnState() else raw
     val free = s.phase == Phase.IDLE || s.phase == Phase.ERROR
     var sheet by remember { mutableStateOf(false) }
+    val exits by ExitConfigs.state.collectAsState()
+    LaunchedEffect(Unit) { ExitConfigs.load(ctx) }
+    var exitSheet by rememberSaveable { mutableStateOf(false) }
+    // another country while connected: over to it at once, as with the countries under it
+    val pickExit: (String) -> Unit = { id ->
+        if (id != options.exitId || (id.isNotBlank() && !options.exitOn)) {
+            onOptions(options.withExit(id))
+            if (!free) onConnectNow()
+        }
+    }
     val cat = Category.of(options)
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -113,12 +124,21 @@ internal fun Home(
             Spacer(Modifier.height(10.dp))
             StatsBar(s)
             Spacer(Modifier.height(18.dp))
+            ExitRow(options, exits, s.phase != Phase.STOPPING, pickExit) { exitSheet = true }
+            Spacer(Modifier.height(18.dp))
             // a country can be picked while connected too (it switches at once), only not while stopping
             Countries(cat, lists, options.zRoute, s.phase != Phase.STOPPING, onPick = { ep ->
                 IpTest.pick(ctx, cat, ep)
                 if (!free) onConnectNow()
             }) { sheet = true }
             Spacer(Modifier.height(20.dp))
+        }
+        if (exitSheet) {
+            ExitSheet(options, { o ->
+                onOptions(o)
+                // while connected a change that this connection uses takes effect at once
+                if (!free && (o.exitOn && o.exitMode != options.exitMode || o.transport == Transport.GOOL && o.nat64 != options.nat64)) onConnectNow()
+            }, pickExit, s.phase != Phase.STOPPING) { exitSheet = false }
         }
         if (sheet) {
             ServerSheet(
@@ -189,7 +209,7 @@ private fun TopBar(options: Options, enabled: Boolean, onOptions: (Options) -> U
                                 }
                             },
                             trailingIcon = { if (on) Icon(Ic.check, null, tint = K.gold, modifier = Modifier.size(16.dp)) },
-                            onClick = { menu = false; onOptions(options.copy(transport = t, z = false)) },
+                            onClick = { menu = false; onOptions(options.withTransport(t).copy(z = false)) },
                         )
                     }
                 }
@@ -221,7 +241,7 @@ internal fun ProtoBar(options: Options, enabled: Boolean, onOptions: (Options) -
             val accent = if (zOn) K.z else K.gold
             ProtoKey(Modifier.weight(1f), t.short, on, if (on) accent else K.champagne, if (on) accent.copy(alpha = 0.7f) else Color.Transparent,
                 if (on) accent.copy(alpha = 0.16f) else Color.Transparent, enabled && !blocked) {
-                onOptions(options.copy(transport = t))
+                onOptions(options.withTransport(t))
             }
         }
         ProtoKey(

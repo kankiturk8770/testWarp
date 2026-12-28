@@ -356,4 +356,53 @@ class ShotsTest {
         rule.onNodeWithText("فایل " + ltr(".txt")).assertExists()
         rule.onNodeWithText("کپی").assertExists()
     }
+
+    private fun exits() = cafe.kankipro.warp.core.ExitConfigs.State(listOf(
+        cafe.kankipro.warp.core.ExitConfig("x-1", "Istanbul 1", "vless+ws+tls", "TR",
+            test = cafe.kankipro.warp.core.ExitTest(1, null, 62, "IST", "TR", "FRA", gateway = true, same = false)),
+        cafe.kankipro.warp.core.ExitConfig("x-2", "", "hysteria2+tls", "DE",
+            test = cafe.kankipro.warp.core.ExitTest(1, null, 91, "FRA", "DE", "FRA", gateway = true, same = true)),
+        cafe.kankipro.warp.core.ExitConfig("x-3", "old", "ss", "NL", test = cafe.kankipro.warp.core.ExitTest(1, cafe.kankipro.warp.core.Err.HELPER_FAILED)),
+    ))
+
+    /** «کشور دلخواه» (0.21.0): the countries on the connect screen, connected with the config off, the list and the form. */
+    @Test fun exitHome() {
+        // the screen reads the phone's own (empty) store when it opens; the samples come after it
+        shot("9q-exit-connected", ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H3, actual = "M-H3",
+            egress = cafe.kankipro.warp.core.Probe.Egress("104.28.212.71", "FRA", "DE", "on", 91), gateway = "162.159.198.2:443",
+            exit = cafe.kankipro.warp.core.ExitLine("DE", path = "direct")), options = Options(exitId = "x-2").withExit("x-2")) {
+            cafe.kankipro.warp.core.ExitConfigs.show(exits())
+        }
+        rule.onNodeWithText("کانفیگ خاموش", substring = true).assertExists()
+        rule.onNodeWithText("ترکیه").assertExists()
+        cafe.kankipro.warp.core.ExitConfigs.show(cafe.kankipro.warp.core.ExitConfigs.State())
+    }
+
+    @Test fun exitList() {
+        val o = Options().withExit("x-2")
+        part("9r-exit-list") {
+            val s = exits()
+            val labels = cafe.kankipro.warp.core.ExitStore.labels(s.list)
+            ExitRow(o, s, true, {}, {})
+            s.list.forEach { ExitConfigRow(it, labels[it.id]!!, it.id == o.exitId, false, true, {}, {}, {}, {}) }
+            ExitAdd(false, "کانفیگ خوانده نشد", { "" }, {}, "vless://…@tr.example:443?type=ws&security=tls#TR") { _, _ -> }
+        }
+        rule.onNodeWithText("ERR: HELPER_FAILED").assertExists()
+        rule.onNodeWithText("Handoff ✓").assertExists()
+        rule.onNodeWithText("Handoff ?").assertExists()
+        rule.onNodeWithText("ذخیره و تست").assertExists()
+    }
+
+    @Test fun exitSettings() {
+        shot("9s-exit-settings", ConnState(), Tab.SETTINGS) { rule.onNodeWithText("کشور دلخواه").performClick() }
+        rule.onNodeWithText("فقط دست‌دادن").assertExists()
+        rule.onNodeWithText("افزودن کانفیگ").assertExists()
+        SettingsFolds.reset()
+    }
+
+    @Test fun exitError() {
+        shot("9t-exit-error", ConnState(phase = Phase.ERROR, proven = 2, transport = Transport.MASQUE_H3, error = "ERR: HANDOFF_FAILED", errCode = "HANDOFF_FAILED",
+            errScope = cafe.kankipro.warp.core.ErrScope(Transport.MASQUE_H3, false)), options = Options().withExit("x-1"))
+        rule.onNodeWithText("خودکار", substring = true).assertExists()
+    }
 }

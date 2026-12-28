@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -141,9 +143,11 @@ func TestHelpersAgainstXray(t *testing.T) {
 	cases = append(cases, tc{"hysteria2", "hysteria", hySet, hyStream(nil), hy("")},
 		tc{"hysteria2 salamander", "hysteria", hySet, hyStream(map[string]any{"finalmask": map[string]any{"udp": []any{map[string]any{"type": "salamander", "settings": map[string]any{"password": "obfspass"}}}}}), hy("&obfs=salamander&obfs-password=obfspass")})
 	var ins []any
+	used := map[int]bool{}
 	ports := map[string]int{}
 	for _, c := range cases {
-		p := freeTCPPort(t)
+		p := freeTCPPort(t, used)
+		used[p] = true
 		ports[c.name] = p
 		in := map[string]any{"listen": "127.0.0.1", "port": p, "protocol": c.proto, "settings": c.set}
 		if c.stream != nil {
@@ -226,13 +230,21 @@ func tryHelper(t *testing.T, h *Helper, target string) {
 	}
 }
 
-func freeTCPPort(t *testing.T) int {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+// freeTCPPort is one below the range the system hands out itself: until Xray listens on it, no other
+// test running at the same time is given it.
+func freeTCPPort(t *testing.T, used map[int]bool) int {
+	for try := 0; try < 200; try++ {
+		p := 20000 + int(binary.BigEndian.Uint16(randBytes(2)))%12000
+		if used[p] {
+			continue
+		}
+		if l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(p))); err == nil {
+			l.Close()
+			return p
+		}
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("no free port")
+	return 0
 }
 
 // echoServer is a TLS 1.3 echo on loopback.

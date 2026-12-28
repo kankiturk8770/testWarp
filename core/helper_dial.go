@@ -170,8 +170,14 @@ func helperErr(h *Helper, err error) error {
 	if errors.As(err, &de) {
 		msg = "its name did not resolve: " + de.Err
 	}
-	if h.Host != "" {
-		msg = strings.ReplaceAll(msg, h.Host, "<server>")
+	var he x509.HostnameError
+	if errors.As(err, &he) {
+		msg = "its certificate is for another name (wrong sni?)"
+	}
+	for _, name := range []string{h.Host, h.SNI, h.HostHdr} {
+		if name != "" {
+			msg = strings.ReplaceAll(msg, name, "<server>")
+		}
 	}
 	return &helperError{msg: fmt.Sprintf("helper %s: %s", h.Label(), clip(msg, 160)), err: err}
 }

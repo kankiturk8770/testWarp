@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -67,4 +68,7 @@ class NarrowShotsTest {
         // under the bottom bar on 320dp: its click action itself (a scroll would wait for frames that never come)
         rule.onNodeWithText("انتخاب کشور / سرورها").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
     }
+
+    /** «کشور دلخواه» on 320dp. */
+    @Test fun exitCountry() = shot("9g-narrow-exit", Tab.SETTINGS, Options()) { SettingsFolds.reset(); rule.onNodeWithText("کشور دلخواه").performClick() }
 }

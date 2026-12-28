@@ -2,6 +2,7 @@ package core
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -349,16 +350,23 @@ func httpConnect(c net.Conn, u *url.URL, addr string) error {
 	if _, err := io.WriteString(c, req+"\r\n"); err != nil {
 		return err
 	}
-	br := bufio.NewReader(c)
-	rsp, err := http.ReadResponse(br, nil)
+	// a byte at a time: when the far side speaks first, its data may come in one packet with this
+	// answer, and nothing after the header may be read here
+	var head []byte
+	for one := make([]byte, 1); !bytes.HasSuffix(head, []byte("\r\n\r\n")); head = append(head, one[0]) {
+		if len(head) > 16<<10 {
+			return errors.New("http proxy: no end of the answer's header")
+		}
+		if _, err := io.ReadFull(c, one); err != nil {
+			return err
+		}
+	}
+	rsp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(head)), &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		return err
 	}
 	if rsp.StatusCode != http.StatusOK {
 		return fmt.Errorf("http proxy: %s", rsp.Status)
-	}
-	if br.Buffered() > 0 {
-		return errors.New("http proxy sent data before the tunnel")
 	}
 	return nil
 }

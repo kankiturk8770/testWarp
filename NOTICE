@@ -12,8 +12,14 @@ Our own core, libkanki.so (the Go module in core/, written for this app), links 
     btree by Google (Apache-2.0), abool by Tevin Zhang (MIT), go.uber.org/atomic by Uber (MIT)
   * uTLS by refraction-networking — https://github.com/refraction-networking/utls (BSD-3-Clause)
   * compress by Klaus Post (BSD-3-Clause / Apache-2.0 / MIT parts), brotli by Andy Balholm (MIT)
+  * blake3 by Luke Champine — https://github.com/lukechampine/blake3 (MIT), cpuid by Klaus Post (MIT)
 How Cloudflare's MASQUE gateways expect to be spoken to was learned by reading usque by
 Diniboy1123 — https://github.com/Diniboy1123/usque (MIT). No code of Aether or RIX is in core/.
+The ideas of 0.21.0 (a first handshake through another country, NAT64 for Gool, a STUN opener,
+several SNI names) come from the release notes and design of Aether 2.5.0 by CluvexStudio —
+https://github.com/CluvexStudio/Aether (AGPL-3.0); the code is our own. The proxy protocols a
+country's config may use (VLESS, VMess, Trojan, Shadowsocks, Hysteria 2) are written from their
+public descriptions, with no code of Xray or sing-box.
 
 The connection flow (stages, transport fallback, the real-traffic check) follows the design of
 RIX-AETHER by REZA-RIX — https://github.com/RIX-REZA/RIX-AETHER (AGPL-3.0). The code here is our own.

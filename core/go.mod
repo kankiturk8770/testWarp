@@ -12,6 +12,7 @@ require (
 	golang.org/x/net v0.56.0
 	golang.org/x/sys v0.47.0
 	gvisor.dev/gvisor v0.0.0-20260616165937-8e4bc62602eb
+	lukechampine.com/blake3 v1.4.1
 )
 
 require (
@@ -27,7 +28,6 @@ require (
 	golang.org/x/text v0.40.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
-	lukechampine.com/blake3 v1.4.1 // indirect
 )
 
 replace github.com/amnezia-vpn/amneziawg-go => ./third_party/amneziawg-go

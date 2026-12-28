@@ -29,6 +29,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.withContext
@@ -55,13 +56,18 @@ import androidx.compose.ui.unit.sp
 import cafe.kankipro.warp.core.DnsStore
 import cafe.kankipro.warp.core.EndpointStore
 import cafe.kankipro.warp.core.Engine
+import cafe.kankipro.warp.core.ExitConfig
+import cafe.kankipro.warp.core.ExitConfigs
+import cafe.kankipro.warp.core.ExitStore
 import cafe.kankipro.warp.core.Frag
 import cafe.kankipro.warp.core.FragMode
 import cafe.kankipro.warp.core.Junk
 import cafe.kankipro.warp.core.IpFamily
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Kanki
+import cafe.kankipro.warp.core.Nat64
 import cafe.kankipro.warp.core.Noize
+import cafe.kankipro.warp.core.Opener
 import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Phase
 import cafe.kankipro.warp.core.SharedPrefsKv
@@ -69,9 +75,9 @@ import cafe.kankipro.warp.core.Sni
 import cafe.kankipro.warp.core.TlsPrint
 
 /**
- * «تنظیمات» (0.20.0): four folding glass cards, one open at a time (an accordion; all closed at the
- * start, and the open one stays open across tabs): اکانت و Z-Core، DNS و شبکه، اتصال و حافظه، ضد
- * فیلترینگ (پیشرفته). Every setting of 0.19.0 is still here, only grouped anew.
+ * «تنظیمات» (0.20.0): five folding glass cards, one open at a time (an accordion; all closed at the
+ * start, and the open one stays open across tabs): اکانت و Z-Core، کشور دلخواه (0.21.0)، DNS و شبکه،
+ * اتصال و حافظه، ضد فیلترینگ (پیشرفته). Every setting of 0.19.0 is still here, only grouped anew.
  */
 @Composable
 internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onForget: () -> Unit) {
@@ -82,6 +88,8 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
     val active = SettingsFolds.active
     val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId) }
     val zt by cafe.kankipro.warp.core.ZeroTrust.state.collectAsState()
+    val exits by ExitConfigs.state.collectAsState()
+    LaunchedEffect(Unit) { ExitConfigs.load(ctx) }
     val account by Engine.account.collectAsState()
     val warp = remember(account) { Engine.accountInfo(ctx).device.isNotBlank() }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -99,6 +107,11 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
             Divider()
             // the team gone: Z-Core off too, or the next connect asks for a route that is no longer there
             ZeroTrustCard(locked) { if (options.z) onOptions(options.copy(z = false)) }
+        }
+
+        Fold("کشور دلخواه", Ic.share, K.ok, exitSummary(options, exits.list),
+            active == SettingsFolds.CARD_EXIT, { SettingsFolds.toggle(SettingsFolds.CARD_EXIT) }) {
+            ExitPart(options, onOptions, { onOptions(options.withExit(it)) }, on)
         }
 
         Fold("DNS و شبکه", Ic.globe, K.gold,
@@ -130,10 +143,11 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
             Section("Noise") { Choice(Noize.entries, options.noize, { it.title }, on) { onOptions(options.copy(noize = it)) } }
             Section("SNI") { Choice(Sni.entries, options.sni, { it.title }, on) { onOptions(options.copy(sni = it)) } }
             Toggle("ECH", options.ech, on) { onOptions(options.copy(ech = it)) }
+            Section(rtl("شروع " + ltr("UDP") + " (" + ltr("M-H3") + ")")) { Choice(Opener.entries, options.opener, { it.title }, on) { onOptions(options.copy(opener = it)) } }
             Toggle("QUIC v2", options.quicV2, on) { onOptions(options.copy(quicV2 = it)) }
             Section("TLS Fingerprint") { Choice(TlsPrint.entries, options.tlsPrint, { it.title }, on) { onOptions(options.copy(tlsPrint = it)) } }
             Toggle("پوشش API", options.apiShield, on) { onOptions(options.copy(apiShield = it)) }
-            TextOption("کشور خروج", options.exitAllow, "DE, TR, FRA", on) { onOptions(options.copy(exitAllow = it)) }
+            TextOption("فیلتر خروج (کشور / colo)", options.exitAllow, "DE, TR, FRA", on) { onOptions(options.copy(exitAllow = it)) }
             TextOption("پروکسی بالادستی", options.proxy, "socks5://127.0.0.1:1080", on) { onOptions(options.copy(proxy = it)) }
             Spacer(Modifier.height(6.dp))
             SmallButton("بازگشت به پیش‌فرض", K.ember, on) { onOptions(antiDefaults(options)) }
@@ -147,6 +161,7 @@ internal object SettingsFolds {
     const val CARD_DNS = 2
     const val CARD_CONNECT = 3
     const val CARD_ANTI = 4
+    const val CARD_EXIT = 5
     /** Z-Core lives in the account card. */
     const val CARD_ZCORE = CARD_ACCOUNT
     var active by mutableStateOf<Int?>(null)
@@ -166,6 +181,7 @@ internal fun antiDefaults(o: Options): Options {
     return o.copy(
         fragment = d.fragment, frag = d.frag, fragMode = d.fragMode, noize = d.noize, sni = d.sni, ech = d.ech,
         quicV2 = d.quicV2, tlsPrint = d.tlsPrint, apiShield = d.apiShield, exitAllow = d.exitAllow, proxy = d.proxy,
+        opener = d.opener,
     )
 }
 
@@ -177,6 +193,19 @@ private fun antiSummary(o: Options): String = listOfNotNull(
     if (o.quicV2) "QUIC v2" else null,
     o.tlsPrint.title,
 ).joinToString(" · ")
+
+/** The line under «کشور دلخواه»: the country in use and how, or how many configs are saved. */
+internal fun exitSummary(o: Options, list: List<ExitConfig>): String {
+    val c = list.firstOrNull { it.id == o.exitId }
+    val nat = if (o.nat64 != Nat64.OFF) ltr("Gool ${o.nat64.cc.ifBlank { "NAT64" }}") else null
+    return listOfNotNull(
+        when {
+            c != null && o.exitOn -> listOfNotNull(flag(c.cc), ExitStore.labels(list)[c.id], "· " + o.exitMode.title).joinToString(" ")
+            list.isEmpty() -> "کانفیگی نیست"
+            else -> "خاموش · ${list.size} کانفیگ"
+        }, nat,
+    ).joinToString(" · ")
+}
 
 @Composable
 private fun Divider() {
@@ -323,7 +352,7 @@ private fun KeyLine(label: String, value: String) {
 }
 
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
+internal fun Section(title: String, content: @Composable () -> Unit) {
     Text(title, style = T.small, color = K.rose)
     Spacer(Modifier.height(6.dp))
     content()
@@ -336,7 +365,7 @@ private fun Section(title: String, content: @Composable () -> Unit) {
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun <E> Choice(items: List<E>, selected: E, name: (E) -> String, enabled: Boolean, onPick: (E) -> Unit) {
+internal fun <E> Choice(items: List<E>, selected: E, name: (E) -> String, enabled: Boolean, onPick: (E) -> Unit) {
     androidx.compose.foundation.layout.FlowRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),

@@ -145,19 +145,25 @@ object Kanki {
         val rttMs: Int = 0, val checks: Int = 0,
         /** The trace's warp= (on, plus) from the core's own check. */
         val warp: String = "",
+        /** «کشور دلخواه»: what is being done (helper, handshake, moving), then how the packets go (direct, helper). */
+        val stage: String = "", val path: String = "",
+        /** Gool's NAT64 gateway in use: its country. */
+        val nat64: String = "",
     ) {
         val ready: Boolean get() = state == "ready"
         val ended: Boolean get() = state == "failed" || state == "stopped"
     }
 
-    fun status(): Status = runCatching {
-        val j = JSONObject(Native.kankiStatus() ?: "{}")
+    fun status(): Status = runCatching { status(JSONObject(Native.kankiStatus() ?: "{}")) }
+        .getOrElse { Status("stopped", "", "", "", it.message.orEmpty(), 0, 0, 0, code = Err.CORE_ERROR, english = it.message.orEmpty()) }
+
+    internal fun status(j: JSONObject): Status =
         Status(j.optString("state", "stopped"), j.optString("gateway"), j.optString("inner"), j.optString("detail"),
             // the short Persian reason when the core has one, the English one in brackets for the log
             j.optString("error_fa").ifBlank { j.optString("error") }, j.optLong("up"), j.optLong("down"), j.optInt("connects"),
             j.optString("colo"), j.optString("loc"), j.optString("exit_ip"), j.optString("level"),
-            j.optString("code"), j.optString("error"), j.optInt("rtt_ms"), j.optInt("checks"), j.optString("warp"))
-    }.getOrElse { Status("stopped", "", "", "", it.message.orEmpty(), 0, 0, 0, code = Err.CORE_ERROR, english = it.message.orEmpty()) }
+            j.optString("code"), j.optString("error"), j.optInt("rtt_ms"), j.optInt("checks"), j.optString("warp"),
+            j.optString("stage"), j.optString("path"), j.optString("nat64"))
 
     /** The status's failure as code and English detail, or null when there is none. */
     fun Status.err(fallback: String): Err? = if (error.isBlank() && english.isBlank()) null else Err.fromCore(code, english.ifBlank { error }, fallback)
@@ -173,11 +179,7 @@ object Kanki {
             closeFd(fd)
             return Err(Err.CORE_NOT_LOADED, "core not loaded: ${Native.kankiError}")
         }
-        val logged = JSONObject(cfg.toString()).apply {
-            remove("tun_fd")
-            optString("proxy").takeIf { it.isNotBlank() }?.let { put("proxy", redact(it)) }
-        }
-        Engine.note("kanki ${logged}")
+        Engine.note("kanki ${forLog(cfg)}")
         val raw = try {
             Native.kankiStart(cfg.toString())
         } catch (t: Throwable) {
@@ -187,6 +189,13 @@ object Kanki {
         }
         val reply = runCatching { JSONObject(raw ?: "{}") }.getOrElse { JSONObject() }
         return if (reply.optBoolean("ok")) null else Err.fromCore(reply.optString("code"), reply.optString("error").ifBlank { "the core did not start" })
+    }
+
+    /** [cfg] as the log shows it (pure, tested): no user or password of a proxy, nothing of a country's config but its mode. */
+    fun forLog(cfg: JSONObject): JSONObject = JSONObject(cfg.toString()).apply {
+        remove("tun_fd")
+        optString("proxy").takeIf { it.isNotBlank() }?.let { put("proxy", redact(it)) }
+        optJSONObject("helper")?.let { put("helper", JSONObject().put("mode", it.optString("mode")).put("config", "***")) }
     }
 
     fun stop() {
@@ -232,13 +241,17 @@ object Kanki {
     // ------------------------------------------------------------------ config
 
     /** The core's transport name, and whether its (outer) MASQUE hop runs over HTTP/2. */
-    private fun mode(o: Options): Pair<String, Boolean> = when (o.transport) {
-        Transport.AMNEZIA, Transport.WIREGUARD -> "wg" to false
-        Transport.MASQUE_H2 -> "masque" to true
-        Transport.MASQUE_H3 -> "masque" to false
-        // two layers: in Iran mode the outer hop goes over TCP 443, which UDP blocking leaves alone
-        Transport.GOOL -> "gool" to o.iran
-        Transport.MIM -> "mim" to o.iran
+    private fun mode(o: Options): Pair<String, Boolean> {
+        // through a country's config: QUIC (it moves to the user's own line after the handshake), or HTTP/2 inside the config all the way
+        val tcp = if (o.exitOn) o.exitMode == ExitMode.ALL else o.iran
+        return when (o.transport) {
+            Transport.AMNEZIA, Transport.WIREGUARD -> "wg" to false
+            Transport.MASQUE_H2 -> "masque" to true
+            Transport.MASQUE_H3 -> "masque" to (o.exitOn && tcp)
+            // two layers: in Iran mode the outer hop goes over TCP 443, which UDP blocking leaves alone
+            Transport.GOOL -> "gool" to tcp
+            Transport.MIM -> "mim" to tcp
+        }
     }
 
     /** The I1..I4 signature packets in the tags our engine reads (b, t, r): CRLF CRLF, «POST», «GET», random. */
@@ -315,7 +328,11 @@ object Kanki {
         // the core's DoH relay would take every UDP 53 question (the sanctions DNS's too): never with one
         (if (dns.dohAllowed) dohFor(dns.dns, o.doh) else null)?.let { j.put("doh", it) }
             ?: run { if (o.doh) Engine.note("dns: DoH stays off: the DNS chosen is not Cloudflare's, and it must answer the games itself") }
-        exitList(o.exitAllow).takeIf { it.isNotEmpty() }?.let { j.put("exit", JSONObject().put("allow", JSONArray(it))) }
+        if (transport != "wg") j.put("opener", o.opener.value)
+        if (o.transport == Transport.GOOL && o.nat64 != Nat64.OFF && !o.exitOn) j.put("nat64", o.nat64.value)
+        // a country's config, already opened by the caller's check (WarpService); its place is the exit, so no filter beside it
+        if (o.exitOn) j.put("helper", JSONObject().put("config", ExitConfigs.store(ctx).text(o.exitId).orEmpty()).put("mode", o.exitMode.value))
+        else exitList(o.exitAllow).takeIf { it.isNotEmpty() }?.let { j.put("exit", JSONObject().put("allow", JSONArray(it))) }
         // WireGuard / Amnezia straight to Cloudflare (games): a dead tunnel is noticed in 10 s, two misses and it reconnects
         if (protoOf(o) == Proto.WG && o.transport in Options.Z_TRANSPORTS) j.put("keepalive", 15).put("health", 10)
         j.put("verify_wait", if (o.iran) 15 else 10)
@@ -419,6 +436,12 @@ object Kanki {
         val proto = cat.proto
         val n = NetKind.of(ctx)
         val store = EndpointStore.of(ctx)
+        if (o.exitOn) {
+            // the handshake goes through the config, so what this line lets through says nothing: no probe, no scan
+            lastWalk = null
+            return exitPeers(cat, store.selected(cat, n), remembered(ctx, cat), store.list(cat, n), account(ctx, file)?.endpoint)
+                .also { Engine.note("kanki peers: ${it.size} for the handshake through the country's config, not probed") }
+        }
         val picked = if (fromReserve) null else store.selected(cat, n)
         val out = LinkedHashSet<String>()
         picked?.let { out += it }
@@ -444,7 +467,7 @@ object Kanki {
             if (order.isEmpty()) {
                 // nothing saved for this list: the account's own gateway and the pool's first addresses, at once
                 val targets = instantTargets(cat, account(ctx, file)?.endpoint)
-                val rtt = Failover.probeLive(ctx, proto, file, targets, disguise)
+                val rtt = Failover.probeLive(ctx, proto, file, targets, disguise, enough = FIRST_ENOUGH)
                 out += rtt.entries.sortedBy { it.value }.map { it.key }.take(Failover.TO_CORE)
                 Engine.note("kanki peers: ${cat.tag} empty list, instant test: ${rtt.size} of ${targets.size} answered")
             }
@@ -463,6 +486,17 @@ object Kanki {
         lastWalk = Walk(peers, cat, tried, scanned, picked)
         return peers
     }
+
+    /** A first connect waits for this many gateways, not for the whole test or scan. */
+    const val FIRST_ENOUGH = 3
+
+    /**
+     * The gateways of a connection through a country's config (pure, tested): the one picked by hand, the
+     * last that worked, the best three saved, then the account's own and the first ones of its pool on 443.
+     */
+    fun exitPeers(c: Category, picked: String?, last: String?, top: List<WgScan.Hit>, own: String?): List<String> =
+        (listOfNotNull(picked, last) + Scanner.rank(top).take(3).map { it.endpoint } + instantTargets(c, own).filter { it.endsWith(":443") })
+            .filter { it == picked || c.allows(it) }.distinct().take(6)
 
     /** The main ports of an instant test: WireGuard's that answer most often, MASQUE's seven. */
     val INSTANT_WG_PORTS = listOf(2408, 500, 1701, 4500, 1387, 3854, 7156)
@@ -539,7 +573,7 @@ object Kanki {
         val kind = c.proto.key
         val req = JSONObject().put("kind", kind).put("accounts", dir(ctx).absolutePath).put("account", file)
             .put("mode", if (o.iran) "thorough" else "balanced")
-            .put("budget", if (o.iran) 18 else 10).put("keep", 6)
+            .put("budget", if (o.iran) 18 else 10).put("keep", 6).put("enough", FIRST_ENOUGH)
         // the core scans only this list's own pool (never MASQUE's range for WireGuard, nor another route's)
         val ranges = EndpointStore.of(ctx).ranges(c)
         val pools = EndpointPools.pools(c.route, c.proto).filter { it.cidr in ranges }
@@ -583,6 +617,8 @@ object Kanki {
         val visible: Boolean = false, val stoppable: Boolean = false,
         /** MASQUE: end the batch once this many targets in a row gave no answer (0: ask every one) */
         val giveUp: Int = 0,
+        /** end soon after this many answered (0: ask every one) */
+        val enough: Int = 0,
     )
 
     /**
@@ -615,6 +651,7 @@ object Kanki {
             .put("budget", budget).put("rate", rate).put("adaptive", pace.adaptive)
         if (pace.concurrency > 0) req.put("concurrency", pace.concurrency)
         if (pace.giveUp > 0) req.put("give_up", pace.giveUp)
+        if (pace.enough > 0) req.put("enough", pace.enough)
         if (!pace.visible) req.put("quiet", true).put("stoppable", pace.stoppable)
         awg?.let { req.put("awg", it) }
         return req

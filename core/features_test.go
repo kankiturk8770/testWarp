@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -377,5 +378,24 @@ func TestAccessCookieTakenBack(t *testing.T) {
 	}
 	if tok, err := TeamTokenFromService(context.Background(), "t", "id", "s"); err == nil {
 		t.Fatalf("an ended session gave the token %q", tok)
+	}
+}
+
+// The report the user copies names neither the config's server nor its sni, whatever failed.
+func TestHelperErrorsHideTheServer(t *testing.T) {
+	h := &Helper{Kind: "vless", Net: "ws", Sec: "tls", Host: "my.server.example", SNI: "front.example", HostHdr: "cdn.example"}
+	cert := &x509.Certificate{DNSNames: []string{"real-name.example"}}
+	for _, err := range []error{
+		fmt.Errorf("tls: %w", x509.HostnameError{Certificate: cert, Host: "front.example"}),
+		&net.DNSError{Err: "no such host", Name: "my.server.example"},
+		&net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.IPv4(203, 0, 113, 9), Port: 443}, Err: errors.New("i/o timeout")},
+		errors.New("odd answer of cdn.example for front.example at my.server.example"),
+	} {
+		msg := helperErr(h, err).Error()
+		for _, secret := range []string{"my.server", "front.example", "cdn.example", "real-name", "203.0.113.9"} {
+			if strings.Contains(msg, secret) {
+				t.Errorf("%q shows %s", msg, secret)
+			}
+		}
 	}
 }

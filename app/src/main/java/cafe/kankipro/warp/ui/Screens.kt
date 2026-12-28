@@ -81,6 +81,9 @@ import cafe.kankipro.warp.core.Colos
 import cafe.kankipro.warp.core.ConnState
 import cafe.kankipro.warp.core.Category
 import cafe.kankipro.warp.core.Engine
+import cafe.kankipro.warp.core.Err
+import cafe.kankipro.warp.core.ExitConfigs
+import cafe.kankipro.warp.core.ExitStore
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Phase
@@ -184,6 +187,12 @@ internal fun Status(s: ConnState, options: Options, lists: IpTest.State) {
                         color = K.champagne, maxLines = 1)
                 }
             }
+            // «کشور دلخواه»: whether the config is off now (green) or still carries the traffic (amber)
+            s.exit?.takeIf { it.how.isNotBlank() }?.let { e ->
+                Spacer(Modifier.height(6.dp))
+                Text(e.how, style = T.small.copy(fontSize = 11.sp), color = if (e.path == "direct") K.ok else K.warn,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         Phase.CONNECTING, Phase.STOPPING -> {
             Text(if (s.phase == Phase.STOPPING) "در حال قطع" else "در حال اتصال", style = T.big.copy(fontSize = 22.sp), color = K.champagne)
@@ -197,6 +206,10 @@ internal fun Status(s: ConnState, options: Options, lists: IpTest.State) {
             Text("وصل نشد", style = T.big.copy(fontSize = 22.sp), color = K.ember)
             Text(s.error.orEmpty(), style = T.strong.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr), color = K.ember,
                 textAlign = TextAlign.Center, maxLines = 1)
+            Err.hint(s.errCode)?.let {
+                Spacer(Modifier.height(2.dp))
+                Text(it, style = T.small.copy(fontSize = 11.sp), color = K.rose, textAlign = TextAlign.Center, maxLines = 2)
+            }
         }
         Phase.IDLE -> {
             Text("آماده", style = T.big.copy(fontSize = 22.sp), color = K.champagne)
@@ -205,7 +218,11 @@ internal fun Status(s: ConnState, options: Options, lists: IpTest.State) {
             val ep = lists.chosen(cat)
             val top = lists.of(cat).firstOrNull { it.endpoint == ep }
             val custom = lists.customOf(cat).firstOrNull { it.endpoint == ep }
+            val exits by ExitConfigs.state.collectAsState()
+            val exit = exits.list.firstOrNull { it.id == options.exitId }?.takeIf { options.exitOn }
             val line = when {
+                exit != null -> ltr(options.transport.short + if (options.zRoute) " · Z-Core" else "") + " · از " +
+                    listOfNotNull(flag(exit.cc), ExitStore.labels(exits.list)[exit.id]).joinToString(" ")
                 options.iran && !options.zRoute -> ltr("Iran · M-H2 → AWG → Gool")
                 custom != null -> custom.name.ifBlank { ltr(custom.endpoint) } + "  ·  " + ltr(custom.endpoint)
                 lists.selected[cat] != null && top != null -> destination(top.colo, top.pingMs.takeIf { !top.unmeasured })

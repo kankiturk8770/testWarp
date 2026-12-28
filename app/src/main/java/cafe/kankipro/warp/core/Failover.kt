@@ -68,9 +68,11 @@ object Failover {
      * not end a connection's probes.
      */
     suspend fun probeLive(ctx: Context, proto: Proto, file: String, endpoints: List<String>, awg: JSONObject? = null,
-                          timeoutMs: Int = liveTimeout(proto)): Map<String, Int> {
+                          timeoutMs: Int = liveTimeout(proto),
+                          /** end soon after this many answered (0: wait for all, so the silent ones are really silent) */
+                          enough: Int = 0): Map<String, Int> {
         if (endpoints.isEmpty()) return emptyMap()
-        val pace = Kanki.Pace(timeoutMs, rate = Scanner.MAX_RATE_PER_S, concurrency = endpoints.size)
+        val pace = Kanki.Pace(timeoutMs, rate = Scanner.MAX_RATE_PER_S, concurrency = endpoints.size, enough = enough)
         return runInterruptible(Dispatchers.IO) { Kanki.batch(ctx, proto.key, file, endpoints, pace, awg).hits }
     }
 }

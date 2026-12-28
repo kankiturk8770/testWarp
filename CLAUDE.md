@@ -37,11 +37,21 @@
 | `game (kanki): verified …` | گیمر روی هسته‌ی ما وصل شد | — |
 | `scan: … (kanki)` | شهرسنجی اسکن گیمر با `kanki_probe` | `core/scan.go` `ProbeThrough` |
 | خطای فارسی کوتاه روی صفحه | از `core/errors_fa.go` | متن انگلیسی کامل در گزارش است |
+| `kanki {… "helper":{"mode":…,"config":"***"}}` | «کشور دلخواه» روشن است | `core/handoff.go` |
+| `own country: packets go directly…` | انتقال گرفت، کانفیگ خاموش است | — |
+| `ERR HANDOFF_FAILED` | خط کاربر به مرکز دیگری می‌رسد یا UDP بسته است | «خودکار»/«کل مسیر»؛ `move` در `handoff.go` |
+| `ERR HELPER_FAILED` / `HELPER_NO_CLOUDFLARE` | سرور کانفیگ جواب نداد / به WARP راه ندارد | `helper_dial.go` / کانفیگ Worker است |
 چیزهای مشکوک برای چک: پینگ گیمر حالا از راه پورت SOCKS هسته اندازه گرفته می‌شود (نه DNS)؛ اگر عدد عجیب بود ← `Probe.traceOnce`.
 تنظیمات تازه‌ای که شاید اتصال را خراب کنند (اول خاموش کن): پروکسی بیرونی، کشور خروج، «همین پوشش برای ساخت اکانت»، DoH.
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-28 — نسخه‌ی 0.21.0 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.20.1): خواسته‌ی صاحب پروژه: قابلیت‌های Aether 2.5.0، و `--handshake-via` **بی Psiphon** با کانفیگ خود کاربر برای هر کشور.
+  Go: `helper*.go` (`ParseHelper`؛ پروتکل‌ها از روی توضیح عمومی نوشته شد، نه از Xray/sing-box)، `handoff.go` (`helperPlan`: H2 داخل کانفیگ ← دست‌دادن QUIC ← `move` به سوکت مستقیم)، `helper_check.go` (`kanki_helper`، در `bridge.c` اختیاری)،
+  `opener.go` (STUN)، `flow.go` (چرخش SNI، حافظه در `memory.json` `flows`)، `nat64.go` (Gool)، `ScanReq.enough`، `innerWait`. `Status`: `stage`، `path` (`direct`/`helper`)، `helper_colo`، `nat64`.
+  Kotlin: `ExitConfig.kt` (`ExitStore` رمزشده، `ExitConfigs`، `ExitMode`، `Nat64`، `ExitLine`)، `ui/ExitCountry.kt`، `Options.exitOn`/`withExit`/`withTransport`، `Kanki.exitPeers` (بی پروب)، `Kanki.forLog` (متن کانفیگ هرگز در گزارش نیاید)، `Err.hint`.
+  **دانستنی:** انتقال فقط وقتی کانفیگ و خط به یک colo برسند؛ کانفیگ پشت کلادفلر (Worker) به WARP راه ندارد. Go 1.27.5 در `x/net/http2` کرش می‌کند ← `GOTOOLCHAIN=go1.26.3` (همان `go.mod`).
+  تست انواع کانفیگ: `KANKI_XRAY=<xray> go test -run Xray`. عمداً نه: `199.x` در استخرها، روتینگ Tor/Psiphon (نداریم). **روی گوشی و با WARP واقعی هنوز نه.**
 - 2026-12-06 — نسخه‌ی 0.20.1 (همان برنچ `ccr-e5ed97ee-a03gy4`): `hopTrace` (`hopBudget` ۶s، `hopTry` ۴s)، `Status.Warp`، `ScanReq.give_up`؛ MASQUE هیچ پورتی را با کشف پورت حذف نمی‌کند
   (`EndpointPools.scanParts`، `H3_HEAD_TAILS` ۱۶، `H3_GIVE_UP` ۶۰)، `Scanner.masqueStage2Rate` (≤ ۱۲)، `Kanki.persian` ← `Gool`/`MiM`/`M-H3`/`M-H2`، `Category.tag` فقط برای لاگ (**کلیدهای ذخیره عوض نشود**)،
   `✓ connected: …`. UI: `StatsBar` به‌جای `InfoGrid`، `PORTAL` ۱۸۸ ثابت، «تست پینگ» فقط در شیت، `SHEET_HEIGHT` ۰.۶۸ با ×، Bidi (منوی ⋮، فرمت ZIP، DNS دلخواه، خط‌های گزارش با FSI). **به `AwgMemory` دست نزن** (Lite در اکانت شخصی عمدی است). روی گوشی هنوز نه.

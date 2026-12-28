@@ -23,11 +23,30 @@ data class Err(val code: String, val detail: String) {
         const val SCAN_LOSSY = "SCAN_LOSSY"
         const val NOT_IN_POOL = "NOT_IN_POOL"
         const val VPN_DENIED = "VPN_DENIED"
+        /** «کشور دلخواه»: the config is not readable; its server is behind Cloudflare; it does not answer; the
+         *  connection did not move to the user's own line; the config saved here is gone; no NAT64 gateway. */
+        const val HELPER_BAD_CONFIG = "HELPER_BAD_CONFIG"
+        const val HELPER_NO_CLOUDFLARE = "HELPER_NO_CLOUDFLARE"
+        const val HELPER_FAILED = "HELPER_FAILED"
+        const val HANDOFF_FAILED = "HANDOFF_FAILED"
+        const val EXIT_LOST = "EXIT_LOST"
+        const val NAT64_FAILED = "NAT64_FAILED"
         const val CORE_ERROR = "CORE_ERROR"
         /** Our core caught a panic of its own (the whole Go stack is in the log). */
         const val CORE_PANIC = "CORE_PANIC"
         /** The app itself threw (the whole Kotlin stack is in the log); nothing was closed. */
         const val APP_ERROR = "APP_ERROR"
+
+        /** What to do about [code], in one line under it; null when the code says enough. */
+        fun hint(code: String?): String? = when (code) {
+            HELPER_BAD_CONFIG -> "کانفیگ خوانده نشد؛ دوباره کامل کپی‌اش کن"
+            HELPER_NO_CLOUDFLARE -> "سرور این کانفیگ به WARP راه ندارد (پشت کلادفلر یا Worker است)"
+            HELPER_FAILED -> "سرور کانفیگ جواب نداد"
+            HANDOFF_FAILED -> "روی خط خودت نگرفت؛ روش «خودکار» یا «کل مسیر» را بزن"
+            EXIT_LOST -> "کانفیگ این کشور پیدا نشد؛ دوباره اضافه‌اش کن"
+            NAT64_FAILED -> "دروازه‌ی NAT64 این کشور جواب نداد؛ یکی دیگر را بزن"
+            else -> null
+        }
 
         /** What our core said: its own code when it gave one, else [fallback]. */
         fun fromCore(code: String?, english: String?, fallback: String = CORE_ERROR): Err =

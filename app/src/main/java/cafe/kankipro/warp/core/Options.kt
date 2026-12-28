@@ -45,12 +45,25 @@ enum class TlsPrint(val title: String, val value: String) {
     CHROME("Chrome", "chrome"), FIREFOX("Firefox", "firefox"), SAFARI("Safari", "safari"), RANDOM("تصادفی", "random"), GO("ساده (Go)", "go"),
 }
 
-/** The name the MASQUE handshakes show in their ClientHello («sni»). */
+/**
+ * The name the MASQUE handshakes show in their ClientHello («sni»). «خودکار»: www.cloudflare.com first, and
+ * every fourth try another of Cloudflare's own names; the one that passes is remembered (our core, flow.go).
+ */
 enum class Sni(val title: String, val value: String?) {
-    CLOUDFLARE("www.cloudflare.com", null),
+    CLOUDFLARE("خودکار", null),
+    WWW("www.cloudflare.com", "www.cloudflare.com"),
+    CDNJS("cdnjs.cloudflare.com", "cdnjs.cloudflare.com"),
+    IMAGES("imagedelivery.net", "imagedelivery.net"),
+    INSIGHTS("static.cloudflareinsights.com", "static.cloudflareinsights.com"),
     WARP("مثل اپ WARP", "consumer-masque.cloudflareclient.com"),
     PROXY("پروکسی WARP", "consumer-masque-proxy.cloudflareclient.com"),
 }
+
+/**
+ * What opens the UDP flow of HTTP/3: a STUN question, as a voice or video call does (some networks cut a
+ * UDP flow they do not know after some 15 packets), or nothing. «خودکار»: STUN, and now and then without it.
+ */
+enum class Opener(val title: String, val value: String) { AUTO("خودکار", "auto"), STUN("STUN", "stun"), OFF("خاموش", "off") }
 
 /** How many Amnezia junk packets go before each handshake (a scan's probe too), and their size. */
 enum class Junk(val title: String, val jc: Int, val jmin: Int, val jmax: Int) {
@@ -108,7 +121,25 @@ data class Options(
     val proxy: String = "",
     /** the API's handshake cut and hidden (ECH) like the tunnel's */
     val apiShield: Boolean = false,
+    /** what opens HTTP/3's UDP flow */
+    val opener: Opener = Opener.AUTO,
+    // ---- «کشور دلخواه»
+    /** the config (ExitStore) the first handshake goes through; empty = none */
+    val exitId: String = "",
+    val exitMode: ExitMode = ExitMode.HANDSHAKE,
+    /** Gool's exit country by a public NAT64 gateway */
+    val nat64: Nat64 = Nat64.OFF,
 ) {
+    /** This connection starts through the user's config of a country (only MASQUE can: WireGuard's handshake repeats). */
+    val exitOn: Boolean get() = exitId.isNotBlank() && transport in EXIT_TRANSPORTS
+
+    /** The protocol [t] picked on its key: one that cannot use a country's config turns «کشور دلخواه» off. */
+    fun withTransport(t: Transport): Options = copy(transport = t, exitId = if (t in EXIT_TRANSPORTS) exitId else "")
+
+    /** The country's config [id] picked (empty: none); from AWG, WG or M-H2 the protocol becomes M-H3. */
+    fun withExit(id: String): Options =
+        copy(exitId = id, transport = if (id.isBlank() || transport in EXIT_TRANSPORTS) transport else Transport.MASQUE_H3)
+
     /**
      * The MTU our core's tunnel uses for [t]: the user's own when set, else 1280. Inside two layers
      * (Gool, Masque 2X) the inner tunnel is always 1180, so its packets fit whole in the outer
@@ -143,6 +174,7 @@ data class Options(
         .put("junk", junk.name).put("v", VERSION)
         .put("fragMode", fragMode.name).put("tlsPrint", tlsPrint.name).put("doh", doh).put("exitAllow", exitAllow)
         .put("proxy", proxy).put("apiShield", apiShield)
+        .put("opener", opener.name).put("exitId", exitId).put("exitMode", exitMode.name).put("nat64", nat64.name)
         .toString()
 
     companion object {
@@ -178,6 +210,10 @@ data class Options(
                     exitAllow = j.optString("exitAllow", ""),
                     proxy = j.optString("proxy", ""),
                     apiShield = j.optBoolean("apiShield", false),
+                    opener = Opener.entries.firstOrNull { it.name == j.optString("opener") } ?: Opener.AUTO,
+                    exitId = j.optString("exitId", ""),
+                    exitMode = ExitMode.of(j.optString("exitMode")),
+                    nat64 = Nat64.entries.firstOrNull { it.name == j.optString("nat64") } ?: Nat64.OFF,
                 )
             } catch (_: Exception) {
                 Options()
@@ -200,6 +236,9 @@ data class Options(
         /** What has a Zero Trust route: WireGuard (162.159.193.0/24) and MASQUE over QUIC and over TLS (162.159.197.0/24). */
         val Z_TRANSPORTS = setOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H3, Transport.MASQUE_H2)
 
+        /** What can start through a country's config: QUIC moves from it to the user's own line. */
+        val EXIT_TRANSPORTS = setOf(Transport.MASQUE_H3, Transport.GOOL, Transport.MIM)
+
         /** Order tried after the user's choice: what survives a hostile network first. */
         val RANKING = listOf(
             Transport.AMNEZIA, Transport.MASQUE_H2, Transport.WIREGUARD, Transport.GOOL, Transport.MASQUE_H3, Transport.MIM
@@ -214,6 +253,8 @@ data class Options(
          * has its own order. The Zero Trust route is never left for the personal account: Z-Core is one try.
          */
         fun chain(options: Options, remembered: Transport?, limit: Int = 3): List<Options> {
+            // a country asked for: that one or an error, never another way out quietly
+            if (options.exitOn) return listOf(options.copy(fragment = options.fragment || options.iran))
             if (options.zRoute) return listOf(options)
             if (options.iran) return IRAN.map { options.copy(transport = it, fragment = true, z = false) }
             if (!options.autoFallback) return listOf(options)
