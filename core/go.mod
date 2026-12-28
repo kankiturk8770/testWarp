@@ -19,6 +19,7 @@ require (
 	github.com/dunglas/httpsfv v1.0.2 // indirect
 	github.com/google/btree v1.1.3 // indirect
 	github.com/klauspost/compress v1.17.4 // indirect
+	github.com/klauspost/cpuid/v2 v2.0.9 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/tevino/abool v1.2.0 // indirect
 	go.uber.org/atomic v1.11.0 // indirect
@@ -26,6 +27,7 @@ require (
 	golang.org/x/text v0.40.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
+	lukechampine.com/blake3 v1.4.1 // indirect
 )
 
 replace github.com/amnezia-vpn/amneziawg-go => ./third_party/amneziawg-go

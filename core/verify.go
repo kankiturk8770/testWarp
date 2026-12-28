@@ -178,6 +178,14 @@ var errExit = errors.New("exit location not allowed")
 type memory struct {
 	Last   map[string]memLast  `json:"last"`
 	Levels map[string]memLevel `json:"levels"`
+	// per kind of tunnel, how a flow must look to pass here when the usual look did not
+	Flows map[string]memFlow `json:"flows,omitempty"`
+}
+
+type memFlow struct {
+	SNI    string `json:"sni,omitempty"`
+	Opener string `json:"opener,omitempty"`
+	At     int64  `json:"at"`
 }
 
 type memLast struct {
@@ -212,6 +220,9 @@ func loadMemoryLocked(dir string) memory {
 	}
 	if m.Levels == nil {
 		m.Levels = map[string]memLevel{}
+	}
+	if m.Flows == nil {
+		m.Flows = map[string]memFlow{}
 	}
 	return m
 }

@@ -95,7 +95,7 @@ jobs:
           # every export the bridge loads is in our core, and every JNI name Native.kt declares is in the bridge
           tmp=$(mktemp -d) && unzip -q -o "$apk" "lib/$ABI/libkanki.so" "lib/$ABI/libkwarp.so" -d "$tmp"
           nmx=$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-nm | head -1)
-          for sym in kanki_version kanki_start kanki_status kanki_log kanki_register kanki_stop kanki_free kanki_scan kanki_scan_cancel kanki_import kanki_probe kanki_crash_file; do
+          for sym in kanki_version kanki_start kanki_status kanki_log kanki_register kanki_stop kanki_free kanki_scan kanki_scan_cancel kanki_import kanki_probe kanki_crash_file kanki_helper; do
             "$nmx" -D --defined-only "$tmp/lib/$ABI/libkanki.so" | grep -qw "$sym" || { echo "::error::libkanki.so has no $sym"; exit 1; }
           done
           for fn in $(grep -oE 'external fun [a-zA-Z]+' app/src/main/java/cafe/kankipro/warp/core/Native.kt | awk '{print $3}'); do

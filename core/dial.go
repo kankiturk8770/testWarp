@@ -3,6 +3,7 @@ package core
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -23,6 +24,8 @@ type Outbound struct {
 	Proxy string `json:"proxy,omitempty"`
 	// v4, v6 or both (default)
 	IP string `json:"ip,omitempty"`
+	// Dial, when set, makes every TCP connection (from the user's helper: helper_dial.go)
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error) `json:"-"`
 }
 
 // allows says whether an address's family may be used.
@@ -150,6 +153,18 @@ func happyEyeballs(ctx context.Context, addrs []netip.AddrPort, dial func(contex
 // dialTCP connects to one of addrs (Happy Eyeballs), through the upstream proxy when set.
 func dialTCP(ctx context.Context, addrs []netip.AddrPort) (net.Conn, error) {
 	o := outboundOf(ctx)
+	if o.Dial != nil {
+		// the helper has its own families: v4 first, which every one has
+		var last error = errors.New("no address to connect to")
+		for _, a := range addrs {
+			c, err := o.Dial(ctx, "tcp", a.String())
+			if err == nil {
+				return c, nil
+			}
+			last = err
+		}
+		return nil, last
+	}
 	addrs = interleave(o.filter(addrs))
 	if len(addrs) == 0 {
 		return nil, fmt.Errorf("no address of the allowed family (%s)", o.IP)
@@ -165,6 +180,9 @@ func dialHostTCP(ctx context.Context, host string, port uint16) (net.Conn, error
 		return dialTCP(ctx, []netip.AddrPort{netip.AddrPortFrom(ip.Unmap(), port)})
 	}
 	o := outboundOf(ctx)
+	if o.Dial != nil {
+		return o.Dial(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	}
 	if o.Proxy != "" {
 		// the proxy resolves the name; our resolver may be the one that is poisoned
 		return dialOne(ctx, o, net.JoinHostPort(host, strconv.Itoa(int(port))))
@@ -205,7 +223,16 @@ func dialOne(ctx context.Context, o Outbound, addr string) (net.Conn, error) {
 	switch u.Scheme {
 	case "socks5", "socks5h", "socks":
 		err = socksConnect(c, u, addr)
-	case "http", "https":
+	case "https":
+		// TLS to the proxy itself first (before 0.21.0 the password went out in the clear)
+		var tc net.Conn
+		if tc, _, err = tlsClient(ctx, c, &tls.Config{ServerName: u.Hostname(), NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS12}, nil, nil); err != nil {
+			err = fmt.Errorf("upstream proxy tls: %w", err)
+			break
+		}
+		c = tc
+		err = httpConnect(c, u, addr)
+	case "http":
 		err = httpConnect(c, u, addr)
 	default:
 		err = fmt.Errorf("proxy scheme %q not supported (socks5 or http)", u.Scheme)

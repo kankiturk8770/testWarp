@@ -35,6 +35,14 @@ func CodeOf(msg string) string {
 	switch {
 	case msg == "":
 		return ""
+	case strings.HasPrefix(m, "helper config:"):
+		return "HELPER_BAD_CONFIG"
+	case has("a worker config?"):
+		return "HELPER_NO_CLOUDFLARE"
+	case strings.HasPrefix(m, "helper "):
+		return "HELPER_FAILED"
+	case strings.HasPrefix(m, "handoff: "):
+		return "HANDOFF_FAILED"
 	case has("zero trust team_not_found"):
 		return CodeTeamNotFound
 	case has("zero trust team_auth_rejected"):

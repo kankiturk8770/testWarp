@@ -123,6 +123,7 @@ typedef void (*fn_k_free)(char *);
 static void *kanki;
 static fn_k_str k_version, k_status, k_log;
 static fn_k_arg k_start, k_register, k_scan, k_import, k_probe;
+static fn_k_arg k_helper; /* optional: a core without it still loads */
 static fn_k_arg k_crash_file;     /* optional: a core without it still loads */
 static fn_k_str k_scan_progress;  /* optional, as above */
 static fn_k_void k_stop, k_scan_cancel;
@@ -165,6 +166,7 @@ static int load_kanki(void) {
     KSYM(k_probe, fn_k_arg, "kanki_probe");
     k_crash_file = (fn_k_arg) dlsym(kanki, "kanki_crash_file");
     k_scan_progress = (fn_k_str) dlsym(kanki, "kanki_scan_progress");
+    k_helper = (fn_k_arg) dlsym(kanki, "kanki_helper");
     kanki_error[0] = 0;
     pthread_mutex_unlock(&kanki_lock);
     return 1;
@@ -277,6 +279,11 @@ JNIEXPORT jstring JNICALL FN(kankiImport)(JNIEnv *env, jclass c, jstring req) {
 JNIEXPORT jstring JNICALL FN(kankiProbe)(JNIEnv *env, jclass c, jstring req) {
     if (!load_kanki()) return (*env)->NewStringUTF(env, "{\"ok\":false,\"error\":\"kanki not loaded\"}");
     return kcall(env, k_probe, req);
+}
+
+JNIEXPORT jstring JNICALL FN(kankiHelper)(JNIEnv *env, jclass c, jstring req) {
+    if (!load_kanki() || k_helper == NULL) return NULL;
+    return kcall(env, k_helper, req);
 }
 
 /* Where the Go runtime writes a crash it cannot recover from; null when this core cannot. */

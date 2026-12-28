@@ -52,6 +52,16 @@ type MasqueOpts struct {
 	// PacketSize, when set, is the QUIC packet size from the first packet on: the outer hop
 	// of MASQUE-in-MASQUE must carry the inner hop's 1200-byte handshake packets whole.
 	PacketSize uint16
+	// Opener: the UDP flow opens like a call (opener.go): auto, stun or off; Try counts the
+	// attempts, for auto
+	Opener string
+	Try    int
+	// Trial: SNI was picked by the session for this attempt (flow.go), not by the user
+	Trial bool
+	// Helper, when set, chooses the exit's country by where the handshake comes from (handoff.go)
+	Helper *helperPlan
+	// Conn, when set, is the socket HTTP/3 runs on (the handoff's); this dial closes it
+	Conn net.PacketConn
 }
 
 // masqueTunnel is one open CONNECT-IP session.
@@ -61,6 +71,10 @@ type masqueTunnel struct {
 	maxPkt int
 	stop   chan struct{}
 	once   sync.Once
+	// with a helper: the gateway and kind it really uses (when not the ones asked for), and
+	// whether packets go «direct» or through the «helper»
+	peer         netip.AddrPort
+	detail, path string
 }
 
 func (t *masqueTunnel) Close() {
@@ -142,12 +156,15 @@ func deviceCert(key *ecdsa.PrivateKey) ([]byte, error) {
 // the session's: an HTTP/2 tunnel lives as long as the request made with it. A SNI the user
 // picked that the path refuses is tried once more with the default one.
 func dialMasque(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts, wait time.Duration) (*masqueTunnel, error) {
+	if o.Helper != nil {
+		return o.Helper.dial(ctx, acc, peer, o, wait)
+	}
 	t, err := dialMasqueOnce(ctx, acc, peer, o, wait)
 	if err == nil || ctx.Err() != nil || errors.Is(err, errWrongKey) || errors.Is(err, errUnknownDevice) {
 		return t, err
 	}
 	def := defaultSNIFor(acc)
-	if o.SNI != "" && o.SNI != def {
+	if o.SNI != "" && o.SNI != def && !o.Trial {
 		logf("masque: SNI %s did not pass (%s); again with %s", o.SNI, shortErr(err), def)
 		o.SNI = def
 		if t, err2 := dialMasqueOnce(ctx, acc, peer, o, wait); err2 == nil {
@@ -158,11 +175,25 @@ func dialMasque(ctx context.Context, acc *Account, peer netip.AddrPort, o Masque
 }
 
 func dialMasqueOnce(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts, wait time.Duration) (*masqueTunnel, error) {
-	if o.H2 {
-		return dialMasqueH2(ctx, acc, peer, o, wait)
+	if !o.H2 {
+		return dialMasqueH3(ctx, acc, peer, o, wait)
 	}
-	return dialMasqueH3(ctx, acc, peer, o, wait)
+	// Behind one address are many machines, and not all of them carry tunnels at every moment: a
+	// 400 or a web front's certificate may be another machine's answer on the next connection.
+	deadline := time.Now().Add(wait)
+	for try := 1; ; try++ {
+		t, err := dialMasqueH2(ctx, acc, peer, o, time.Until(deadline))
+		if err == nil || try >= h2SameGateway || ctx.Err() != nil || time.Until(deadline) < time.Second ||
+			!(errors.Is(err, errWrongKey) || errors.Is(err, errBadRequest)) {
+			return t, err
+		}
+		logf("masque h2: %s: %s; the same gateway once more (%d)", peer, shortErr(err), try)
+	}
 }
+
+// h2SameGateway is how many connections one HTTP/2 gateway gets when its answers are not a
+// gateway's.
+const h2SameGateway = 4
 
 // The QUIC Initial size Chrome sends; quic-go's own is 1280.
 const chromeInitial = 1250
@@ -185,28 +216,27 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 	t := &masqueTunnel{maxPkt: 1280, stop: make(chan struct{})}
 	t.close = append(t.close, func() { close(t.stop) })
 	var pc net.PacketConn
-	if o.Via != nil {
+	if o.Conn != nil {
+		pc = o.Conn
+	} else if o.Via != nil {
 		u, err := o.Via.ListenUDP(peer.Addr().Is6())
 		if err != nil {
 			return nil, err
 		}
 		pc = u
 	} else {
-		network := "udp4"
-		if peer.Addr().Is6() {
-			network = "udp6"
-		}
-		u, err := net.ListenUDP(network, nil)
+		u, err := listenDirect(peer.Addr().Is6(), openerOn(o.Opener, o.Try))
 		if err != nil {
 			return nil, err
 		}
-		_ = u.SetReadBuffer(udpBuffer())
-		_ = u.SetWriteBuffer(udpBuffer())
 		pc = u
 	}
 	t.close = append(t.close, func() { _ = pc.Close() })
 	raddr := net.UDPAddrFromAddrPort(peer)
 	junk := NoizeOf(o.Noize)
+	if oc, ok := pc.(*openerConn); ok {
+		oc.before(raddr) // the flow opens like a call, before any junk
+	}
 	if !junk.before(dctx, pc, raddr, true) {
 		t.Close()
 		return nil, dctx.Err()
@@ -306,6 +336,9 @@ func timedRequest(ctx context.Context, t *masqueTunnel, wait time.Duration,
 	}
 	if err != nil {
 		t.Close()
+		if rsp != nil && rsp.StatusCode == http.StatusBadRequest {
+			return nil, nil, errBadRequest
+		}
 		return nil, nil, explainTLS(err)
 	}
 	if rsp.StatusCode != http.StatusOK {
@@ -418,6 +451,7 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 
 var (
 	errWrongKey      = errors.New("gateway key does not match the account's: not a Cloudflare gateway")
+	errBadRequest    = errors.New("gateway refused the tunnel: 400 Bad Request")
 	errUnknownDevice = errors.New("gateway does not know this device key (account needs re-registering)")
 )
 

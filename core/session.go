@@ -69,6 +69,10 @@ type Config struct {
 	Reconnect int `json:"reconnect,omitempty"`
 	// where the traffic may leave Cloudflare
 	Exit *ExitRule `json:"exit,omitempty"`
+	// the exit's country chosen with a server of the user's own (MASQUE hops only)
+	Helper *HelperCfg `json:"helper,omitempty"`
+	// the UDP flow of HTTP/3 opens like a call: auto (default), stun or off
+	Opener string `json:"opener,omitempty"`
 	// start with what worked last time on this phone (default on)
 	Remember *bool `json:"remember,omitempty"`
 	// buffers: auto (default), low, normal, high
@@ -113,6 +117,12 @@ type Status struct {
 	Connects int    `json:"connects"`
 	V4       string `json:"v4,omitempty"`
 	V6       string `json:"v6,omitempty"`
+	// with a helper: what is being done (helper, handshake, moving), then how the packets go
+	// (direct: the helper is off; helper: it carries them), and the Cloudflare site it reaches
+	Stage      string `json:"stage,omitempty"`
+	Path       string `json:"path,omitempty"`
+	HelperColo string `json:"helper_colo,omitempty"`
+	HelperLoc  string `json:"helper_loc,omitempty"`
 }
 
 // Session is one running tunnel.
@@ -132,6 +142,8 @@ type Session struct {
 	httpx net.Listener
 	// what the outer hop of gool / mim is, for the status line
 	outerDetail string
+	// the user's own server that chooses the exit's country, or nil
+	helper *helperPlan
 }
 
 func (s *Session) set(f func(*Status)) {
@@ -147,6 +159,11 @@ func (s *Session) Status() Status {
 	s.mu.Unlock()
 	st.ErrorFa = Persian(st.Error)
 	st.Code = CodeOf(st.Error)
+	if s.helper != nil {
+		if t := s.helper.place.Load(); t != nil {
+			st.HelperColo, st.HelperLoc = t.Colo, t.Loc
+		}
+	}
 	if s.tun != nil {
 		st.Up, st.Down = s.tun.Up.Load(), s.tun.Down.Load()
 	}
@@ -237,6 +254,18 @@ func Start(raw []byte) (*Session, error) {
 	default:
 		return nil, fmt.Errorf("unknown transport %q", cfg.Transport)
 	}
+	var helper *helperPlan
+	if cfg.Helper != nil {
+		if cfg.Transport == "wg" || cfg.Transport == "wiw" {
+			return nil, errors.New("helper config: WireGuard cannot use it (its handshake repeats every two minutes): MASQUE only")
+		}
+		var err error
+		if helper, err = newHelperPlan(cfg.Helper, cfg.Accounts); err != nil {
+			return nil, err
+		}
+		// HTTP/2 is TCP and cannot move to another line: HTTP/3, unless the helper carries it all
+		cfg.H2 = helper.mode == helperAll
+	}
 	var block []netip.Prefix
 	for _, b := range cfg.Block {
 		p, err := parsePrefix(b)
@@ -268,7 +297,11 @@ func Start(raw []byte) (*Session, error) {
 	// how this session reaches the internet travels with its context (never a global another
 	// caller could change under it)
 	ctx, cancel := context.WithCancel(WithNet(context.Background(), Outbound{Proxy: cfg.Proxy, IP: cfg.IP}, apiO))
-	s := &Session{cfg: cfg, ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	s := &Session{cfg: cfg, ctx: ctx, cancel: cancel, done: make(chan struct{}), helper: helper}
+	if helper != nil {
+		helper.note = func(stage string) { s.set(func(x *Status) { x.Stage = stage }) }
+		logf("session: the exit's country comes from the user's config (%s, mode %s)", helper.h.Label(), helper.mode)
+	}
 	s.st = Status{State: "connecting", V4: acc.V4, V6: acc.V6}
 	var dev Device
 	if cfg.TunFd >= 0 {
@@ -420,8 +453,9 @@ func peerList(ctx context.Context, given []string, acc *Account, port uint16) []
 
 func (s *Session) masqueOpts(h2 bool) (MasqueOpts, error) {
 	o := MasqueOpts{H2: h2, SNI: s.cfg.SNI, ECH: s.cfg.ECH, ECHFrom: s.cfg.ECHFrom, QUICv2: s.cfg.QUICv2,
-		Noize: s.cfg.Noize, Print: s.cfg.TLS, Keepalive: time.Duration(s.cfg.Keepalive) * time.Second}
-	if s.cfg.Fragment && h2 {
+		Noize: s.cfg.Noize, Print: s.cfg.TLS, Keepalive: time.Duration(s.cfg.Keepalive) * time.Second,
+		Opener: s.cfg.Opener, Helper: s.helper}
+	if s.cfg.Fragment && (h2 || s.helper != nil) {
 		f, err := ParseFrag(s.cfg.FragSize, s.cfg.FragDelay, s.cfg.FragMode)
 		if err != nil {
 			return o, err
@@ -430,6 +464,9 @@ func (s *Session) masqueOpts(h2 bool) (MasqueOpts, error) {
 	}
 	return o, nil
 }
+
+// accountFile is an account of this session by its file name.
+func (s *Session) accountFile(name string) string { return filepath.Join(s.cfg.Accounts, name) }
 
 // memKey names what is remembered for this session's kind of tunnel.
 func (s *Session) memKey() string {
@@ -585,9 +622,14 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 		kind = "HTTP/2"
 	}
 	ladder := []string{o.Noize}
-	if !o.H2 && o.Via == nil {
+	if !o.H2 && o.Via == nil && o.Helper == nil {
 		ladder = noizeLadder(o.Noize)
 	}
+	if o.Helper != nil {
+		defer o.Helper.Release()
+		label += "(own country) "
+	}
+	flow := s.newFlowPick(o)
 	connected := false
 	start := 0
 	failRounds := 0
@@ -599,6 +641,8 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 		var trace *Trace
 		var live liveHop
 		var errs peerErrors
+		var stop error // an error no other gateway changes
+		noMoves := 0
 		mem := loadMemory(s.cfg.Accounts)
 	search:
 		for i := 0; i < len(peers) && ctx.Err() == nil; i++ {
@@ -608,7 +652,7 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 				steps = append([]string{lv.Level}, without(ladder, lv.Level)...)
 			}
 			for j, lv := range steps {
-				oo := o
+				oo := flow.next(o)
 				oo.Noize = lv
 				w := wait
 				if j > 0 {
@@ -619,6 +663,15 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 				if err != nil {
 					errs.add(peer, err)
 					logf("%smasque %s: %s: %s", label, kind, peer, shortErr(err))
+					if errors.Is(err, errNoMove) {
+						noMoves++
+					}
+					if errors.Is(err, errHelper) || errors.Is(err, errNoMove) {
+						stop = err // the helper itself, or a connection that did not follow (twice is enough)
+						if noMoves != 1 {
+							break search
+						}
+					}
 					if errors.Is(err, errWrongKey) || errors.Is(err, errUnknownDevice) {
 						break // no level changes that
 					}
@@ -649,6 +702,7 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 				t, level, trace = tt, lv, tr
 				start = (start + i) % len(peers)
 				live = liveHop{cancel: tcancel, done: done}
+				flow.won(oo)
 				break search
 			}
 		}
@@ -661,10 +715,20 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 		}
 		if t == nil {
 			failRounds++
+			if o.Helper != nil {
+				o.Helper.Release()
+			}
 			if !connected {
+				if stop != nil {
+					return stop
+				}
 				return fmt.Errorf("no MASQUE gateway answered: %s", errs)
 			}
-			s.set(func(x *Status) { x.State, x.Error = "reconnecting", errs.String() })
+			why := errs.String()
+			if stop != nil {
+				why = stop.Error()
+			}
+			s.set(func(x *Status) { x.State, x.Error = "reconnecting", why })
 			if !waitCtx(ctx, time.Duration(min(failRounds, 6)*s.cfg.Reconnect)*time.Second) {
 				return nil
 			}
@@ -678,7 +742,15 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 				m.Levels[levelKey("masque/"+kind, peer.String())] = memLevel{level, time.Now().Unix()}
 			})
 		}
-		s.tunnelUp(role, peer, "MASQUE "+kind, level, trace)
+		shown, detail := peer, "MASQUE "+kind
+		if t.peer.IsValid() {
+			shown, detail = t.peer, t.detail
+		}
+		if o.Helper != nil {
+			s.set(func(x *Status) { x.Path, x.Stage = t.path, "" })
+		}
+		s.tunnelUp(role, shown, detail, level, trace)
+		upAt := time.Now()
 		kicked := make(chan string, 1)
 		wctx, wcancel := context.WithCancel(ctx)
 		go s.watch(wctx, role, func(r string) {
@@ -701,6 +773,9 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 			start++
 		default:
 			logf("%smasque %s: tunnel via %s dropped: %s", label, kind, peer, shortErr(errOr(err, "closed")))
+		}
+		if time.Since(upAt) < flowShort {
+			flow.lost()
 		}
 		if role != "outer" {
 			s.set(func(x *Status) { x.State = "reconnecting" })

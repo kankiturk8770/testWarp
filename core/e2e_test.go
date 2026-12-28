@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,6 +52,14 @@ func webStack(t *testing.T, ip string) *Stack {
 	if err != nil {
 		t.Fatal(err)
 	}
+	serveWeb(t, st, ip)
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// serveWeb runs the test's web server on ip:80 of a stack.
+func serveWeb(t *testing.T, st *Stack, ip string) {
+	t.Helper()
 	fa, proto := fullAddr(netip.MustParseAddrPort(ip + ":80"))
 	ln, err := gonet.ListenTCP(st.s, fa, proto)
 	if err != nil {
@@ -63,8 +72,7 @@ func webStack(t *testing.T, ip string) *Stack {
 		}
 		fmt.Fprintf(w, "hello %s", r.URL.Path)
 	}))
-	t.Cleanup(func() { ln.Close(); st.Close() })
-	return st
+	t.Cleanup(func() { ln.Close() })
 }
 
 // getViaSocks fetches http://10.9.0.1/<path> through the session's SOCKS listener.
@@ -205,20 +213,27 @@ type masqueServer struct {
 	addr netip.AddrPort
 }
 
+// farRoutes: the newest CONNECT-IP session of each far stack, the one its packets go to (as at the
+// gateway, where a device's new tunnel takes the place of its old one).
+var farRoutes sync.Map
+
 // serveIP moves packets between one CONNECT-IP session and the far stack.
 func serveIP(ip *connectip.Conn, far *Stack) {
-	go func() {
-		buf := make([]byte, 2000)
-		for {
-			n, err := far.ReadPacket(buf)
-			if err != nil {
-				return
+	v, running := farRoutes.LoadOrStore(far, new(atomic.Pointer[connectip.Conn]))
+	route := v.(*atomic.Pointer[connectip.Conn])
+	route.Store(ip)
+	if !running {
+		go func() {
+			buf := make([]byte, 2000)
+			for {
+				n, err := far.ReadPacket(buf)
+				if err != nil {
+					return
+				}
+				_, _ = route.Load().WritePacket(buf[:n])
 			}
-			if _, err := ip.WritePacket(buf[:n]); err != nil {
-				return
-			}
-		}
-	}()
+		}()
+	}
 	for {
 		p, err := ip.ReadPacketZeroCopy(true)
 		if err != nil {
@@ -228,7 +243,25 @@ func serveIP(ip *connectip.Conn, far *Stack) {
 	}
 }
 
+// oneCert, when set, is the certificate every test gateway shows (Cloudflare's all have one key).
+var oneCert *struct {
+	c   tls.Certificate
+	key string
+}
+
+func shareCert(t *testing.T) {
+	c, key := serverCert(t)
+	oneCert = &struct {
+		c   tls.Certificate
+		key string
+	}{c, key}
+	t.Cleanup(func() { oneCert = nil })
+}
+
 func serverCert(t *testing.T) (tls.Certificate, string) {
+	if oneCert != nil {
+		return oneCert.c, oneCert.key
+	}
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tpl := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)

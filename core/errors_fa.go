@@ -9,6 +9,14 @@ func Persian(msg string) string {
 	switch {
 	case msg == "":
 		return ""
+	case strings.HasPrefix(m, "helper config:"):
+		return "این کانفیگ خوانده نشد"
+	case strings.Contains(m, "a worker config?"):
+		return "سرور این کانفیگ به کلادفلر راه ندارد (کانفیگ Worker به درد این کار نمی‌خورد)"
+	case strings.HasPrefix(m, "helper "):
+		return "کانفیگ کشور خروج جواب نداد"
+	case strings.HasPrefix(m, "handoff: "):
+		return "اتصال به خط خودت منتقل نشد؛ کانفیگ کشور نزدیک‌تر یا حالت «خودکار» را بزن"
 	case strings.Contains(m, "not a cloudflare gateway"):
 		return "این آی‌پی دروازه‌ی کلادفلر نیست (کلید جور نیست)"
 	case strings.Contains(m, "does not know this device"):

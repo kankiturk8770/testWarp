@@ -405,6 +405,43 @@ func probeJSON(raw string) string {
 	}
 }
 
+// kanki_helper reads (and, with «probe», tries) a config of the user's for the exit's country.
+//
+//export kanki_helper
+func kanki_helper(req *C.char) *C.char {
+	return C.CString(safely("kanki_helper", func() string { return helperJSON(cStr(req)) }))
+}
+
+// helperJSON is kanki_helper without C.
+func helperJSON(raw string) string {
+	var r struct {
+		Config string `json:"config"`
+		// a MASQUE account's file: the gateways' key is checked against it
+		Account  string `json:"account,omitempty"`
+		Probe    bool   `json:"probe"`
+		TimeoutS int    `json:"timeout_s,omitempty"`
+		Proxy    string `json:"proxy,omitempty"`
+		IP       string `json:"ip,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		return failText(fmt.Errorf("helper request: %w", err))
+	}
+	if r.TimeoutS <= 0 {
+		r.TimeoutS = 25
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.TimeoutS)*time.Second)
+	defer cancel()
+	ctx = core.WithNet(ctx, core.Outbound{Proxy: r.Proxy, IP: r.IP}, core.APIOpts{})
+	rep, err := core.CheckHelper(ctx, r.Config, r.Account, r.Probe)
+	if err != nil {
+		return failText(err)
+	}
+	return replyText(struct {
+		OK bool `json:"ok"`
+		*core.HelperReport
+	}{true, rep})
+}
+
 // kanki_import turns the old core's account files into ours.
 //
 //export kanki_import
