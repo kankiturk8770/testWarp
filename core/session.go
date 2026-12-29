@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,14 +133,13 @@ type Status struct {
 	BadAccount string `json:"bad_account,omitempty"`
 	V4         string `json:"v4,omitempty"`
 	V6         string `json:"v6,omitempty"`
-	// with a helper: what is being done (helper, handshake, moving, inner), then how the packets go
+	// with a helper: what is being done (helper, handshake, moving), then how the packets go
 	// (direct: the helper is off; helper: it carries them), and the Cloudflare site it reaches
 	Stage string `json:"stage,omitempty"`
-	// the way it went (move, under, whole; ways.go), and in «under» the gateway of the HTTP/3 tunnel
-	// that Gateway is reached through
+	// the way it went (move, whole; ways.go)
 	Way        string `json:"way,omitempty"`
-	Outer      string `json:"outer,omitempty"`
 	Path       string `json:"path,omitempty"`
+	HelperOn   bool   `json:"helper_on,omitempty"` // also for a few seconds after a move, until it is proven
 	HelperColo string `json:"helper_colo,omitempty"`
 	HelperLoc  string `json:"helper_loc,omitempty"`
 	// the NAT64 gateway's country in use (Gool)
@@ -529,7 +530,13 @@ func (s *Session) memKey() string {
 	if s.helper == nil {
 		return k
 	}
-	return "country/" + k + map[bool]string{true: "/team", false: ""}[s.team]
+	k = "country/" + k + map[bool]string{true: "/team", false: ""}[s.team]
+	if s.cfg.Transport == "wg" {
+		// what one config's server lets through says nothing of another's
+		sum := sha256.Sum256([]byte(s.cfg.Helper.Config))
+		k += "/" + hex.EncodeToString(sum[:4])
+	}
+	return k
 }
 
 // withMemory puts the gateway that worked last first (unless the user pinned their own).
@@ -572,17 +579,22 @@ func (s *Session) run(dev Device) error {
 	case "masque":
 		return s.mainMasque(dev, s.cfg.H2)
 	case "wg":
-		acc, err := s.account(s.cfg.WgAccount)
-		if err != nil {
-			return err
-		}
-		return s.keepWG(s.ctx, acc, s.withMemory(peerList(s.ctx, s.cfg.Peers, acc, 2408), false), dev, nil, "main", nil)
+		return s.mainWG(dev)
 	}
 	l, err := s.layers()
 	if err != nil {
 		return err
 	}
 	return s.twoLayers(l)
+}
+
+// mainWG is one WireGuard tunnel that carries the phone's packets itself.
+func (s *Session) mainWG(dev Device) error {
+	acc, err := s.account(s.cfg.WgAccount)
+	if err != nil {
+		return err
+	}
+	return s.keepWG(s.ctx, acc, s.withMemory(peerList(s.ctx, s.cfg.Peers, acc, 2408), false), dev, nil, "main", nil)
 }
 
 // mainMasque is one MASQUE tunnel that carries the phone's packets itself.
@@ -757,9 +769,9 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 	failRounds := 0
 	shortMoves, movedWell := 0, false // of tunnels handed over to the own line
 	shortLives := 0                   // in a row, of tunnels that dropped soon after they came up
-	enough := 4                       // connections that did not follow to the own line
+	enough := 6                       // connections that did not follow to the own line
 	if s.more {
-		enough = 2 // another way waits
+		enough = 3 // another way waits
 	}
 	wait := time.Duration(s.cfg.PeerWait) * time.Second
 	for ctx.Err() == nil {
@@ -933,12 +945,9 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 		}
 		if o.Helper != nil {
 			s.set(func(x *Status) {
-				x.Path, x.Stage = t.path, ""
+				x.Path, x.Stage, x.HelperOn = t.path, "", true // until its old way is let go (linger)
 				if t.moved != nil && t.moved.half {
-					x.Path = "both" // until its old way is quiet (linger)
-				}
-				if s.way.name == wayUnder {
-					x.Stage = "inner"
+					x.Path = "both"
 				}
 			})
 		}
@@ -1118,10 +1127,29 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 	if via != nil {
 		// nobody looks inside another tunnel: no disguise there, one attempt per gateway
 		profiles = []wgProfile{{name: "plain"}}
-		if s.way.name == wayUnder {
-			// except the user's own choice of Amnezia, and no other junk of ours
-			profiles, level = wgProfiles(s.cfg.AWG, ""), "wg/in"
+	}
+	// the handshake goes through the user's config, and the data too unless it can leave it (configwg.go)
+	helped := s.helper != nil && via == nil
+	leave := helped && s.helper.mode != helperAll
+	noMoves, shortMoves := 0, 0
+	shake := ctx // of the first round
+	if helped {
+		// the user's choice of Amnezia, and no other junk of ours: nobody on the way sees it as such
+		profiles, level = wgProfiles(s.cfg.AWG, ""), "wg/config"
+		if last := loadMemory(s.cfg.Accounts).Last[s.memKey()]; s.helper.mode == helperAuto && last.Level == wayWhole && time.Since(time.Unix(last.At, 0)) < wayFresh {
+			logf("wireguard: it did not leave this config the last time; all of it goes through it")
+			leave = false
 		}
+		var end context.CancelCauseFunc
+		shake, end = context.WithCancelCause(ctx)
+		asked := make(chan struct{})
+		go func(ctx context.Context) {
+			defer close(asked)
+			if err := carriesUDP(ctx, s.helper.h); errors.Is(err, errNoUDP) {
+				end(err)
+			}
+		}(shake)
+		defer func() { end(nil); <-asked }()
 	}
 	room := func() int { // of the phone's packets inside another tunnel; 0: no limit
 		r := int(s.outerRoom.Load())
@@ -1134,8 +1162,6 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 			return insideWG(r)
 		case s.nat64.IsValid():
 			return nat64Room
-		case s.way.name == wayUnder:
-			return insideWG(wholeRoom)
 		}
 		return 0
 	}
@@ -1145,6 +1171,7 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 	wait := time.Duration(s.cfg.PeerWait) * time.Second
 	for ctx.Err() == nil {
 		var w *wgTunnel
+		var cb *configBind
 		var peer netip.AddrPort
 		var trace *Trace
 		var errs peerErrors
@@ -1153,7 +1180,8 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 		for i := 0; i < len(peers); i++ {
 			peer = peers[(start+i)%len(peers)]
 			steps := profiles
-			if lv, ok := mem.Levels[levelKey(level, peer.String())]; ok && len(profiles) > 1 {
+			// (Amnezia was asked for: that a gateway once took only plain WireGuard is no reason to start with that)
+			if lv, ok := mem.Levels[levelKey(level, peer.String())]; ok && len(profiles) > 1 && (!helped || lv.Level != "plain") {
 				steps = orderProfiles(profiles, lv.Level)
 			}
 			for _, prof := range steps {
@@ -1170,10 +1198,39 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 					}
 					bind = &stackBind{st: via, v6: to.Addr().Is6()}
 				}
-				ww, err := startWG(ctx, acc, to, prof, dev, bind, s.cfg.MTU, s.cfg.Keepalive, s.innerWait(wait, role, connected, failRounds), s.cfg.StampClientID)
+				hctx, patience := ctx, s.innerWait(wait, role, connected, failRounds)
+				if helped {
+					s.helper.note("helper")
+					var err error
+					if cb, err = dialConfigBind(ctx, s.helper.h, peer); err != nil {
+						if ctx.Err() != nil {
+							return nil
+						}
+						logf("wireguard: %s", shortErr(err))
+						if !connected {
+							return err // the config's own fault: no gateway changes that
+						}
+						errs.add(peer, err)
+						break search
+					}
+					s.helper.note("handshake")
+					bind, prof.room = cb, cb.room
+					if !connected {
+						hctx, patience = shake, min(patience, configWait)
+					}
+				}
+				ww, err := startWG(hctx, acc, to, prof, dev, bind, s.cfg.MTU, s.cfg.Keepalive, patience, s.cfg.StampClientID)
 				if err != nil {
+					if cb != nil {
+						cb.end()
+					}
 					if ctx.Err() != nil {
 						return nil
+					}
+					if hctx.Err() != nil {
+						err := context.Cause(hctx)
+						logf("wireguard: %s", err)
+						return err
 					}
 					if role == "inner" {
 						s.ask.fire() // or is it the tunnel under it?
@@ -1185,7 +1242,17 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				if up != nil {
 					up(true)
 				}
-				tr, err := s.wgReady(ctx, role, acc, ww)
+				ww.config = cb
+				var tr *Trace
+				if cb != nil && leave {
+					cb.peer.Store(ww.peer)
+					tr, err = s.leaveConfig(ctx, ww, cb)
+				} else {
+					if cb != nil {
+						cb.peer.Store(ww.peer)
+					}
+					tr, err = s.wgReady(ctx, role, acc, ww)
+				}
 				if err != nil {
 					ww.Close()
 					if up != nil {
@@ -1196,6 +1263,14 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 					}
 					errs.add(peer, err)
 					logf("%swireguard: %s: %s", label, peer, err)
+					if errors.Is(err, errNoMove) {
+						// one more gateway may be another site; what two do, all do. A tunnel that did live there
+						// gets more patience, but not for ever: something else can take its place
+						if noMoves++; noMoves >= 4 || (!connected && (noMoves >= 2 || i+1 >= len(peers))) {
+							return err
+						}
+						break
+					}
 					if role == "inner" {
 						s.ask.fire()
 						if r := s.outerRoom.Load(); r > 0 && smaller(int(r)) < int(r) {
@@ -1243,7 +1318,22 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				m.Levels[levelKey(level, peer.String())] = memLevel{w.name, time.Now().Unix()}
 			})
 		}
+		apart := cb != nil && cb.apart.Load()
+		if cb != nil {
+			s.set(func(x *Status) {
+				x.Path, x.Way = "helper", wayWhole
+				if apart {
+					x.Path, x.Way = "direct", wayMove
+				}
+				x.Stage, x.HelperOn = "", true
+			})
+		}
 		s.tunnelUp(role, peer, detail, w.name, trace)
+		if apart {
+			noMoves = 0
+			go cb.rest(s.helper.path)
+		}
+		upAt := time.Now()
 		kicked := make(chan kick, 1)
 		wctx, wcancel := context.WithCancel(ctx)
 		go s.watch(wctx, role, w.ping, func(k kick) {
@@ -1285,6 +1375,19 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 			return nil
 		}
 		logf("%swireguard: %s %s; %s", label, peer, reason.why, map[bool]string{true: "again", false: "next gateway"}[reason.same])
+		if apart {
+			if time.Since(upAt) >= flowShort {
+				shortMoves = -1 // it does live there
+			} else if shortMoves >= 0 {
+				if shortMoves++; shortMoves >= 2 {
+					logf("wireguard: tunnels that left the config do not live")
+					if s.helper.mode != helperAuto {
+						return fmt.Errorf("%w: it went silent soon after, twice", errNoMove)
+					}
+					leave = false
+				}
+			}
+		}
 		if !reason.same {
 			start++
 		}
@@ -1467,7 +1570,6 @@ func (s *Session) twoLayers(l layers) error {
 			s.set(func(x *Status) { x.NAT64 = strings.ToUpper(cc) })
 		}
 		inside = true
-		go s.tellLargeUDP(s.ctx, outerStack, moveDNS[0])
 		innerCtx, cancel := context.WithCancel(s.ctx)
 		innerDone := make(chan error, 1)
 		go func() {
@@ -1535,19 +1637,9 @@ func (s *Session) tunnelUp(role string, peer netip.AddrPort, detail, level strin
 		switch role {
 		case "outer":
 			s.outerDetail = detail
-			if s.way.name == wayUnder {
-				x.Outer = peer.String()
-			} else {
-				x.Gateway = peer.String()
-			}
+			x.Gateway = peer.String()
 			return
 		case "inner":
-			if s.way.name == wayUnder {
-				// the protocol the user chose; what it rides in is said by Way and Outer
-				x.State, x.Gateway, x.Error, x.Stage, x.Detail = "ready", peer.String(), "", "", detail
-				x.Connects++
-				break
-			}
 			name := map[string]string{"gool": "Gool", "mim": "MASQUE in MASQUE", "wiw": "WireGuard in WireGuard"}[s.cfg.Transport]
 			x.State, x.Inner, x.Error = "ready", peer.String(), ""
 			x.Detail = name + " · " + s.outerDetail + " → " + detail

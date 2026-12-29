@@ -35,8 +35,9 @@ func randBytes(n int) []byte {
 }
 
 // vlessConn asks a VLESS server for addr: version 0, the user's id, the flow (a protobuf string in
-// the addons), CONNECT and the address, in front of the first payload.
-func vlessConn(c net.Conn, rec *recordConn, h *Helper, addr string) (net.Conn, error) {
+// the addons), CONNECT or UDP and the address, in front of the first payload. UDP goes without the flow:
+// that is for a TLS connection inside, and servers refuse it there.
+func vlessConn(c net.Conn, rec *recordConn, h *Helper, addr string, udp bool) (net.Conn, error) {
 	id, err := uuidBytes(h.ID)
 	if err != nil {
 		return nil, err
@@ -46,14 +47,17 @@ func vlessConn(c net.Conn, rec *recordConn, h *Helper, addr string) (net.Conn, e
 		return nil, err
 	}
 	var addons []byte
-	if h.Flow != "" {
+	if h.Flow != "" && !udp {
 		addons = append([]byte{0x0a, byte(len(h.Flow))}, h.Flow...)
 	}
 	head := append([]byte{0}, id...)
 	head = append(head, byte(len(addons)))
 	head = append(head, addons...)
-	head = append(append(head, 1), a...)
+	head = append(append(head, map[bool]byte{false: 1, true: 2}[udp]), a...)
 	v := &vlessStream{Conn: &leadConn{Conn: c, lead: head}}
+	if udp {
+		return newLenPackets(v), nil
+	}
 	if h.Flow == "" {
 		return v, nil
 	}

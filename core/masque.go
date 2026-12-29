@@ -88,7 +88,6 @@ type masqueTunnel struct {
 	// the move was checked (move.go)
 	moved *movedFrom
 	early chan []byte
-	quic  *quic.Conn
 	// room, when set, is the largest IP packet that comes through; TCP inside is told so
 	room atomic.Int32
 	// sizes, when set, is asking how large that is (room.go)
@@ -340,7 +339,6 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		}
 		return nil, explainTLS(err)
 	}
-	t.quic = qconn
 	t.close = append(t.close, func() { _ = qconn.CloseWithError(0, "") })
 	h3 := &http3.Transport{
 		EnableDatagrams:    true,

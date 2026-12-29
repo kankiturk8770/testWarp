@@ -16,13 +16,16 @@ type coalesceConn struct {
 	spare  []byte
 	err    error
 	closed bool
+	limit  int
 }
 
 // coalesceLimit is how much may wait before a writer has to wait too (back pressure).
 const coalesceLimit = 1 << 20
 
-func newCoalesceConn(c net.Conn) *coalesceConn {
-	cc := &coalesceConn{Conn: c}
+func newCoalesceConn(c net.Conn) *coalesceConn { return coalesced(c, coalesceLimit) }
+
+func coalesced(c net.Conn, limit int) *coalesceConn {
+	cc := &coalesceConn{Conn: c, limit: limit}
 	cc.cond = sync.NewCond(&cc.mu)
 	go cc.flusher()
 	return cc
@@ -31,7 +34,7 @@ func newCoalesceConn(c net.Conn) *coalesceConn {
 func (c *coalesceConn) Write(b []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for len(c.buf) >= coalesceLimit && c.err == nil && !c.closed {
+	for len(c.buf) >= c.limit && c.err == nil && !c.closed {
 		c.cond.Wait()
 	}
 	if c.err != nil {

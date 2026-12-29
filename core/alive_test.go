@@ -283,7 +283,7 @@ func TestMovedTunnelThatCarriesNothing(t *testing.T) {
 		start := time.Now()
 		s, _ := r.start(t, "handshake", func(c *Config) { c.Peers = append(c.Peers, r.peer.String()) })
 		waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
-		if st := s.Status(); st.Code != "HANDOFF_FAILED" || time.Since(start) > 8*time.Second {
+		if st := s.Status(); st.Code != "HANDOFF_FAILED" || time.Since(start) > 12*time.Second {
 			t.Fatalf("%v: %+v\n%s", time.Since(start), st, DrainLog())
 		}
 		waitFor(t, "the helper stays connected", func() bool { return r.helper.open.Load() == 0 })
@@ -309,6 +309,8 @@ func TestAGatewayThatCarriesNothingIsNotAFailedMove(t *testing.T) {
 	movedTry, moveSettle = time.Second, 500*time.Millisecond
 	t.Cleanup(func() { movedTry, moveSettle = oldTry, oldSettle })
 	s, _ := r.start(t, "handshake", nil)
+	// six connections, for it may be their way that carries nothing; three seconds each
+	waitFor(t, "no third connection", func() bool { return r.helper.all.Load() >= 3 })
 	waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
 	if st := s.Status(); st.Code == "HANDOFF_FAILED" || !strings.Contains(st.Error, "before the move") {
 		t.Fatalf("status %+v", st)

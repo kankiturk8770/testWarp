@@ -29,6 +29,9 @@ data class Err(val code: String, val detail: String) {
         const val HELPER_NO_CLOUDFLARE = "HELPER_NO_CLOUDFLARE"
         const val HELPER_FAILED = "HELPER_FAILED"
         const val HANDOFF_FAILED = "HANDOFF_FAILED"
+        /** The protocol is one TCP connection, which cannot leave the config; the config carries no UDP (AWG, WG). */
+        const val HANDOFF_TCP = "HANDOFF_TCP"
+        const val HELPER_NO_UDP = "HELPER_NO_UDP"
         const val EXIT_LOST = "EXIT_LOST"
         const val NAT64_FAILED = "NAT64_FAILED"
         const val CORE_ERROR = "CORE_ERROR"
@@ -43,10 +46,15 @@ data class Err(val code: String, val detail: String) {
             HELPER_NO_CLOUDFLARE -> "سرور این کانفیگ به WARP راه ندارد (Worker است، یا سرورش آدرس‌های WARP را می‌بندد)"
             HELPER_FAILED -> "سرور کانفیگ جواب نداد"
             HANDOFF_FAILED -> "روی خط خودت نگرفت؛ روش «خودکار» یا «کل مسیر» را بزن"
+            HANDOFF_TCP -> "\u2066M-H2\u2069 وسط راه از کانفیگ جدا نمی‌شود؛ \u2066M-H3\u2069 یا روش «خودکار» را بزن"
+            HELPER_NO_UDP -> "این کانفیگ \u2066UDP\u2069 رد نمی‌کند؛ \u2066M-H3\u2069 یا \u2066M-H2\u2069 را بزن"
             EXIT_LOST -> "کانفیگ این کشور پیدا نشد؛ دوباره اضافه‌اش کن"
             NAT64_FAILED -> "دروازه‌ی NAT64 این کشور جواب نداد؛ یکی دیگر را بزن"
             else -> null
         }
+
+        /** The config itself is the matter: another protocol through it is no better. */
+        val OF_THE_CONFIG = setOf(HELPER_BAD_CONFIG, HELPER_NO_CLOUDFLARE, HELPER_FAILED, EXIT_LOST, CORE_NOT_LOADED)
 
         /** What our core said: its own code when it gave one, else [fallback]. */
         fun fromCore(code: String?, english: String?, fallback: String = CORE_ERROR): Err =

@@ -118,9 +118,14 @@ type wgTunnel struct {
 	peer *device.Peer
 	tun  *devTun
 	name string
+	// what its handshakes go through, with a country
+	config *configBind
 }
 
 func (w *wgTunnel) Close() {
+	if w.config != nil {
+		w.config.end() // before the engine: it waits for whoever writes there
+	}
 	w.dev.Close()
 }
 

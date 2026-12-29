@@ -20,7 +20,7 @@ import (
 	"lukechampine.com/blake3"
 )
 
-// Shadowsocks over TCP: the AEAD ciphers (SIP004) and the 2022 edition (SIP022).
+// Shadowsocks over TCP (over UDP: helper_udp.go): the AEAD ciphers (SIP004) and the 2022 edition (SIP022).
 
 type ssMethod struct {
 	key   int
@@ -114,6 +114,16 @@ func (s *ssSeal) open(p []byte) ([]byte, error) {
 const ssMaxPiece = 0x3fff
 
 func ssConn(c net.Conn, h *Helper, addr string) (net.Conn, error) {
+	s, err := newSS(h, addr)
+	if err != nil {
+		return nil, err
+	}
+	s.Conn = c
+	return s, nil
+}
+
+// newSS is the config's cipher and keys, for addr.
+func newSS(h *Helper, addr string) (*ssStream, error) {
 	m := ssCipher(h.Method)
 	if m == nil {
 		return nil, fmt.Errorf("shadowsocks cipher %q is not supported", h.Method)
@@ -122,7 +132,7 @@ func ssConn(c net.Conn, h *Helper, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &ssStream{Conn: c, m: m, addr: a}
+	s := &ssStream{m: m, addr: a}
 	if !m.is22 {
 		s.key = ssPassKey(h.Pass, m.key)
 		return s, nil

@@ -165,7 +165,7 @@ func pingPacket(acc *Account) []byte {
 	if !ok {
 		return nil
 	}
-	return dnsQuestion(src, netip.MustParseAddrPort("1.1.1.1:53"), 0, 0, false)
+	return dnsQuestion(src, netip.MustParseAddrPort("1.1.1.1:53"), 0, 0)
 }
 
 // accountV4 is the account's IPv4 address in the tunnel.

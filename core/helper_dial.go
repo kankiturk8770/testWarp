@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -76,6 +77,12 @@ func (l *helperLink) dial(ctx context.Context, addr string) (net.Conn, error) {
 	case l.hy != nil:
 		return l.hy.dial(ctx, addr)
 	}
+	return l.stream(ctx, addr, false)
+}
+
+// stream is a TCP connection to the server with the config's layers on it, for a connection to addr or
+// (udp) the packets of addr.
+func (l *helperLink) stream(ctx context.Context, addr string, udp bool) (net.Conn, error) {
 	h := l.h
 	raw, err := dialHelperHost(ctx, h.Host, uint16(h.Port))
 	if err != nil {
@@ -91,7 +98,7 @@ func (l *helperLink) dial(ctx context.Context, addr string) (net.Conn, error) {
 		// the anti-filter cut of the first packet guards the helper's own ClientHello too
 		under = newFragConn(ctx, raw, *f)
 	}
-	c, err := h.over(ctx, under, addr)
+	c, err := h.over(ctx, under, addr, udp)
 	if !stop() && err == nil {
 		err = ctx.Err()
 	}
@@ -198,10 +205,10 @@ func helperErr(h *Helper, err error) error {
 
 // over lays the config's layers on a fresh TCP connection to the server: TLS, the transport, then
 // the proxy protocol asking for addr.
-func (h *Helper) over(ctx context.Context, raw net.Conn, addr string) (net.Conn, error) {
+func (h *Helper) over(ctx context.Context, raw net.Conn, addr string, udp bool) (net.Conn, error) {
 	c := raw
 	var rec *recordConn
-	if h.Flow == visionFlow {
+	if h.Flow == visionFlow && !udp {
 		// vision may leave TLS in the middle of the connection: nothing may be read ahead
 		rec = &recordConn{Conn: raw}
 		c = rec
@@ -234,11 +241,18 @@ func (h *Helper) over(ctx context.Context, raw net.Conn, addr string) (net.Conn,
 	if err != nil {
 		return nil, err
 	}
+	if udp && h.Kind != "socks5" {
+		// packets that come while others are going out leave together
+		c = coalesced(c, udpWaits)
+	}
 	switch h.Kind {
 	case "socks5", "http", "https":
 		u := &url.URL{}
 		if h.User != "" || h.Pass != "" {
 			u.User = url.UserPassword(h.User, h.Pass)
+		}
+		if h.Kind == "socks5" && udp {
+			return socksPackets(ctx, c, u, h, addr)
 		}
 		if h.Kind == "socks5" {
 			err = socksConnect(c, u, addr)
@@ -247,11 +261,11 @@ func (h *Helper) over(ctx context.Context, raw net.Conn, addr string) (net.Conn,
 		}
 		return c, err
 	case "trojan":
-		return trojanConn(c, h.Pass, addr)
+		return trojanConn(c, h.Pass, addr, udp)
 	case "vless":
-		return vlessConn(c, rec, h, addr)
+		return vlessConn(c, rec, h, addr, udp)
 	case "vmess":
-		return vmessConn(c, h, addr)
+		return vmessConn(c, h, addr, udp)
 	case "ss":
 		return ssConn(c, h, addr)
 	}
@@ -490,7 +504,7 @@ func (c *leadConn) Read(p []byte) (int, error) {
 }
 
 // trojanConn: the password's SHA-224 in hex, CRLF, CONNECT and the address, CRLF, then the payload.
-func trojanConn(c net.Conn, pass, addr string) (net.Conn, error) {
+func trojanConn(c net.Conn, pass, addr string, udp bool) (net.Conn, error) {
 	a, err := proxyAddr(addr, false)
 	if err != nil {
 		return nil, err
@@ -498,10 +512,15 @@ func trojanConn(c net.Conn, pass, addr string) (net.Conn, error) {
 	sum := sha256.Sum224([]byte(pass))
 	var b bytes.Buffer
 	b.WriteString(hex.EncodeToString(sum[:]))
-	b.WriteString("\r\n\x01")
+	b.WriteString("\r\n")
+	b.WriteByte(map[bool]byte{false: 1, true: 3}[udp])
 	b.Write(a)
 	b.WriteString("\r\n")
-	return &leadConn{Conn: c, lead: b.Bytes()}, nil
+	c = &leadConn{Conn: c, lead: b.Bytes()}
+	if udp {
+		return &trojanPackets{Conn: c, addr: a, r: bufio.NewReaderSize(c, 64<<10)}, nil
+	}
+	return c, nil
 }
 
 // headerConn is V2Ray's «tcp with an HTTP header»: the first write follows a made-up HTTP/1.1

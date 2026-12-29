@@ -2,114 +2,99 @@ package core
 
 import (
 	"errors"
-	"io/fs"
 	"net/netip"
 	"slices"
 	"time"
 )
 
-// A country chosen with the user's own server (Helper), for every protocol. Only a QUIC connection can
-// be handed from the server to the user's own line (handoff.go), and Cloudflare decides the country by
-// where a handshake comes from, so each protocol has its own ways there:
+// A country chosen with the user's own server (Helper). Cloudflare decides it by where a handshake comes
+// from, so every protocol shakes hands through the server, by itself, and then does without it when it can:
 //
-//	move   MASQUE over HTTP/3: the handshake goes through the server, then the connection moves to the
-//	       own line.
-//	under  AWG, WG and MASQUE over HTTP/2: WireGuard makes a new handshake every two minutes and TCP
-//	       cannot move at all, so a second, personal HTTP/3 tunnel is moved to the own line first and
-//	       the protocol runs inside it. Its handshakes then come out of that tunnel, in the country.
-//	whole  MASQUE over HTTP/2 through the server, all the way (mode «all», or «auto» as the last way).
+//	M-H3       a QUIC connection moves to the own line (handoff.go).
+//	AWG, WG    the data goes by the own line, the handshake of every two minutes through the server
+//	           (configwg.go).
+//	M-H2       is one TCP connection, which ends where it began: all of it goes through the server.
+//	Gool, MiM  their outer tunnel, M-H3, moves.
 //
-// Gool and MiM are two tunnels already: their outer one moves.
+// Mode «handshake» is that and nothing else, «auto» lets the server carry it all when it does not work, and in
+// «all» it does from the start.
 const (
 	wayMove  = "move"
-	wayUnder = "under"
 	wayWhole = "whole"
 )
 
 // way is one way, and the helper's mode in it.
 type way struct{ name, mode string }
 
+// errTCPStays is what HTTP/2 is told in mode «handshake».
+var errTCPStays = errors.New("handoff: MASQUE over HTTP/2 is a TCP connection, which cannot leave the config")
+
 // waysOf are the ways of a protocol, in the order they are tried.
 func waysOf(transport string, h2 bool, mode string) []way {
 	switch {
 	case transport == "gool" || transport == "mim":
 		return []way{{"", mode}}
-	case transport == "wg":
-		return []way{{wayUnder, mode}}
 	case mode == helperAll:
 		return []way{{wayWhole, mode}}
+	case transport == "wg":
+		return []way{{wayMove, mode}} // in «auto» it stays on the config by itself, with the same handshake
+	case h2 && mode == helperAuto:
+		return []way{{wayWhole, helperAll}}
+	case h2:
+		return nil
+	case mode == helperAuto:
+		return []way{{wayMove, helperHandshake}, {wayWhole, helperAll}}
 	}
-	var out []way
-	if !h2 {
-		out = append(out, way{wayMove, helperHandshake})
-	}
-	out = append(out, way{wayUnder, helperHandshake})
-	if mode == helperAuto {
-		out = append(out, way{wayWhole, helperAll})
-	}
-	return out
+	return []way{{wayMove, helperHandshake}}
 }
 
 // wayFresh is how long the way that worked last is tried first.
 const wayFresh = 24 * time.Hour
-
-// outerMem names the remembered gateway of the tunnel under the chosen protocol.
-const outerMem = "country/outer"
 
 // runWays goes through the ways of the session's protocol until one connects; that one is kept until
 // the session ends.
 func (s *Session) runWays(dev Device) error {
 	base := s.helper
 	ways := waysOf(s.cfg.Transport, s.cfg.H2, base.mode)
-	if last := loadMemory(s.cfg.Accounts).Last[s.memKey()]; time.Since(time.Unix(last.At, 0)) < wayFresh {
-		for i, w := range ways {
-			if i > 0 && w.name == last.Level {
-				ways = append([]way{w}, append(append([]way(nil), ways[:i]...), ways[i+1:]...)...)
-				break
-			}
-		}
+	if len(ways) == 0 {
+		return errTCPStays
 	}
-	var before error
+	// a personal connection that did not move today may move tomorrow, and nothing is shorter; a team's
+	// gateways that do not let go stay so
+	if last := loadMemory(s.cfg.Accounts).Last[s.memKey()]; s.team && len(ways) > 1 && last.Level == ways[1].name && time.Since(time.Unix(last.At, 0)) < wayFresh {
+		ways[0], ways[1] = ways[1], ways[0]
+	}
 	for i, w := range ways {
 		p, more := base.with(w.mode), i+1 < len(ways)
 		p.note = func(stage string) { s.set(func(x *Status) { x.Stage = stage }) }
-		p.path = func(path string) {
+		p.path = func(path string, on bool) {
 			s.set(func(x *Status) {
 				if x.Path != "" {
-					x.Path = path
+					x.Path, x.HelperOn = path, on
 				}
 			})
 		}
 		s.mu.Lock()
 		s.helper, s.way, s.more = p, w, more
-		s.st.Way, s.st.Path, s.st.Outer = w.name, "", ""
+		s.st.Way, s.st.Path, s.st.HelperOn = w.name, "", false
 		s.mu.Unlock()
 		err := s.runWay(w, dev)
 		p.Release()
-		if before != nil && errors.Is(err, fs.ErrNotExist) {
-			logf("own country: no account for the way «%s»", w.name)
-			err = before // this says why; a way that was never open does not
-		}
 		if err == nil || s.ctx.Err() != nil || !more || errors.Is(err, errHelper) {
 			return err
 		}
-		before = err
 		logf("own country: way «%s» failed (%s); now «%s»", w.name, shortErr(err), ways[i+1].name)
 	}
 	return nil
 }
 
 func (s *Session) runWay(w way, dev Device) error {
-	switch w.name {
-	case wayMove, wayWhole:
+	switch {
+	case s.cfg.Transport == "wg":
+		return s.mainWG(dev)
+	case w.name != "":
 		s.helper.acc = s.firstAcc(s.cfg.MasqueAccount)
 		return s.mainMasque(dev, w.mode == helperAll)
-	case wayUnder:
-		l, err := s.under()
-		if err != nil {
-			return err
-		}
-		return s.twoLayers(l)
 	}
 	l, err := s.layers()
 	if err != nil {
@@ -144,42 +129,6 @@ const (
 	personalFirst   = "masque3.json" // the first tunnel's of a country, and of nothing else
 )
 
-// under is the chosen protocol, with its own account, inside a personal HTTP/3 tunnel.
-func (s *Session) under() (l layers, err error) {
-	// the device that is seldom in use otherwise: MASQUE's first may have had a tunnel a moment ago
-	inner, port, outer := s.cfg.MasqueAccount, uint16(443), personalMasque2
-	switch {
-	case s.cfg.Transport == "wg":
-		l.kinds, inner, port = []string{"wg"}, s.cfg.WgAccount, 2408
-	default:
-		l.kinds = []string{"h2"} // for M-H3 too: QUIC does not fit in a tunnel that moved (room.go)
-	}
-	if l.innerAcc, err = s.account(inner); err != nil {
-		return l, err
-	}
-	if l.outerAcc, err = s.account(outer); err != nil {
-		if inner == personalMasque {
-			return l, err // two tunnels, two devices
-		}
-		if l.outerAcc, err = s.account(personalMasque); err != nil {
-			return l, err
-		}
-	}
-	s.helper.acc = s.firstAcc(l.outerAcc.file, l.innerAcc.file)
-	if l.outerOpt, err = s.masqueOpts(s.helper.mode == helperAll); err != nil {
-		return l, err
-	}
-	given := s.cfg.Helper.Outer
-	if len(given) == 0 {
-		given = masqueBase(l.outerAcc)
-	}
-	l.outer = s.few(s.lastFirst(peerList(s.ctx, given, l.outerAcc, 443), loadMemory(s.cfg.Accounts).Last[outerMem].Gateway))
-	l.inner = func() []netip.AddrPort {
-		return s.few(s.withMemory(peerList(s.ctx, s.cfg.Peers, l.innerAcc, port), false))
-	}
-	return l, nil
-}
-
 // few keeps a way short when another one waits behind it.
 func (s *Session) few(peers []netip.AddrPort) []netip.AddrPort {
 	if s.more && len(peers) > 2 {
@@ -188,19 +137,18 @@ func (s *Session) few(peers []netip.AddrPort) []netip.AddrPort {
 	return peers
 }
 
-// rememberWay keeps what worked: the way, its gateways (never one the user's server chose), and the
-// gateway under the chosen protocol.
+// rememberWay keeps what worked: the way and its gateways (of MASQUE never one the user's server chose).
 func (s *Session) rememberWay(gw, inner string) {
 	st := s.Status()
+	level, wg := s.way.name, s.cfg.Transport == "wg"
+	if wg && st.Path == "helper" {
+		level = wayWhole
+	}
+	if !*s.cfg.Remember || (!wg && st.Path != "direct") {
+		return
+	}
 	updateMemory(s.cfg.Accounts, func(m *memory) {
-		now := time.Now().Unix()
-		if s.way.name == wayUnder && st.Path == "direct" {
-			m.Last[outerMem] = memLast{Gateway: st.Outer, At: now}
-		}
-		if !*s.cfg.Remember || (s.way.name != wayUnder && st.Path != "direct") {
-			return
-		}
-		m.Last[s.memKey()] = memLast{Gateway: gw, Inner: inner, Level: s.way.name, At: now}
+		m.Last[s.memKey()] = memLast{Gateway: gw, Inner: inner, Level: level, At: time.Now().Unix()}
 	})
 }
 

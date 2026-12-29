@@ -52,6 +52,8 @@ type twoWay struct {
 	// quiet, when set, is how many packets the first so many flows on the own line get back before they
 	// are silent for good
 	quiet atomic.Pointer[quietFlows]
+	seen  sync.Map
+	flows atomic.Int64 // on the own line
 }
 
 type quietFlows struct {
@@ -89,6 +91,9 @@ func newTwoWay(in, out net.PacketConn) *twoWay {
 						continue
 					}
 					w.fromOut.Add(1)
+					if _, ok := w.seen.LoadOrStore(from.String(), true); !ok {
+						w.flows.Add(1)
+					}
 					w.first.CompareAndSwap(0, int64(b[0])+1)
 					if b[0] == 0 && b[1] == 1 {
 						w.stun.Add(1)
@@ -168,6 +173,15 @@ func answerDNS(t *testing.T, st *Stack) {
 type socksHelper struct {
 	addr      string
 	open, all atomic.Int64
+	noUDP     atomic.Bool // refuses to carry UDP
+	mute      atomic.Bool // says it does, and loses it
+	relays    sync.Map    // the ports its UDP leaves from
+	live      sync.Map
+}
+
+// cut ends every connection there is.
+func (h *socksHelper) cut() {
+	h.live.Range(func(c, _ any) bool { _ = c.(net.Conn).Close(); return true })
 }
 
 func newSocksHelper(t *testing.T) *socksHelper {
@@ -211,7 +225,14 @@ func (h *socksHelper) serve(c net.Conn) {
 	if _, err := io.ReadFull(c, b[:4]); err != nil || b[3] != 1 {
 		return
 	}
+	command := b[1]
 	_, _ = io.ReadFull(c, b[:6])
+	h.live.Store(c, true)
+	defer h.live.Delete(c)
+	if command == 3 {
+		h.packets(c)
+		return
+	}
 	to, err := net.DialTimeout("tcp", netip.AddrPortFrom(netip.AddrFrom4([4]byte(b[:4])), uint16(b[4])<<8|uint16(b[5])).String(), 2*time.Second)
 	if err != nil {
 		_, _ = c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
@@ -224,6 +245,51 @@ func (h *socksHelper) serve(c net.Conn) {
 	_, _ = c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
 	go func() { _, _ = io.Copy(to, c); to.Close() }()
 	_, _ = io.Copy(c, to)
+}
+
+// packets is UDP ASSOCIATE: a port for the client's packets, and one they leave from.
+func (h *socksHelper) packets(c net.Conn) {
+	lo := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	in, err1 := net.ListenUDP("udp4", lo)
+	out, err2 := net.ListenUDP("udp4", lo)
+	if err1 != nil || err2 != nil || h.noUDP.Load() {
+		_, _ = c.Write([]byte{5, 7, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer in.Close()
+	defer out.Close()
+	h.relays.Store(out.LocalAddr().(*net.UDPAddr).Port, true)
+	h.all.Add(1)
+	h.open.Add(1)
+	defer h.open.Add(-1)
+	p := in.LocalAddr().(*net.UDPAddr).Port
+	_, _ = c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, byte(p >> 8), byte(p)})
+	var client atomic.Pointer[net.UDPAddr]
+	go func() {
+		b := make([]byte, 4096)
+		for {
+			n, from, err := in.ReadFromUDP(b)
+			if err != nil {
+				return
+			}
+			client.Store(from)
+			if n > 10 && !h.mute.Load() {
+				_, _ = out.WriteToUDP(b[10:n], &net.UDPAddr{IP: net.IP(b[4:8]), Port: int(b[8])<<8 | int(b[9])})
+			}
+		}
+	}()
+	go func() {
+		b := make([]byte, 4096)
+		for {
+			n, from, err := out.ReadFromUDP(b)
+			if err != nil {
+				return
+			}
+			head := append([]byte{0, 0, 0, 1}, from.IP.To4()...)
+			_, _ = in.WriteToUDP(append(append(head, byte(from.Port>>8), byte(from.Port)), b[:n]...), client.Load())
+		}
+	}()
+	_, _ = io.Copy(io.Discard, c)
 }
 
 type handoffRig struct {
@@ -354,6 +420,43 @@ func TestHandoffMovesToTheOwnLine(t *testing.T) {
 	if r.helper.all.Load() != used {
 		t.Fatal("the helper was used after the handoff")
 	}
+}
+
+// The phone of 0.23.1 and 0.23.2: some connections get small answers only after the move, and never a page.
+// The pings tell at once, and the next connection is a new one; one that is all there is gets its time.
+func TestMoveWithSmallAnswersOnlyIsLeftAtOnce(t *testing.T) {
+	t.Run("two of them", func(t *testing.T) {
+		r := newHandoffRig(t)
+		drop := func(p []byte) bool { // nothing but small questions, once the first or the second has moved
+			n := r.gw.flows.Load()
+			return n > 0 && n <= 2 && n == r.helper.all.Load() && len(p) > 20 && p[9] != 17
+		}
+		farDrops.Store(&drop)
+		t.Cleanup(func() { farDrops.Store(nil) })
+		DrainLog()
+		start := time.Now()
+		s, socks := r.start(t, "handshake", nil)
+		st := waitReady(t, s)
+		log := DrainLog()
+		if st.Path != "direct" || strings.Count(log, "only small ones") != 2 || time.Since(start) > 7*time.Second {
+			t.Fatalf("after %v: %+v\n%s", time.Since(start), st, log)
+		}
+		if got := getFrom(t, socks, farIP, strings.Repeat("x", 6000)); len(got) != 6007 {
+			t.Fatalf("got %d bytes", len(got))
+		}
+		t.Logf("ready after %d ms", time.Since(start).Milliseconds())
+	})
+	t.Run("where pings are never answered", func(t *testing.T) {
+		r := newHandoffRig(t)
+		drop := func(p []byte) bool { return len(p) > 20 && p[9] == 1 }
+		farDrops.Store(&drop)
+		t.Cleanup(func() { farDrops.Store(nil) })
+		s, _ := r.start(t, "handshake", nil)
+		waitReady(t, s)
+		if log := DrainLog(); strings.Contains(log, "only small ones") {
+			t.Fatalf("their silence says nothing here\n%s", log)
+		}
+	})
 }
 
 // echoUDP answers every datagram on a port of a stack with itself.

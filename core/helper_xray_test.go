@@ -8,10 +8,12 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -19,6 +21,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/quic-go/quic-go"
 )
 
 // TestHelpersAgainstXray runs every helper protocol and transport against a real Xray server, so our
@@ -34,6 +38,7 @@ func TestHelpersAgainstXray(t *testing.T) {
 	// the well-known site REALITY borrows, and the place asked for through the helpers
 	site := tlsSite(t, cert, key)
 	target := echoServer(t)
+	packets := udpEchoServer(t)
 
 	uuid := "b831381d-6324-4d53-ad4f-8cda48b30811"
 	priv, _ := ecdh.X25519().GenerateKey(rand.Reader)
@@ -101,7 +106,7 @@ func TestHelpersAgainstXray(t *testing.T) {
 		}
 	}
 	cases := []tc{
-		{"socks", "socks", map[string]any{"auth": "password", "accounts": []any{map[string]any{"user": "u", "pass": "p"}}}, nil, func(p int) string { return fmt.Sprintf("socks5://u:p@127.0.0.1:%d", p) }},
+		{"socks", "socks", map[string]any{"udp": true, "ip": "127.0.0.1", "auth": "password", "accounts": []any{map[string]any{"user": "u", "pass": "p"}}}, nil, func(p int) string { return fmt.Sprintf("socks5://u:p@127.0.0.1:%d", p) }},
 		{"http", "http", map[string]any{"accounts": []any{map[string]any{"user": "u", "pass": "p"}}}, nil, func(p int) string { return fmt.Sprintf("http://u:p@127.0.0.1:%d", p) }},
 		{"vless tcp", "vless", vless(""), st("tcp", "none", nil), vl("type=tcp&security=none")},
 		{"vless tcp header", "vless", vless(""), st("tcp", "none", hd), vl("type=tcp&headerType=http&host=a.com")},
@@ -121,11 +126,11 @@ func TestHelpersAgainstXray(t *testing.T) {
 		{"vmess chacha ws tls", "vmess", vmess, st("ws", "tls", ws), vm(map[string]any{"net": "ws", "path": "/ws", "tls": "tls", "scy": "chacha20-poly1305", "allowInsecure": 1})},
 		{"trojan tls", "trojan", trojan, st("tcp", "tls", nil), tr("type=tcp")},
 		{"trojan ws tls", "trojan", trojan, st("ws", "tls", ws), tr("type=ws&path=/ws")},
-		{"ss aes-256", "shadowsocks", map[string]any{"method": "aes-256-gcm", "password": "pw"}, nil, ss("aes-256-gcm", "pw")},
-		{"ss chacha", "shadowsocks", map[string]any{"method": "chacha20-ietf-poly1305", "password": "pw"}, nil, ss("chacha20-ietf-poly1305", "pw")},
-		{"ss 2022 128", "shadowsocks", map[string]any{"method": "2022-blake3-aes-128-gcm", "password": k16}, nil, ss("2022-blake3-aes-128-gcm", k16)},
-		{"ss 2022 256", "shadowsocks", map[string]any{"method": "2022-blake3-aes-256-gcm", "password": k32}, nil, ss("2022-blake3-aes-256-gcm", k32)},
-		{"ss 2022 users", "shadowsocks", map[string]any{"method": "2022-blake3-aes-128-gcm", "password": k16, "clients": []any{map[string]any{"password": u16}}}, nil, ss("2022-blake3-aes-128-gcm", k16+":"+u16)},
+		{"ss aes-256", "shadowsocks", map[string]any{"network": "tcp,udp", "method": "aes-256-gcm", "password": "pw"}, nil, ss("aes-256-gcm", "pw")},
+		{"ss chacha", "shadowsocks", map[string]any{"network": "tcp,udp", "method": "chacha20-ietf-poly1305", "password": "pw"}, nil, ss("chacha20-ietf-poly1305", "pw")},
+		{"ss 2022 128", "shadowsocks", map[string]any{"network": "tcp,udp", "method": "2022-blake3-aes-128-gcm", "password": k16}, nil, ss("2022-blake3-aes-128-gcm", k16)},
+		{"ss 2022 256", "shadowsocks", map[string]any{"network": "tcp,udp", "method": "2022-blake3-aes-256-gcm", "password": k32}, nil, ss("2022-blake3-aes-256-gcm", k32)},
+		{"ss 2022 users", "shadowsocks", map[string]any{"network": "tcp,udp", "method": "2022-blake3-aes-128-gcm", "password": k16, "clients": []any{map[string]any{"password": u16}}}, nil, ss("2022-blake3-aes-128-gcm", k16+":"+u16)},
 	}
 	hy := func(q string) func(int) string {
 		return func(p int) string {
@@ -176,6 +181,19 @@ func TestHelpersAgainstXray(t *testing.T) {
 				t.Fatal(err)
 			}
 			tryHelper(t, h, target)
+			if c.proto == "http" {
+				l, _ := openHelper(context.Background(), h)
+				if _, err := l.DialUDP(context.Background(), packets); !errors.Is(err, errNoUDP) || CodeOf(err.Error()) != "HELPER_NO_UDP" {
+					t.Fatal(err)
+				}
+				return
+			}
+			tryHelperUDP(t, h, packets)
+			for _, k := range []string{"vless vision reality", "vless reality xhttp", "vmess chacha ws tls", "trojan tls", "ss 2022 128", "hysteria2"} {
+				if c.name == k {
+					wireGuardThrough(t, c.link(ports[c.name]), packets)
+				}
+			}
 		})
 	}
 	if t.Failed() {
@@ -228,6 +246,193 @@ func tryHelper(t *testing.T, h *Helper, target string) {
 	if _, err := l.Dial(ctx, "tcp", target); err == nil {
 		t.Fatal("a closed helper still dials")
 	}
+}
+
+// wireGuardThrough is a whole session of Amnezia's through a config: apart from it after the handshake, and
+// all of it inside.
+func wireGuardThrough(t *testing.T, link string, packets netip.AddrPort) {
+	t.Helper()
+	oldAsk, oldRest := udpAsk, configRest
+	udpAsk, configRest = []netip.AddrPort{packets}, 600*time.Millisecond
+	defer func() { udpAsk, configRest = oldAsk, oldRest }()
+	priv, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	port, pub := wgServer(t, priv.PublicKey().Bytes())
+	dir := t.TempDir()
+	writeWGAccount(t, dir, "wg.json", priv, pub, port)
+	for _, mode := range []string{"handshake", "all"} {
+		socks := freeTCPAddr(t)
+		raw, _ := jsonMarshal(Config{Transport: "wg", Accounts: dir, TunFd: -1, Socks: socks, Peers: []string{fmt.Sprintf("127.0.0.1:%d", port)},
+			AWG: &AWG{Jc: 3, Jmin: 20, Jmax: 40, I: []string{"<r 60>"}}, VerifyURLs: []string{"http://" + farIP + "/cdn-cgi/trace"},
+			Helper: &HelperCfg{Config: link, Mode: mode}})
+		start := time.Now()
+		s, err := Start(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := waitReady(t, s)
+		took := time.Since(start)
+		if want := map[string]string{"handshake": "direct", "all": "helper"}[mode]; st.Path != want || st.Detail != "Amnezia · full disguise" {
+			t.Fatalf("%s: %+v\n%s", mode, st, DrainLog())
+		}
+		if mode == "handshake" {
+			waitFor(t, "the config stays on", func() bool { return !s.Status().HelperOn })
+		}
+		pageComes(t, socks)
+		t.Logf("%s: ready after %d ms", mode, took.Milliseconds())
+		s.Stop()
+	}
+}
+
+// udpEchoServer answers each packet with itself.
+func udpEchoServer(t *testing.T) netip.AddrPort {
+	u, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { u.Close() })
+	_ = u.SetReadBuffer(1 << 20)
+	go func() {
+		b := make([]byte, 4096)
+		for {
+			n, from, err := u.ReadFromUDPAddrPort(b)
+			if err != nil {
+				return
+			}
+			_, _ = u.WriteToUDPAddrPort(b[:n], from)
+		}
+	}()
+	return u.LocalAddr().(*net.UDPAddr).AddrPort()
+}
+
+// tryHelperUDP sends packets of every size WireGuard makes to an echo: each comes back by itself, whole,
+// also when many are on their way at once. Where it is UDP all the way a few may be lost.
+func tryHelperUDP(t *testing.T, h *Helper, target netip.AddrPort) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	l, err := openHelper(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	most := 1300
+	if l.hy != nil {
+		// a Hysteria server takes 1200 bytes at a time, and this Xray keeps the first piece of a split packet in
+		// the buffer it reads the next one into (TestHysteriaSplitsPackets is about the pieces)
+		most = hy2Room + 32
+	}
+	c, err := l.DialUDP(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := echoed(t, c, most)
+	l.Close()
+	select {
+	case <-reader:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the helper was closed, and whoever reads from it still waits")
+	}
+}
+
+// echoed sends packets of up to most bytes over c, which must give each back, or nearly. It leaves a reader
+// behind, which ends with c.
+func echoed(t *testing.T, c net.Conn, most int) (reader chan struct{}) {
+	t.Helper()
+	const count = 600
+	size := func(i int) int { return 32 + i*(most-32)/count }
+	came := make(chan struct{}, count)
+	bad := make(chan string, count)
+	reader = make(chan struct{})
+	go func() {
+		defer close(reader)
+		b := make([]byte, 2200)
+		for {
+			n, err := c.Read(b)
+			if err != nil {
+				return
+			}
+			if k := int(binary.BigEndian.Uint32(b)); k >= count || n != size(k) || b[n-1] != byte(k+n-1) {
+				bad <- fmt.Sprintf("a packet came back wrong: number %d, %d bytes", k, n)
+			}
+			came <- struct{}{}
+		}
+	}()
+	got := 0
+	take := func(wait time.Duration) bool {
+		select {
+		case <-came:
+			got++
+			return true
+		case <-time.After(wait):
+			return false
+		}
+	}
+	for i := range count {
+		b := make([]byte, size(i))
+		for j := 4; j < len(b); j++ {
+			b[j] = byte(i + j)
+		}
+		binary.BigEndian.PutUint32(b, uint32(i))
+		if _, err := c.Write(b); err != nil {
+			t.Fatal(err)
+		}
+		if i >= 20 { // so many on their way at once
+			take(20 * time.Millisecond)
+		}
+	}
+	for got < count && take(300*time.Millisecond) {
+	}
+	select {
+	case s := <-bad:
+		t.Fatal(s)
+	default:
+	}
+	if got < count*9/10 {
+		t.Fatalf("%d of %d packets came back", got, count)
+	}
+	return reader
+}
+
+// TestHysteriaSplitsPackets: what does not fit a QUIC datagram goes in pieces, and pieces are put together.
+func TestHysteriaSplitsPackets(t *testing.T) {
+	shareCert(t)
+	cert, _ := serverCert(t)
+	u, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := &quic.Config{EnableDatagrams: true, DisablePathMTUDiscovery: true}
+	ln, err := quic.Listen(u, &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"x"}}, conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close(); u.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() { // every piece goes back as it came
+		q, err := ln.Accept(ctx)
+		if err != nil {
+			return
+		}
+		for {
+			b, err := q.ReceiveDatagram(ctx)
+			if err != nil {
+				return
+			}
+			_ = q.SendDatagram(b)
+		}
+	}()
+	q, err := quic.DialAddr(ctx, u.LocalAddr().String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"x"}}, conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.CloseWithError(0, "")
+	c, err := (&hy2Client{q: q, udpOK: true}).packets(netip.MustParseAddrPort("162.159.192.1:2408"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	echoed(t, c, 2100)
 }
 
 // freeTCPPort is one below the range the system hands out itself: until Xray listens on it, no other

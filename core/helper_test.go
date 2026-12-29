@@ -233,16 +233,23 @@ func TestCheckHelper(t *testing.T) {
 	defaultVerifyURLs, checkURLs, checkGateways = []string{site("FRA", "IR")}, []string{site("FRA", "DE")}, []netip.AddrPort{r.boot}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	oldAsk, oldWait := udpAsk, udpAskWait
+	defer func() { udpAsk, udpAskWait = oldAsk, oldWait }()
+	udpAsk, udpAskWait = []netip.AddrPort{udpEchoServer(t)}, 500*time.Millisecond
 	cfg, file := "socks5://u:p@"+r.helper.addr+"#Berlin", filepath.Join(r.dir, "masque.json")
 	rep, err := CheckHelper(ctx, cfg, file, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (HelperReport{Kind: "socks5", Name: "Berlin", IP: "192.0.2.9", Loc: "DE", Colo: "FRA", RTT: rep.RTT, Gateway: true, LineColo: "FRA", LineLoc: "IR", Same: true}); *rep != want {
+	if want := (HelperReport{Kind: "socks5", Name: "Berlin", IP: "192.0.2.9", Loc: "DE", Colo: "FRA", RTT: rep.RTT, Gateway: true, UDP: true, LineColo: "FRA", LineLoc: "IR", Same: true}); *rep != want {
 		t.Fatalf("got %+v", rep)
 	}
 	defaultVerifyURLs = []string{site("IST", "TR")}
 	if rep, err = CheckHelper(ctx, cfg, file, true); err != nil || rep.Same || rep.LineColo != "IST" {
+		t.Fatalf("got %+v, %v", rep, err)
+	}
+	r.helper.mute.Store(true) // everything else is as good as before
+	if rep, err = CheckHelper(ctx, cfg, file, true); err != nil || rep.UDP || !rep.Gateway {
 		t.Fatalf("got %+v, %v", rep, err)
 	}
 	// only read, never tried

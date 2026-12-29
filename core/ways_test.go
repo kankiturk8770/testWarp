@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -41,7 +42,7 @@ const innerWeb = "10.8.0.1"
 func wants(t *testing.T, s *Session, socks, ip string, want Status) {
 	t.Helper()
 	st := waitReady(t, s)
-	if st.Way != want.Way || st.Path != want.Path || st.Detail != want.Detail || st.Gateway != want.Gateway || st.Outer != want.Outer || st.Inner != "" || st.Stage != "" {
+	if st.Way != want.Way || st.Path != want.Path || st.Detail != want.Detail || st.Gateway != want.Gateway || st.Inner != "" || st.Stage != "" {
 		t.Fatalf("status %+v\nwant %+v\n%s", st, want, DrainLog())
 	}
 	long := strings.Repeat("x", 6000)
@@ -50,71 +51,19 @@ func wants(t *testing.T, s *Session, socks, ip string, want Status) {
 	}
 }
 
-// WireGuard and Amnezia cannot move, so they run inside a personal HTTP/3 tunnel that did.
-func TestCountryUnderWireGuard(t *testing.T) {
-	disguise := &AWG{Jc: 3, Jmin: 20, Jmax: 40, I: []string{"<r 60>"}}
-	for _, c := range []struct {
-		name, mode, detail string
-		awg                *AWG
-		small              bool
-	}{
-		{"plain", "", "WireGuard plain", nil, false},
-		{"amnezia", "auto", "Amnezia · full disguise", disguise, false},
-		{"small packets", "", "WireGuard plain", nil, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			r := newHandoffRig(t)
-			if c.small {
-				r.gw.max.Store(1230)
-			}
-			gool := layersOn(t, r, "gool")
-			s, socks := r.start(t, c.mode, func(x *Config) {
-				gool(x)
-				x.Transport, x.Peers, x.InnerPeers, x.AWG, x.Helper.Outer = "wg", x.InnerPeers, nil, c.awg, []string{r.peer.String()}
-			})
-			wants(t, s, socks, innerWeb, Status{Way: "under", Path: "direct", Detail: c.detail, Gateway: farIP + ":2408", Outer: r.peer.String()})
-			waitFor(t, "the helper stays connected", func() bool { return r.helper.open.Load() == 0 })
-			m := loadMemory(r.dir)
-			if m.Last["country/wg"].Gateway != farIP+":2408" || m.Last[outerMem].Gateway != r.peer.String() || len(m.Last["wg"].Gateway) != 0 {
-				t.Fatalf("remembered %+v", m.Last)
-			}
-		})
-	}
-	// the config carries it all: asked for, or because nothing moves
-	for _, mode := range []string{"all", "auto"} {
-		t.Run("through the config, "+mode, func(t *testing.T) {
-			r := newHandoffRig(t)
-			r.gw.block.Store(true)
-			r.webOnFirst(t)
-			s, socks := r.start(t, mode, func(x *Config) {
-				x.Transport, x.Peers, x.Helper.Outer = "wg", []string{farIP + ":2408"}, []string{r.peer.String()}
-				x.VerifyURLs = []string{"http://" + innerWeb + "/cdn-cgi/trace"}
-			})
-			wants(t, s, socks, innerWeb, Status{Way: "under", Path: "helper", Detail: "WireGuard plain", Gateway: farIP + ":2408", Outer: r.boot.String()})
-		})
-	}
-}
-
-// swapMasque makes the inner account of layersOn("mim") the session's own, and the rig's the one under it.
-func swapMasque(t *testing.T, r *handoffRig) {
-	t.Helper()
-	a, err1 := LoadAccount(filepath.Join(r.dir, "masque.json"))
-	b, err2 := LoadAccount(filepath.Join(r.dir, "masque2.json"))
-	if err1 != nil || err2 != nil || a.Save(filepath.Join(r.dir, "masque2.json")) != nil || b.Save(filepath.Join(r.dir, "masque.json")) != nil {
-		t.Fatal(err1, err2)
-	}
-}
-
-func TestCountryUnderHTTP2(t *testing.T) {
+// M-H2 is one TCP connection: the config carries all of it where that is allowed, and where it is not the
+// reason is told at once, without a try.
+func TestHTTP2StaysOnTheConfig(t *testing.T) {
 	r := newHandoffRig(t)
-	mim := layersOn(t, r, "mim")
-	swapMasque(t, r)
-	s, socks := r.start(t, "auto", func(c *Config) {
-		mim(c)
-		c.Transport, c.H2, c.Peers, c.InnerPeers, c.Helper.Outer = "masque", true, c.InnerPeers, nil, []string{r.peer.String()}
-	})
-	wants(t, s, socks, innerWeb, Status{Way: "under", Path: "direct", Detail: "MASQUE HTTP/2", Gateway: farIP + ":443", Outer: r.peer.String()})
-	waitFor(t, "the helper stays connected", func() bool { return r.helper.open.Load() == 0 })
+	s, socks := r.start(t, "auto", func(c *Config) { c.H2 = true })
+	wants(t, s, socks, farIP, Status{Way: "whole", Path: "helper", Detail: "MASQUE HTTP/2", Gateway: r.boot.String()})
+	s.Stop()
+	start := time.Now()
+	s, _ = r.start(t, "handshake", func(c *Config) { c.H2 = true })
+	waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
+	if st := s.Status(); st.Code != "HANDOFF_TCP" || !strings.Contains(st.ErrorFa, "M-H3") || time.Since(start) > time.Second {
+		t.Fatalf("after %v: %+v", time.Since(start), st)
+	}
 }
 
 // 0.21.1 on a phone: with a team's device in both tunnels, the handshake of the second ended the first,
@@ -136,7 +85,7 @@ func TestCountryOfATeamDevice(t *testing.T) {
 	t.Run("whole", func(t *testing.T) {
 		r, team := setup(t)
 		r.gw.block.Store(true)
-		s, socks := r.start(t, "auto", func(c *Config) { team(c); c.Helper.Outer = []string{r.peer.String()} })
+		s, socks := r.start(t, "auto", team)
 		wants(t, s, socks, farIP, Status{Way: "whole", Path: "helper", Detail: "MASQUE HTTP/2", Gateway: r.boot.String()})
 		if m := loadMemory(r.dir).Last["country/masque/team"]; m.Level != "" {
 			t.Fatalf("the way through the config is no way to start with: %+v", m)
@@ -145,34 +94,13 @@ func TestCountryOfATeamDevice(t *testing.T) {
 	t.Run("handshake only", func(t *testing.T) {
 		r, team := setup(t)
 		r.gw.block.Store(true)
-		s, _ := r.start(t, "handshake", func(c *Config) { team(c); c.Helper.Outer = []string{r.peer.String()} })
+		askOwnSite = func(context.Context) (*Trace, error) { return &Trace{Colo: "OWN"}, nil } // (the rig puts the real one back)
+		s, _ := r.start(t, "handshake", team)
 		start := time.Now()
 		waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
-		// two ways of 4.8 s: the question where the own line comes out costs nothing on top
-		if st := s.Status(); st.Code != "HANDOFF_FAILED" || !strings.Contains(st.Error, "the config's TST, yours OWN") || time.Since(start) > 12*time.Second {
+		// a line on which nothing comes back is no better with the next gateway
+		if st := s.Status(); st.Code != "HANDOFF_FAILED" || !strings.Contains(st.Error, "the config's TST, yours OWN") || time.Since(start) > 6*time.Second {
 			t.Fatalf("after %v: status %+v", time.Since(start), st)
-		}
-	})
-	// the team's gateway answers only from inside a tunnel that has moved
-	t.Run("under", func(t *testing.T) {
-		r := newHandoffRig(t)
-		mim := layersOn(t, r, "mim")
-		name := teamAccount(t, r.dir, oneCert.key, "10.8.0.2")
-		change := func(c *Config) {
-			mim(c)
-			c.Transport, c.MasqueAccount, c.Peers, c.InnerPeers, c.Helper.Outer = "masque", name, c.InnerPeers, nil, []string{r.peer.String()}
-		}
-		s, socks := r.start(t, "handshake", change)
-		want := Status{Way: "under", Path: "direct", Detail: "MASQUE HTTP/2", Gateway: farIP + ":443", Outer: r.peer.String()}
-		wants(t, s, socks, innerWeb, want)
-		s.Stop()
-		// the way that worked leads next time
-		start := time.Now()
-		DrainLog()
-		s, socks = r.start(t, "handshake", change)
-		wants(t, s, socks, innerWeb, want)
-		if l := DrainLog(); strings.Contains(l, "way «") {
-			t.Fatalf("another way was tried first (%v)\n%s", time.Since(start), l)
 		}
 	})
 }
@@ -184,11 +112,14 @@ func TestWaysOf(t *testing.T) {
 		mode      string
 		want      string
 	}{
-		{"masque", false, "handshake", "[{move handshake} {under handshake}]"},
-		{"masque", false, "auto", "[{move handshake} {under handshake} {whole all}]"},
-		{"masque", true, "auto", "[{under handshake} {whole all}]"},
+		{"masque", false, "handshake", "[{move handshake}]"},
+		{"masque", false, "auto", "[{move handshake} {whole all}]"},
+		{"masque", true, "handshake", "[]"},
+		{"masque", true, "auto", "[{whole all}]"},
 		{"masque", true, "all", "[{whole all}]"},
-		{"wg", false, "auto", "[{under auto}]"},
+		{"wg", false, "handshake", "[{move handshake}]"},
+		{"wg", false, "auto", "[{move auto}]"},
+		{"wg", false, "all", "[{whole all}]"},
 		{"gool", false, "all", "[{ all}]"},
 	} {
 		if got := fmt.Sprint(waysOf(c.transport, c.h2, c.mode)); got != c.want {

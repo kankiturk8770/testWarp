@@ -239,6 +239,7 @@ internal fun ExitConfigRow(
                 else -> {
                     if (!t.gateway) Badge("WARP ✗", K.badText, code = true)
                     else if (t.lineColo.isNotBlank()) Tag(if (t.same) "Handoff ✓" else "Handoff ~", if (t.same) K.okText else K.link)
+                    if (t.gateway && t.udp == false) Badge("UDP ✗", K.warn, code = true)
                     if (t.rttMs > 0) Badge(listOfNotNull(t.colo.ifBlank { null }, "${t.rttMs} ms").joinToString(" · "), pingColor(t.rttMs), code = true)
                     else if (t.colo.isNotBlank()) Tag(t.colo, K.text)
                 }
@@ -255,10 +256,20 @@ internal fun ExitConfigRow(
     if (ask) ConfirmDialog("حذف کانفیگ؟", listOfNotNull(flag(c.cc), label).joinToString(" "), "حذف", onClose = { ask = false }, onYes = onRemove)
 }
 
-/** How the chosen protocol takes the country, when it is not by itself (pure, tested). */
+/** What the chosen protocol needs of the config, or cannot do with it (pure, tested). */
 internal fun exitNote(o: Options): String? {
-    if (!o.copy(exitId = "x").exitUnder) return null
-    return rtl(ltr(o.transport.short) + " داخل یک تونل " + ltr("M-H3") + " می‌رود که آن کشور را گرفته (مثل " + ltr("Gool") + ")؛ سریع‌ترین راه خود " + ltr("M-H3") + " است.")
+    val me = ltr(o.transport.short)
+    val h3 = ltr("M-H3")
+    return when (o.transport) {
+        Transport.AMNEZIA, Transport.WIREGUARD -> "$me خودش تنها از کانفیگ وصل می‌شود؛ کانفیگ باید ${ltr("UDP")} رد کند و سرورش روشن بماند." +
+            if (o.exitMode == ExitMode.ALL) "" else " اگر نشد، $h3 جایش می‌آید."
+        Transport.MASQUE_H2 -> when (o.exitMode) {
+            ExitMode.HANDSHAKE -> "$me وسط راه از کانفیگ جدا نمی‌شود؛ در این روش $h3 جایش می‌آید."
+            ExitMode.AUTO -> "$me وسط راه از کانفیگ جدا نمی‌شود؛ کانفیگ روشن می‌ماند."
+            ExitMode.ALL -> null
+        }
+        else -> null
+    }
 }
 
 /** What the last test means for this config, in one line (pure, tested). */
@@ -268,6 +279,7 @@ internal fun exitAdvice(c: ExitConfig): String? {
     return when {
         t.error != null -> Err.hint(t.error)
         !t.gateway -> Err.hint(Err.HELPER_NO_CLOUDFLARE)
+        t.udp == false -> "این کانفیگ ${ltr("UDP")} رد نمی‌کند: ${ltr("AWG")} و ${ltr("WG")} با آن نمی‌شود، ${ltr("M-H3")} و ${ltr("M-H2")} می‌شود."
         t.lineColo.isBlank() -> null
         t.same -> "خط تو هم به ${city(t.lineColo)} می‌رسد: «فقط دست‌دادن» کافی است."
         else -> "خط تو به ${city(t.lineColo)} می‌رسد، کانفیگ به ${city(t.colo)}: معمولاً می‌گیرد؛ اگر نگرفت «خودکار» را بزن."

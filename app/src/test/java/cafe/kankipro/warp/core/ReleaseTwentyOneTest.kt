@@ -70,6 +70,15 @@ class ReleaseTwentyOneTest {
         assertEquals("M-H2", Kanki.persian("MASQUE HTTP/2"))
         assertEquals("M-H3", Kanki.persian("MASQUE HTTP/3"))
         assertEquals(listOf("wg", "h3", "h2", "z_wg", "z_h3", "z_h2"), Category.entries.map { it.tag })
+        // the chip says what came up, not what was chosen (0.23.2: AWG over a plain WG)
+        fun tag(t: Transport, detail: String, z: Boolean = false) =
+            cafe.kankipro.warp.ui.shortTag(ConnState(transport = t, z = z, actual = Kanki.persian(detail) + if (z) " · Z-Core" else ""))
+        assertEquals("WG", tag(Transport.AMNEZIA, "WireGuard plain"))
+        assertEquals("AWG · Full · Z-Core", tag(Transport.AMNEZIA, "Amnezia · full disguise", true))
+        assertEquals("M-H2", tag(Transport.MASQUE_H3, "MASQUE HTTP/2"))
+        assertEquals("M-H3", tag(Transport.MASQUE_H3, "MASQUE HTTP/3"))
+        assertEquals("Gool", tag(Transport.GOOL, "Gool · MASQUE HTTP/3 → WireGuard plain"))
+        assertEquals("AWG", cafe.kankipro.warp.ui.shortTag(ConnState(transport = Transport.AMNEZIA)))
         // the storage keys stay, so the saved lists are kept
         assertEquals("game_z_wg", Category.Z_WG.key)
         assertEquals("normal_h3", Category.H3.key)

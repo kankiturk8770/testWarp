@@ -412,7 +412,7 @@ class ShotsTest {
 
     private fun exits() = cafe.kankipro.warp.core.ExitConfigs.State(listOf(
         cafe.kankipro.warp.core.ExitConfig("x-1", "Istanbul 1", "vless+ws+tls", "TR",
-            test = cafe.kankipro.warp.core.ExitTest(1, null, 62, "IST", "TR", "FRA", gateway = true, same = false)),
+            test = cafe.kankipro.warp.core.ExitTest(1, null, 62, "IST", "TR", "FRA", gateway = true, same = false, udp = false)),
         cafe.kankipro.warp.core.ExitConfig("x-2", "", "hysteria2+tls", "DE",
             test = cafe.kankipro.warp.core.ExitTest(1, null, 91, "FRA", "DE", "FRA", gateway = true, same = true)),
         cafe.kankipro.warp.core.ExitConfig("x-3", "old", "ss", "NL", test = cafe.kankipro.warp.core.ExitTest(1, cafe.kankipro.warp.core.Err.HELPER_FAILED)),
@@ -427,7 +427,17 @@ class ShotsTest {
             cafe.kankipro.warp.core.ExitConfigs.show(exits())
         }
         rule.onNodeWithText("کانفیگ خاموش", substring = true).assertExists()
-        rule.onNodeWithText("ترکیه").assertExists()
+        cafe.kankipro.warp.core.ExitConfigs.show(cafe.kankipro.warp.core.ExitConfigs.State())
+    }
+
+    /** AWG could not leave the config, so M-H3 took its place: both are named (0.23.3). */
+    @Test fun exitHomeInstead() {
+        shot("9q-exit-instead", ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H3, actual = "M-H3",
+            egress = cafe.kankipro.warp.core.Probe.Egress("104.28.0.1", "ARN", "SE", "on", 114), gateway = "162.159.198.2:443",
+            exit = cafe.kankipro.warp.core.ExitLine("SE", path = "direct", instead = "AWG")), options = Options(transport = Transport.AMNEZIA, exitId = "x-2")) {
+            cafe.kankipro.warp.core.ExitConfigs.show(exits())
+        }
+        rule.onNodeWithText("به‌جای", substring = true).assertExists()
         cafe.kankipro.warp.core.ExitConfigs.show(cafe.kankipro.warp.core.ExitConfigs.State())
     }
 

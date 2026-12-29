@@ -70,7 +70,7 @@ class SteadyTest {
     private val idle = ConnState()
     private val connecting = ConnState(phase = Phase.CONNECTING, proven = 2, transport = Transport.AMNEZIA, attempt = 1, attempts = 3, message = "دروازه پیدا شد: " + ltr("162.159.192.7:2408") + " · پوشش کامل · بار 2 از 4")
     private val connected = ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.AMNEZIA, actual = "AWG · Full", gateway = "162.159.192.7:2408", startedAt = 0,
-        egress = Probe.Egress("203.0.113.9", "FRA", "DE", "on", 92), exit = ExitLine("SE", path = "direct"))
+        egress = Probe.Egress("203.0.113.9", "FRA", "DE", "on", 92), exit = ExitLine("SE", path = "direct", configOn = true, instead = "AWG"))
     private val connectedZ = connected.copy(z = true, actual = "AWG · Lite")
     private val stopping = ConnState(phase = Phase.STOPPING, transport = Transport.AMNEZIA)
     private val failed = ConnState(phase = Phase.ERROR, proven = 1, transport = Transport.AMNEZIA, error = "ERR: HANDSHAKE_TIMEOUT", errCode = "HANDSHAKE_TIMEOUT", errScope = ErrScope(Transport.AMNEZIA, false))
@@ -205,7 +205,8 @@ class SteadyTest {
         run()
         // no country is on, so another way of using it changes nothing of this connection
         assertEquals(0, connects)
-        rule.onAllNodes(hasText("هلند", substring = true))[0].performSemanticsAction(SemanticsActions.OnClick)
+        // (the card, by its data centre: Gool's NAT64 on the same sheet has the country's name too)
+        rule.onNode(hasText("AMS", substring = true)).performSemanticsAction(SemanticsActions.OnClick)
         run()
         assertEquals("x-2", options.exitId)
         assertEquals(1, connects)

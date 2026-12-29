@@ -8,44 +8,39 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unsafe"
-
-	"github.com/quic-go/quic-go"
-	"golang.org/x/net/ipv4"
 )
 
 // How an open QUIC connection goes from the helper's way to the user's own line (step 3 of handoff.go).
 //
-// Up to 0.23.1 the socket under the connection was swapped and whatever still came by the old way was
-// thrown away. On a phone half of the moved tunnels then carried nothing: the gateway acknowledged
-// everything by the own line, but it had sent its last ten packets, one whole window of a sender that
-// hears nothing back, by the old way. Swapping the socket is what a NAT does to a connection without its
-// knowledge, and a server believes it only little by little. So now, the way QUIC itself has for it
-// (RFC 9000, 9):
+// The socket under the connection is swapped, which is what a NAT does to a connection without its
+// knowledge; the gateway sees the packets come from another address and answers there. It does not do so
+// at once and for good, so two things go with it:
 //
-//  1. probe: a full-size PATH_CHALLENGE goes out of the direct socket while everything else still goes
-//     by the old way; its answer proves full-size packets both ways, and tells the gateway of the address;
-//  2. switch: the connection sends by the direct socket from then on;
-//  3. where the gateway does not answer a probe (or gives no connection ID for one), the swap of old;
-//  4. in either case both ways are read, until enough came by the own line and nothing by the old way: a
-//     gateway that goes on by the old way for a moment, or for good, is heard and answered.
+//  1. both ways are read, until enough came by the own line and nothing by the old way: up to 0.23.1
+//     what still came by the old way was thrown away, and most first connections then carried nothing;
+//  2. a connection is only taken for moved when a large packet came back over the own line. On phones
+//     (0.23.1 and 0.23.2) all 18 that answered pings after the swap carried pages, and of the 13 that
+//     answered small questions only, 2 did: such a one is left at once, for a new connection.
+//
+// 0.23.2 asked the gateway first, the way QUIC has for it (RFC 9000, 9: a PATH_CHALLENGE from the new
+// address, then the switch). Cloudflare's gateways do not take part: 11 of 14 never answered, and of
+// those 14 connections 1 carried pages afterwards, swapped or switched, against 11 of the 13 that were
+// swapped without a question. Nothing is asked any more.
 
 var (
 	// how long the whole move may take
 	moveBudget = 6 * time.Second
-	// how long a probe waits for its answer, and for the first packet of it to leave
-	moveProbeWait = 900 * time.Millisecond
-	moveProbeGone = 150 * time.Millisecond
 	// how long a socket has for the first answer
 	moveTry = 1600 * time.Millisecond
 	// the time between two questions
 	moveAsk = 150 * time.Millisecond
 	// how long the tunnel may take to answer on the helper's way
 	moveSettle = 2500 * time.Millisecond
+	// and, when it did, how much longer for the answer to a ping there
+	movePing = 300 * time.Millisecond
 	// a socket is good when a question asked this long after its first answer is answered too, and is given
 	// up when that takes moveSilent longer
 	moveHold   = 300 * time.Millisecond
@@ -63,6 +58,9 @@ const (
 	// moveSockets is how many direct sockets one connection is moved to: a gateway keeps few addresses
 	// of a connection, so another connection has better chances than a third socket
 	moveSockets = 2
+	// moveHasty is how many connections of a session are left as soon as large packets do not come back;
+	// the ones after them get all the time there is, on a line that may just be slow or lose a lot
+	moveHasty = 3
 	// largePacket: a QUIC packet with a whole-size packet of the tunnel in it is larger
 	largePacket = 1200
 )
@@ -87,16 +85,13 @@ func (c *wayCount) String() string {
 	return fmt.Sprintf("%d packets (%d large)", c.all.Load(), c.large.Load())
 }
 
-// ownLine is a direct socket a connection moves to. For quic-go it is a UDP socket like any other
-// (batched reads, offloaded writes); it counts what comes, and its packets can be sent another way.
+// ownLine is a direct socket a connection moves to, with a count of what goes and comes.
 type ownLine struct {
 	*net.UDPConn
 	open *openerConn // the same socket when its flow opens like a call, or nil
 	peer *net.UDPAddr
-	rd   *ipv4.PacketConn
 	got  wayCount
 	sent atomic.Int64
-	away atomic.Pointer[net.PacketConn]
 }
 
 func listenOwn(peer netip.AddrPort, opener bool) (*ownLine, error) {
@@ -111,17 +106,7 @@ func listenOwn(peer netip.AddrPort, opener bool) (*ownLine, error) {
 	case *net.UDPConn:
 		l.UDPConn = c
 	}
-	l.rd = ipv4.NewPacketConn(l.UDPConn)
 	return l, nil
-}
-
-// ReadBatch is how quic-go reads it.
-func (l *ownLine) ReadBatch(ms []ipv4.Message, flags int) (int, error) {
-	n, err := l.rd.ReadBatch(ms, flags)
-	for i := range max(n, 0) {
-		l.got.add(ms[i].N)
-	}
-	return n, err
 }
 
 func (l *ownLine) ReadFrom(b []byte) (int, net.Addr, error) {
@@ -132,27 +117,7 @@ func (l *ownLine) ReadFrom(b []byte) (int, net.Addr, error) {
 	return n, from, err
 }
 
-func (l *ownLine) WriteMsgUDP(b, oob []byte, to *net.UDPAddr) (int, int, error) {
-	if w := l.away.Load(); w != nil {
-		if o, ok := (*w).(*ownLine); ok {
-			return o.WriteMsgUDP(b, oob, to)
-		}
-		if _, err := (*w).WriteTo(b, to); errors.Is(err, net.ErrClosed) {
-			return 0, 0, err
-		}
-		return len(b), len(oob), nil
-	}
-	l.sent.Add(1)
-	if l.open != nil {
-		return l.open.WriteMsgUDP(b, oob, to)
-	}
-	return l.UDPConn.WriteMsgUDP(b, oob, to)
-}
-
 func (l *ownLine) WriteTo(b []byte, to net.Addr) (int, error) {
-	if w := l.away.Load(); w != nil {
-		return (*w).WriteTo(b, to)
-	}
 	l.sent.Add(1)
 	if l.open != nil {
 		return l.open.WriteTo(b, to)
@@ -160,19 +125,9 @@ func (l *ownLine) WriteTo(b []byte, to net.Addr) (int, error) {
 	return l.UDPConn.WriteTo(b, to)
 }
 
-// goBy makes w (nil: its own socket) the way of what is written to it.
-func (l *ownLine) goBy(w net.PacketConn) {
-	if w == nil {
-		l.away.Store(nil)
-	} else {
-		l.away.Store(&w)
-	}
-}
-
 // switchConn is the socket the handshake of a handed-over connection runs on: the helper's way to the
-// gateway. After a move it is still read, for what the gateway sends there, until letGo. Where the
-// connection could not move by itself, what is written goes to the direct socket (goBy). It is no more
-// than a net.PacketConn, so quic-go asks nothing of a socket underneath.
+// gateway. After a move what is written goes to the direct socket (goBy), and both are read (readToo) until
+// letGo. It is no more than a net.PacketConn, so quic-go asks nothing of a socket underneath.
 type switchConn struct {
 	peer netip.AddrPort
 	addr *net.UDPAddr
@@ -408,10 +363,8 @@ type movedFrom struct {
 	// oldWayStays and oldWayQuiet as they were at the move
 	stays, quiet time.Duration
 	at           time.Time // of the move
-	how          string
-	fits         int // the largest packet known to come through both ways, or 0
-	// half: whole-size packets came by the old way only; late: a probe got no answer
-	half, late bool
+	fits         int       // the largest packet known to come through both ways, or 0
+	half         bool      // whole-size packets came by the old way only
 
 	mu    sync.Mutex
 	state int
@@ -437,9 +390,6 @@ func (m *movedFrom) leave() {
 	}
 	m.state = moveBack
 	m.sc.goBy(nil)
-	for _, l := range m.owns {
-		l.goBy(m.sc.u)
-	}
 }
 
 // close lets the old way go once a goodbye is through it.
@@ -455,6 +405,7 @@ func (m *movedFrom) close() {
 	}
 }
 
+// own is what came by the direct socket in use.
 func (m *movedFrom) own() *wayCount {
 	if n := len(m.owns); n > 0 {
 		return &m.owns[n-1].got
@@ -464,109 +415,30 @@ func (m *movedFrom) own() *wayCount {
 
 // tell is the log's line about both ways since the move. It is what the next change here is made after.
 func (m *movedFrom) tell() string {
-	return fmt.Sprintf("%.1f s after the move: %s by your own line, %s by the config", time.Since(m.at).Seconds(), m.own(), &m.sc.got)
+	var sent int64
+	if n := len(m.owns); n > 0 {
+		sent = m.owns[n-1].sent.Load()
+	}
+	return fmt.Sprintf("%.1f s after the move: %d packets sent by your own line; %s came by it, %s by the config",
+		time.Since(m.at).Seconds(), sent, m.own(), &m.sc.got)
 }
 
-// unlock makes quic-go move c although the gateway said that its clients should not (quic-go refuses
-// then). Cloudflare's own server library says so unless told otherwise, and moves its connections all the
-// same; what it does with this one is seen at once, by the answer to the probe.
-func unlock(c *quic.Conn) (forbidden, found bool) {
-	f := reflect.ValueOf(c).Elem().FieldByName("peerParams")
-	if !f.IsValid() || f.Kind() != reflect.Pointer || f.IsNil() {
-		return false, false
-	}
-	d := f.Elem().FieldByName("DisableActiveMigration")
-	if !d.IsValid() || d.Kind() != reflect.Bool {
-		return false, false
-	}
-	b := (*bool)(unsafe.Pointer(d.UnsafeAddr()))
-	forbidden, *b = *b, false
-	return forbidden, true
-}
-
-// take moves the connection of t to l, the way QUIC has for it, or else (probe false, or no answer to it)
-// as a NAT would.
-func (m *movedFrom) take(ctx context.Context, t *masqueTunnel, l *ownLine, probe bool) error {
+// take puts l under the connection of t.
+func (m *movedFrom) take(t *masqueTunnel, l *ownLine) error {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.state != moveChecked {
-		m.mu.Unlock()
 		_ = l.Close()
 		return context.Canceled
 	}
-	var last *ownLine
-	if n := len(m.owns); n > 0 {
-		last = m.owns[n-1]
-	}
 	m.owns = append(m.owns, l)
-	m.mu.Unlock()
 	was := t.cut
 	t.cut = func() { _ = l.SetWriteDeadline(time.Unix(1, 0)); _ = l.Close(); was() }
-	m.sc.got.reset()
-	m.at, m.late = time.Now(), false
-	swap := func() {
-		m.at = time.Now()
-		m.sc.got.reset()
-		m.sc.goBy(l)
-		if last != nil {
-			last.goBy(l)
-		}
-	}
-	why := "without a probe"
-	if probe && t.quic != nil {
-		forbidden, _ := unlock(t.quic)
-		tr := &quic.Transport{Conn: l, ConnectionIDLength: 20}
-		path, err := t.quic.AddPath(tr)
-		if err == nil {
-			before := l.sent.Load()
-			pctx, cancel := context.WithTimeout(ctx, moveProbeWait)
-			gone := time.AfterFunc(moveProbeGone, func() {
-				if l.sent.Load() == before {
-					cancel() // the gateway gave no spare connection ID: nothing can leave
-				}
-			})
-			err = path.Probe(pctx)
-			gone.Stop()
-			cancel()
-			if ctx.Err() != nil {
-				err = ctx.Err()
-			} else if err == nil {
-				// quic-go's HTTP/3 looked at the connection's socket when it began, under this lock only,
-				// and Switch changes that without it: past the lock the look is over
-				_ = t.quic.ConnectionState()
-				if err = path.Switch(); err == nil {
-					m.how = "asked first"
-					if forbidden {
-						m.how += ", against its wish"
-					}
-					m.at = time.Now()
-					m.sc.got.reset()
-					m.sc.goBy(l)
-				}
-			}
-			if l.sent.Load() > before {
-				// quic-go reads l now, whatever became of the probe, and l lives as long as the connection
-				t.close = append([]func(){func() { _ = tr.Close(); _ = l.Close() }}, t.close...)
-				if err != nil && ctx.Err() == nil {
-					m.how, m.late = "swapped, no answer to the probe", true
-					swap()
-				}
-				return ctx.Err()
-			}
-			_ = path.Close()
-			why = "no spare connection ID"
-		} else {
-			why = shortErr(err)
-		}
-		_ = tr.Close()
-		_ = l.SetReadDeadline(time.Time{})
-	}
 	t.close = append([]func(){func() { _ = l.Close() }}, t.close...)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	m.how = "swapped, " + why
+	m.sc.got.reset()
 	m.sc.readToo(l)
-	swap()
+	m.at = time.Now()
+	m.sc.goBy(l)
 	return nil
 }
 
@@ -584,6 +456,7 @@ type moveProof struct {
 	over   bool
 	first  time.Time // the first answer over the socket being tried
 	goesOn bool      // a question asked well after that was answered too
+	pings  bool      // one was answered on the helper's way: the tunnel lets them through
 	whole  int       // the largest ping that came back
 	asked  [256]time.Time
 
@@ -637,6 +510,7 @@ func (r *moveProof) read() {
 			return
 		case !ok:
 		case round == 0:
+			r.pings = r.pings || size > 0
 			tell(r.settled)
 		case round == r.want:
 			r.whole = max(r.whole, size)
@@ -679,7 +553,7 @@ func (r *moveProof) ask(round byte, size int) {
 	if size > 0 {
 		b = echoRequest(r.src, to.Addr(), r.id, uint16(round)<<8|uint16(seq), size)
 	} else {
-		b = dnsQuestion(r.src, to, round, seq, false)
+		b = dnsQuestion(r.src, to, round, seq)
 	}
 	select {
 	case r.out <- b:
@@ -690,9 +564,11 @@ func (r *moveProof) ask(round byte, size int) {
 	}
 }
 
-// settle waits for an answer on the helper's way: the handshake is confirmed then and the gateway settled.
+// settle waits for an answer on the helper's way: the handshake is confirmed then and the gateway
+// settled. It asks there with a ping too: only where one is answered does its silence later say something.
 func (r *moveProof) settle(ctx context.Context) error {
-	r.ask(0, 0)
+	ask := func() { r.ask(0, 0); r.ask(0, movedRoom) }
+	ask()
 	end := time.NewTimer(moveSettle)
 	defer end.Stop()
 	again := time.NewTicker(900 * time.Millisecond)
@@ -701,9 +577,15 @@ func (r *moveProof) settle(ctx context.Context) error {
 		select {
 		case <-r.settled:
 			r.t.carried = true
-			return nil
+			r.mu.Lock()
+			pings := r.pings
+			r.mu.Unlock()
+			if pings {
+				return nil
+			}
+			end.Reset(movePing)
 		case <-again.C:
-			r.ask(0, 0)
+			ask()
 		case <-end.C:
 			return nil // no answer to a DNS question is no proof the move would fail
 		case err := <-r.ended:
@@ -717,18 +599,16 @@ func (r *moveProof) settle(ctx context.Context) error {
 var (
 	errMoveMute   = errors.New("nothing came back on the direct socket")
 	errMoveSilent = errors.New("the direct socket went silent after the first answer")
+	errMoveSmall  = errors.New("no large packet came back on the direct socket")
 )
 
-// live says whether the tunnel lives on the way m took it to: errMoveMute and errMoveSilent when not.
-func (r *moveProof) live(ctx context.Context, round byte, m *movedFrom) error {
+// live says whether the tunnel lives on the way m took it to: errMoveMute, errMoveSilent and, when hasty,
+// errMoveSmall when not.
+func (r *moveProof) live(ctx context.Context, round byte, m *movedFrom, hasty bool) error {
 	r.mu.Lock()
 	r.want, r.first, r.goesOn, r.whole = round, time.Time{}, false, 0
 	r.mu.Unlock()
-	wait := moveTry
-	if m.late {
-		wait = max(moveTry-moveProbeWait/2, moveTry/2) // the socket had the time of the probe already
-	}
-	end := time.NewTimer(wait)
+	end := time.NewTimer(moveTry)
 	defer end.Stop()
 	tick := time.NewTicker(moveAsk)
 	defer tick.Stop()
@@ -760,7 +640,7 @@ func (r *moveProof) live(ctx context.Context, round byte, m *movedFrom) error {
 			return ctx.Err()
 		}
 		r.mu.Lock()
-		first, goesOn, whole := r.first, r.goesOn, r.whole
+		first, goesOn, whole, pings := r.first, r.goesOn, r.whole, r.pings
 		r.mu.Unlock()
 		if !heard && !first.IsZero() {
 			heard = true
@@ -768,6 +648,8 @@ func (r *moveProof) live(ctx context.Context, round byte, m *movedFrom) error {
 		}
 		own, old := m.own(), &m.sc.got
 		switch {
+		case hasty && pings && goesOn && whole == 0 && time.Since(first) > moveWhole:
+			return errMoveSmall
 		case goesOn && (whole >= wholeRoom || time.Since(first) > moveWhole):
 		case timeUp && heard:
 			return errMoveSilent
@@ -817,19 +699,23 @@ func (p *helperPlan) move(ctx context.Context, acc *Account, peer netip.AddrPort
 			_ = l.Close()
 			return ctx.Err()
 		}
-		if err := m.take(ctx, t, l, !p.noProbe); err != nil {
+		if err := m.take(t, l); err != nil {
 			return err
 		}
-		err = r.live(ctx, byte(try+1), m)
+		err = r.live(ctx, byte(try+1), m, p.small < moveHasty)
 		switch {
 		case err == nil:
-			p.noProbe = len(m.how) > 7 && m.how[:7] == "swapped"
 			return nil
+		case errors.Is(err, errMoveSmall):
+			p.small++
+			logf("handoff: %s, only small ones: %s", err, m.tell())
+			p.own.look(ctx)
+			return errNoMove // the next connection has better chances than another socket of this one
 		case !errors.Is(err, errMoveMute) && !errors.Is(err, errMoveSilent):
 			return err
 		}
 		heard = heard || m.own().all.Load() > 0
-		logf("handoff: %s (try %d, %s): %s", err, try+1, m.how, m.tell())
+		logf("handoff: %s (try %d): %s", err, try+1, m.tell())
 		p.own.look(ctx) // while the next socket is tried: nobody waits for it at the end
 	}
 	if !heard {
@@ -865,7 +751,7 @@ func (p *helperPlan) settled(t *masqueTunnel) {
 func (p *helperPlan) linger(t *masqueTunnel, m *movedFrom, b *bootTunnel) {
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
-	told, open, stays, said := 0, true, m.half, false
+	told, open, said := 0, true, false
 	own, old := m.own(), &m.sc.got
 	seen, all, large := old.all.Load(), own.all.Load(), own.large.Load()
 	quietFrom, bursts, burst := time.UnixMilli(old.last.Load()), 0, time.Time{}
@@ -899,13 +785,11 @@ func (p *helperPlan) linger(t *masqueTunnel, m *movedFrom, b *bootTunnel) {
 				m.mu.Unlock()
 				p.drop(b)
 				logf("handoff: the config is off")
-				if stays {
-					p.path("direct")
-				}
+				p.path("direct", false)
 			case !quiet && !said:
-				stays, said = true, true
+				said = true
 				logf("handoff: the gateway still sends by the config, which stays on: %s", m.tell())
-				p.path("both")
+				p.path("both", true)
 			}
 			if open && now.After(burst) {
 				// ever more seldom: a phone pays for them

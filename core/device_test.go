@@ -14,19 +14,12 @@ func TestCountryWithADeviceForEachTunnel(t *testing.T) {
 	for _, c := range []struct {
 		name, ip string
 		layers   string // whose inner gateway the rig has
-		swap     bool
 		change   func(*Config, *handoffRig)
 		want     Status
 	}{
-		{"M-H3", farIP, "", false, nil, Status{Way: "move", Detail: "MASQUE HTTP/3"}},
-		{"AWG", innerWeb, "gool", false, func(x *Config, r *handoffRig) {
-			x.Transport, x.Peers, x.InnerPeers = "wg", x.InnerPeers, nil
-		}, Status{Way: "under", Detail: "WireGuard plain"}},
-		{"M-H2", innerWeb, "mim", true, func(x *Config, r *handoffRig) {
-			x.Transport, x.H2, x.Peers, x.InnerPeers = "masque", true, x.InnerPeers, nil
-		}, Status{Way: "under", Detail: "MASQUE HTTP/2"}},
-		{"Gool", innerWeb, "gool", false, nil, Status{Detail: "Gool · MASQUE HTTP/3 → WireGuard plain"}},
-		{"MiM", innerWeb, "mim", false, nil, Status{Detail: "MASQUE in MASQUE · MASQUE HTTP/3 → MASQUE HTTP/2"}},
+		{"M-H3", farIP, "", nil, Status{Way: "move", Detail: "MASQUE HTTP/3"}},
+		{"Gool", innerWeb, "gool", nil, Status{Detail: "Gool · MASQUE HTTP/3 → WireGuard plain"}},
+		{"MiM", innerWeb, "mim", nil, Status{Detail: "MASQUE in MASQUE · MASQUE HTTP/3 → MASQUE HTTP/2"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newHandoffRig(t)
@@ -36,11 +29,7 @@ func TestCountryWithADeviceForEachTunnel(t *testing.T) {
 			if c.layers != "" {
 				layered = layersOn(t, r, c.layers)
 			}
-			if c.swap {
-				swapMasque(t, r)
-			}
 			s, socks := r.start(t, "handshake", func(x *Config) {
-				x.Helper.Outer = []string{r.peer.String()}
 				if layered != nil {
 					layered(x)
 				}

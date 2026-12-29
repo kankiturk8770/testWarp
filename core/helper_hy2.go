@@ -8,9 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -21,37 +19,26 @@ import (
 )
 
 // hy2Client is a Hysteria2 server: one QUIC connection signed in by an HTTP/3 request, then a
-// stream per TCP connection asked for.
+// stream per TCP connection asked for, and datagrams for UDP (helper_udp.go).
 type hy2Client struct {
 	udp net.PacketConn
 	tr  *quic.Transport
 	q   *quic.Conn
+
+	udpOK bool // the server carries UDP
+	mu    sync.Mutex
+	open  map[uint32]*hy2Packets
 }
 
 func openHy2(ctx context.Context, h *Helper) (*hy2Client, error) {
 	if outboundOf(ctx).Proxy != "" {
 		return nil, errors.New("hysteria2 is UDP and cannot go through the upstream proxy")
 	}
-	ips := []netip.Addr{}
-	if ip, err := netip.ParseAddr(strings.Trim(h.Host, "[]")); err == nil {
-		ips = append(ips, ip.Unmap())
-	} else if ips, err = lookupHelper(ctx, h.Host); err != nil {
+	to, err := helperAddr(ctx, h.Host, uint16(h.Port))
+	if err != nil {
 		return nil, err
 	}
-	var to netip.AddrPort
-	for _, ip := range ips {
-		if outboundOf(ctx).allows(ip) && (!to.IsValid() || (ip.Is4() && !to.Addr().Is4())) {
-			to = netip.AddrPortFrom(ip, uint16(h.Port))
-		}
-	}
-	if !to.IsValid() {
-		return nil, errors.New("no address of the allowed family")
-	}
-	network := "udp4"
-	if to.Addr().Is6() {
-		network = "udp6"
-	}
-	u, err := net.ListenUDP(network, nil)
+	u, err := net.ListenUDP(udpNetwork(to.Addr()), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +79,7 @@ func openHy2(ctx context.Context, h *Helper) (*hy2Client, error) {
 		c.Close()
 		return nil, fmt.Errorf("hysteria2: the server refused the password (http %s)", strconv.Itoa(rsp.StatusCode))
 	}
+	c.udpOK, _ = strconv.ParseBool(rsp.Header.Get("Hysteria-UDP"))
 	return c, nil
 }
 

@@ -1,60 +1,11 @@
 package core
 
 import (
-	"context"
 	"net"
 	"net/netip"
-	"reflect"
 	"testing"
 	"time"
-	"unsafe"
-
-	"github.com/quic-go/quic-go"
 )
-
-// The gateway forbids its clients to move (quiche's servers do unless told otherwise), quic-go obeys, and
-// unlock is what reaches into it. A quic-go in which that finds nothing any more has to fail here, not on a
-// phone.
-func TestUnlock(t *testing.T) {
-	addr, key := h3Server(t, farStack(t))
-	dir := t.TempDir()
-	masqueAccount(t, dir, "masque.json", key)
-	acc, err := LoadAccount(dir + "/masque.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	mt, err := dialMasque(ctx, acc, addr, MasqueOpts{}, 3*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mt.Close()
-	if forbidden, found := unlock(mt.quic); !found || forbidden {
-		t.Fatalf("found %v, forbidden %v", found, forbidden)
-	}
-	forbid(mt.quic)
-	pc, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr := &quic.Transport{Conn: pc, ConnectionIDLength: 20}
-	defer pc.Close()
-	defer tr.Close()
-	if _, err := mt.quic.AddPath(tr); err == nil {
-		t.Fatal("quic-go does not look at the field any more")
-	}
-	if forbidden, found := unlock(mt.quic); !found || !forbidden {
-		t.Fatalf("found %v, forbidden %v", found, forbidden)
-	}
-	path, err := mt.quic.AddPath(tr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := path.Probe(ctx); err != nil {
-		t.Fatal(err)
-	}
-}
 
 // Reading the own line and the old way through one socket: every packet comes once, from whichever way,
 // and what was let go is not read any more.
@@ -136,10 +87,4 @@ func TestSwitchConnReadsBothWays(t *testing.T) {
 	if m := l.got.all.Load(); m != 6 {
 		t.Fatalf("%d packets counted by the own line", m)
 	}
-}
-
-// forbid does to a connection what a gateway's transport parameters would.
-func forbid(c *quic.Conn) {
-	p := reflect.ValueOf(c).Elem().FieldByName("peerParams")
-	*(*bool)(unsafe.Pointer(p.Elem().FieldByName("DisableActiveMigration").UnsafeAddr())) = true
 }

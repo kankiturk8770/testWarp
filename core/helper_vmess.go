@@ -48,6 +48,7 @@ type vmessStream struct {
 	dec  *vmessBody
 	rest []byte
 	done bool
+	udp  bool // each chunk is a packet
 }
 
 // vmessBody is one direction's chunks: a masked length, then the sealed payload.
@@ -94,7 +95,7 @@ func (b *vmessBody) seal(dst, p []byte) []byte {
 	return b.a.Seal(dst, b.nonce(), p, nil)
 }
 
-func vmessConn(c net.Conn, h *Helper, addr string) (net.Conn, error) {
+func vmessConn(c net.Conn, h *Helper, addr string, udp bool) (net.Conn, error) {
 	id, err := uuidBytes(h.ID)
 	if err != nil {
 		return nil, err
@@ -103,18 +104,18 @@ func vmessConn(c net.Conn, h *Helper, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &vmessStream{Conn: c, sec: vmessGCM, key: randBytes(16), iv: randBytes(16), resV: randBytes(1)[0]}
+	s := &vmessStream{Conn: c, sec: vmessGCM, key: randBytes(16), iv: randBytes(16), resV: randBytes(1)[0], udp: udp}
 	if h.Method == "chacha20-poly1305" {
 		s.sec = vmessChaCha
 	}
 	cmd := md5.Sum(append(append([]byte(nil), id...), "c48619fe-8f02-49e0-b9e9-edf763e17e21"...))
 
 	// the request: version 1, the body's iv and key, the answer's check byte, options (chunked,
-	// lengths masked), padding length and cipher, reserved, CONNECT, address, padding, checksum
+	// lengths masked), padding length and cipher, reserved, CONNECT or UDP, address, padding, checksum
 	pad := between(0, 15)
 	r := append([]byte{1}, s.iv...)
 	r = append(r, s.key...)
-	r = append(r, s.resV, 0x01|0x04, byte(pad<<4)|s.sec, 0, 1)
+	r = append(r, s.resV, 0x01|0x04, byte(pad<<4)|s.sec, 0, map[bool]byte{false: 1, true: 2}[udp])
 	r = append(append(r, a...), randBytes(pad)...)
 	f := fnv.New32a()
 	_, _ = f.Write(r)
@@ -240,6 +241,8 @@ func (s *vmessStream) Read(p []byte) (int, error) {
 		s.rest = out
 	}
 	n := copy(p, s.rest)
-	s.rest = s.rest[n:]
+	if s.rest = s.rest[n:]; s.udp {
+		s.rest = nil
+	}
 	return n, nil
 }

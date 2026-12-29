@@ -24,6 +24,8 @@ type HelperReport struct {
 	RTT  int    `json:"rtt_ms,omitempty"`
 	// Gateway: Cloudflare's MASQUE gateways answer through it
 	Gateway bool `json:"gateway"`
+	// UDP: it carries UDP, which AWG and WG need
+	UDP bool `json:"udp"`
 	// the Cloudflare site the phone's own line reaches; the handshake moves from the config to the line
 	// most surely when both reach the same one (Same), but it moved between two on a phone as well
 	LineColo string `json:"line_colo,omitempty"`
@@ -60,7 +62,7 @@ func CheckHelper(ctx context.Context, text, file string, probe bool) (*HelperRep
 		return nil, err
 	}
 	defer link.Close()
-	// both at once: where it is, and whether a gateway answers through it
+	// all at once: where it is, whether a gateway answers through it, and whether UDP goes through it
 	var tr *Trace
 	var terr, gerr error
 	wg.Add(1)
@@ -69,6 +71,14 @@ func CheckHelper(ctx context.Context, text, file string, probe bool) (*HelperRep
 		if gerr = gatewayThrough(ctx, link, file); gerr != nil && h.Kind == "wireguard" && gatewayOverUDP(ctx, h, file) {
 			logf("config test: gateways answer through it over UDP only: %s", shortErr(gerr))
 			gerr = nil
+		}
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		err := carriesUDP(ctx, h)
+		if r.UDP = err == nil; !r.UDP {
+			logf("config test: AWG and WG cannot go through it: %s", shortErr(err))
 		}
 	}()
 	tr, terr = traceVia(ctx, link.Dial, checkURLs, 8*time.Second)

@@ -7,7 +7,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
@@ -16,12 +19,12 @@ import java.io.File
 import java.util.Base64
 import java.util.UUID
 
-/** How much of a connection goes through the config the user picked for a country (every protocol, 0.22.0). */
+/** How much of a connection goes through the config the user picked for a country (every protocol by itself, 0.23.3). */
 enum class ExitMode(val title: String, val value: String, val about: String) {
     /** the first handshake only; then the config is off */
-    HANDSHAKE("فقط دست‌دادن", "handshake", "دست‌دادن از راه کانفیگ، بعد کانفیگ خاموش و همه‌چیز روی خط خودت."),
+    HANDSHAKE("فقط دست‌دادن", "handshake", "فقط اتصال اول از کانفیگ رد می‌شود؛ بعد کانفیگ خاموش و همه‌چیز روی خط خودت."),
     /** the same, and when the line lands on another Cloudflare site the config carries it all */
-    AUTO("خودکار", "auto", "اول فقط دست‌دادن؛ اگر خط خودت نگرفت، کل مسیر از کانفیگ."),
+    AUTO("خودکار", "auto", "اول فقط دست‌دادن؛ اگر روی خط خودت نگرفت، کل مسیر از کانفیگ."),
     ALL("کل مسیر", "all", "همه‌ی ترافیک WARP از داخل کانفیگ می‌رود.");
 
     companion object {
@@ -63,6 +66,8 @@ data class ExitTest(
     val gateway: Boolean = false,
     /** both reach the same Cloudflare site: the connection can move from the config to the line */
     val same: Boolean = false,
+    /** it carries UDP: AWG and WG can go through it; null: a test of before 0.23.3 did not ask */
+    val udp: Boolean? = null,
 )
 
 /** The user's configs (kept in [kv], the text of each sealed with [seal]). */
@@ -120,7 +125,7 @@ class ExitStore(
             .put("cc", c.cc).put("ccFixed", c.ccFixed).apply {
                 c.test?.let { t ->
                     put("test", JSONObject().put("at", t.at).put("error", t.error ?: "").put("rtt", t.rttMs).put("colo", t.colo).put("loc", t.loc)
-                        .put("line", t.lineColo).put("gateway", t.gateway).put("same", t.same))
+                        .put("line", t.lineColo).put("gateway", t.gateway).put("same", t.same).apply { t.udp?.let { put("udp", it) } })
                 }
             }
 
@@ -129,7 +134,7 @@ class ExitStore(
             if (j.optString("cfg").isBlank()) return null
             val t = j.optJSONObject("test")?.let {
                 ExitTest(it.optLong("at"), it.optString("error").ifBlank { null }, it.optInt("rtt"), it.optString("colo"), it.optString("loc"),
-                    it.optString("line"), it.optBoolean("gateway"), it.optBoolean("same"))
+                    it.optString("line"), it.optBoolean("gateway"), it.optBoolean("same"), if (it.has("udp")) it.optBoolean("udp") else null)
             }
             return ExitConfig(id, j.optString("name"), j.optString("kind"), j.optString("cc"), j.optBoolean("ccFixed"), t)
         }
@@ -210,8 +215,11 @@ object ExitConfigs {
 
     private fun refresh(s: ExitStore) = _state.update { it.copy(list = s.all()) }
 
-    /** For the screenshots. */
-    internal fun show(s: State) { _state.value = s }
+    /** For the screenshots: [s] is what stays, so a reading that has begun ends first. */
+    internal fun show(s: State) {
+        runBlocking { scope.coroutineContext.job.children.toList().joinAll() }
+        _state.value = s
+    }
 
     fun clearNote() = _state.update { it.copy(note = "") }
 
@@ -285,11 +293,11 @@ object ExitConfigs {
             val r = ask(req.put("config", text))
             if (!r.optBoolean("ok")) ExitTest(now, r.optString("code").ifBlank { Err.HELPER_FAILED })
             else ExitTest(now, null, r.optInt("rtt_ms"), r.optString("colo"), r.optString("loc"), r.optString("line_colo"),
-                r.optBoolean("gateway"), r.optBoolean("same"))
+                r.optBoolean("gateway"), r.optBoolean("same"), if (r.has("udp")) r.optBoolean("udp") else null)
         }
         s.edit(id) { it.copy(test = t, cc = if (!it.ccFixed && t.loc.length == 2) t.loc.uppercase() else it.cc) } ?: return null
         Engine.note("exit config test: " + if (t.error != null) "ERR ${t.error}" else
-            "${t.loc} ${t.colo} ${t.rttMs} ms, own line ${t.lineColo.ifBlank { "?" }}, gateway ${t.gateway}, same site ${t.same}")
+            "${t.loc} ${t.colo} ${t.rttMs} ms, own line ${t.lineColo.ifBlank { "?" }}, gateway ${t.gateway}, same site ${t.same}, udp ${t.udp ?: "?"}")
         return t
     }
 
@@ -298,6 +306,36 @@ object ExitConfigs {
     fun remove(ctx: Context, id: String) = edit(ctx) { it.remove(id) }
 
     private fun edit(ctx: Context, f: (ExitStore) -> Unit) { val s = store(ctx); scope.launch { f(s); refresh(s) } }
+}
+
+/**
+ * What was learnt about WireGuard and a config on one kind of network: «it does not get out of it again»
+ * ([Err.HANDOFF_FAILED]) or «it does not even get in» ([Err.HELPER_NO_UDP]). For [KEEP_MS] the next connect
+ * then starts with what works; after that WireGuard gets its chance again.
+ */
+class ExitMemory(private val kv: Kv, private val now: () -> Long = System::currentTimeMillis) {
+    private fun key(id: String, n: NetKind) = "exit_wg:$id@${n.key}"
+
+    /** Keeps [code] when it says something about the config and WireGuard, else nothing. */
+    fun put(id: String, n: NetKind, code: String) {
+        if (code == Err.HANDOFF_FAILED || code == Err.HELPER_NO_UDP) kv.put(key(id, n), "$code ${now()}")
+    }
+
+    fun forget(id: String, n: NetKind) { if (kv.get(key(id, n)) != null) kv.put(key(id, n), "") }
+
+    /** M-H3 goes first with this config ([c]) in [mode]. */
+    fun stays(c: ExitConfig, n: NetKind, mode: ExitMode): Boolean {
+        val (code, at) = kv.get(key(c.id, n))?.split(' ')?.takeIf { it.size == 2 } ?: listOf("", "0")
+        val t = at.toLongOrNull() ?: 0
+        // a later test of the config knows better
+        val test = c.test?.takeIf { it.error == null && it.udp != null && it.at > t }
+        if (test?.udp == false) return true
+        val fresh = now() - t in 0 until KEEP_MS
+        // «خودکار» lets the config carry WireGuard, so only one without UDP is in its way
+        return fresh && (code == Err.HELPER_NO_UDP && test == null || code == Err.HANDOFF_FAILED && mode == ExitMode.HANDSHAKE)
+    }
+
+    companion object { const val KEEP_MS = 6 * 3600_000L }
 }
 
 /** How the running (or starting) connection uses the config of a country, for the connect screen. */
@@ -310,25 +348,37 @@ data class ExitLine(
      * both: they go on the user's own line, and the gateway still answers through the config
      */
     val path: String = "",
-    /** under: the protocol runs inside the M-H3 tunnel that took the country */
-    val way: String = "",
+    /** The config is still connected: it is let go a few seconds after the move, once that is proven. */
+    val configOn: Boolean = false,
+    /** The protocol the user chose, where another one took its place (Options.throughCountry); empty: it is the one. */
+    val instead: String = "",
 ) {
     /** What is being done now, in a few words. */
     val doing: String get() = when (stage) {
         "helper" -> "وصل شدن به سرور ${place()}…"
         "handshake" -> "دست دادن از ${place()}…"
         "moving" -> "انتقال به خط خودت…"
-        "inner" -> "وصل شدن پروتکل از ${place()}…"
         else -> ""
     }
 
-    /** How the packets go, once connected. */
-    val how: String get() = when (path) {
-        "direct" -> if (way == "under") "${place()} · کانفیگ خاموش · داخل \u2066M-H3\u2069 روی خط خودت"
-            else "دست‌دادن از ${place()} · کانفیگ خاموش · خط خودت"
-        "both" -> "ارسال از خط خودت · بخشی از جواب‌ها از کانفیگ ${place()}"
-        "helper" -> "کل مسیر از کانفیگ ${place()}"
-        else -> ""
+    /**
+     * The line after a look at the core. WireGuard's config comes on for a moment every two minutes, for a new
+     * key: that is not «still connected», so once off it reads off as long as the packets go directly.
+     */
+    fun after(st: Kanki.Status): ExitLine {
+        val now = if (st.ready) st.path else ""
+        return copy(stage = "", path = now, configOn = st.helperOn && (configOn || path != "direct" || now != "direct"))
+    }
+
+    /** How the packets go, once connected. [proto] is what they are in (the chip beside it says the same). */
+    fun how(proto: String): String {
+        val whose = if (instead.isBlank()) "" else "\u2066$proto\u2069 به‌جای \u2066$instead\u2069 · "
+        return when (path) {
+            "direct" -> whose + "خروج از ${place()}" + (if (whose.isEmpty()) " روی خط خودت" else "") + if (configOn) " · کانفیگ هنوز وصل" else " · کانفیگ خاموش"
+            "both" -> whose + (if (whose.isEmpty()) "ارسال از خط خودت · " else "") + "بخشی از جواب‌ها از کانفیگ ${place()}"
+            "helper" -> whose + "کل مسیر از کانفیگ ${place()}"
+            else -> ""
+        }
     }
 
     fun place(): String = Colos.COUNTRY_NAMES[cc] ?: "کانفیگ"

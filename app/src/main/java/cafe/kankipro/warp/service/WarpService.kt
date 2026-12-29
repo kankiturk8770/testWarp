@@ -37,6 +37,8 @@ import cafe.kankipro.warp.core.ErrException
 import cafe.kankipro.warp.core.ErrScope
 import cafe.kankipro.warp.core.ExitConfigs
 import cafe.kankipro.warp.core.ExitLine
+import cafe.kankipro.warp.core.ExitMemory
+import cafe.kankipro.warp.core.SharedPrefsKv
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,18 +120,25 @@ class WarpService : VpnService() {
                 Engine.update { it.copy(exit = ExitLine(c.cc)) }
                 Engine.note("own country: ${c.cc.ifBlank { "?" }} (${c.kind}), mode ${options.exitMode.value}")
             }
-            val chain = Options.chain(options, Prefs.lastGood(this))
+            val memory = ExitMemory(SharedPrefsKv.of(this))
+            val stays = options.exitOn && ExitConfigs.store(this).byId(options.exitId)?.let { memory.stays(it, NetKind.of(this), options.exitMode) } == true
+            val chain = Options.chain(options, Prefs.lastGood(this), stays = stays, teamMasque = ZeroTrust.masqueFile(this) != null)
+            if (options.exitOn && chain.first().transport != options.transport) Engine.note("own country: ${options.transport.short} " +
+                (if (stays && Kanki.protoOf(options) == Proto.WG) "did not get through this config, or not out of it, a while ago" else "is one TCP connection and cannot leave the config") + ": M-H3 in its place")
             Engine.note("chain: " + chain.joinToString(" → ") { it.transport.short } + if (options.zRoute) " (Z-Core)" else "")
             var lastError: Err? = null
             for ((i, c) in chain.withIndex()) {
                 if (!alive()) return
                 Engine.update { it.copy(transport = c.transport, attempt = i + 1, attempts = chain.size, proven = 0, gateway = "",
-                    message = "${c.transport.short}…", z = c.zRoute) }
+                    message = "${c.transport.short}…", z = c.zRoute,
+                    exit = it.exit?.copy(stage = "", instead = if (c.transport == options.transport) "" else options.transport.short)) }
                 Engine.note("try ${i + 1}/${chain.size}: ${c.transport.title}${if (c.zRoute) " · Z" else ""}")
                 val err = tryKanki(mine, c, i, fromReserve && i == 0) ?: return
                 if (!alive()) return
                 lastError = err
                 Engine.noteError("${c.transport.short}${if (c.zRoute) " · Z" else ""} [${Category.of(c).tag}@${NetKind.of(this).key}]", err)
+                if (c.exitOn && Kanki.protoOf(c) == Proto.WG && c.transport != Transport.GOOL) memory.put(c.exitId, NetKind.of(this), err.code)
+                if (c.exitOn && err.code in Err.OF_THE_CONFIG) break
                 if (i + 1 < chain.size) Engine.update { it.copy(message = "${chain[i + 1].transport.short}…") }
             }
             shutdown(lastError ?: Err(Err.NO_GATEWAY, "no protocol of the chain answered"))
@@ -153,14 +162,10 @@ class WarpService : VpnService() {
             Kanki.ensure(this, t)?.let { return Err(Err.NO_ACCOUNT, "${t.title}: the WARP account was not made: $it") }
             Engine.note("${t.title}: account ready")
         }
-        for (extra in Kanki.exitAccounts(c)) {
-            if (Kanki.account(this, extra) != null) continue
+        Kanki.exitAccount(c)?.takeIf { Kanki.account(this, it) == null }?.let { extra ->
             Engine.update { it.copy(message = "ساخت اکانت WARP…") }
-            // without this one the protocol has nothing to run in; without the others the core makes do with the devices it has
-            val needed = c.exitUnder && extra == Kanki.exitOuter(c)
-            val why = Kanki.register(this, "masque", extra, timeoutS = if (needed) 120 else 25) ?: continue
-            if (needed) return Err(Err.NO_ACCOUNT, "${t.title}: the WARP account for the country was not made: $why")
-            Engine.note("own country: no $extra: $why")
+            // without it the core makes do with the devices it has
+            Kanki.register(this, "masque", extra, timeoutS = 25)?.let { Engine.note("own country: no $extra: $it") }
         }
         val file = Kanki.outerAccountFile(this, c) ?: return Err(Err.Z_NOT_ACTIVE, "${t.title}: no Zero Trust account")
         if (Kanki.account(this, file) == null) return Err(Err.NO_ACCOUNT, "${t.title}: the account file $file could not be read")
@@ -197,8 +202,8 @@ class WarpService : VpnService() {
                 Engine.update { it.copy(gateway = st.gateway, proven = maxOf(it.proven, 2),
                     message = if (st.ready) it.message else "دست دادن با ${st.gateway}…") }
             }
-            if (c.exitOn && (st.stage != Engine.state.value.exit?.stage || st.way != Engine.state.value.exit?.way)) Engine.update { s ->
-                val line = s.exit?.copy(stage = st.stage, way = st.way)
+            if (c.exitOn && st.stage != Engine.state.value.exit?.stage) Engine.update { s ->
+                val line = s.exit?.copy(stage = st.stage)
                 s.copy(exit = line, message = line?.doing?.ifBlank { null } ?: s.message)
             }
             if (!st.ready) { delay(150); continue }
@@ -220,14 +225,15 @@ class WarpService : VpnService() {
             Engine.note("verified via ${t.title} (${st.gateway}): ${egress.ip} ${egress.colo} warp=${egress.warp}")
             Engine.note("✓ connected: $actual")
             Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
-                egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime(), exit = it.exit?.copy(stage = "", path = st.path, way = st.way)) }
+                egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime(), exit = it.exit?.after(st)) }
             if (c.exitOn) {
+                if (Kanki.protoOf(c) == Proto.WG && st.path == "direct") ExitMemory(SharedPrefsKv.of(this)).forget(c.exitId, NetKind.of(this))
                 val how = when (st.path) {
                     "direct" -> "directly on the own line; the config goes off once nothing comes by it any more"
                     "both" -> "on the own line, and part of the answers come through the config"
                     else -> "through the config"
                 }
-                Engine.note("own country: packets go $how" + if (st.way == "under") "; $actual runs inside an M-H3 tunnel (${st.outer})" else "")
+                Engine.note("own country: packets go $how")
             }
             if (st.nat64.isNotBlank()) Engine.note("nat64: exit in ${st.nat64}")
             foreground("وصل · ${t.short} · ${egress.colo}")
@@ -257,10 +263,8 @@ class WarpService : VpnService() {
     }
 
     /** Keeps the gateway that carried this connection on the user's own line, in the list it belongs to. */
-    private fun rememberGateway(o: Options, st: Kanki.Status) = when {
-        st.path == "helper" -> Unit // the user's server reached it, not this line
-        st.way == "under" -> Kanki.remember(this, Category.H3, st.outer)
-        else -> Kanki.remember(this, Category.of(o), st.gateway)
+    private fun rememberGateway(o: Options, st: Kanki.Status) {
+        if (st.path != "helper") Kanki.remember(this, Category.of(o), st.gateway) // else the user's server reached it, not this line
     }
 
     /** The TUN for our core: the WARP account's own addresses, so packets go to Cloudflare unchanged. */
@@ -308,31 +312,48 @@ class WarpService : VpnService() {
             var lastUp = 0L
             var lastDown = 0L
             var lastState = "ready"
-            var lastPath = Engine.state.value.exit?.let { it.path + it.way }.orEmpty()
+            var lastPath = Engine.state.value.exit?.path.orEmpty()
+            // up again from the start, with the settings of now
+            fun again(message: String) {
+                Engine.update { it.copy(phase = Phase.CONNECTING, proven = 1, message = message) }
+                val fresh = Prefs.options(this@WarpService)
+                worker = scope.launch {
+                    Kanki.stop()
+                    bringUp(fresh)
+                }
+            }
             while (isActive && session.get() == mine) {
                 Kanki.pumpLog()
                 // Wi-Fi ↔ mobile data: the old network's sockets are dead; up again at once from the new network's lists
                 if (nw.changed()) {
                     Engine.note("network changed to ${nw.kind()?.key ?: "?"}: rebinding from its saved lists")
-                    Engine.update { it.copy(phase = Phase.CONNECTING, proven = 1, message = "شبکه عوض شد…") }
-                    val fresh = Prefs.options(this@WarpService)
-                    worker = scope.launch {
-                        Kanki.stop()
-                        bringUp(fresh)
-                    }
+                    again("شبکه عوض شد…")
                     return@launch
                 }
                 val st = Kanki.status()
                 if (st.ended) {
-                    shutdown(with(Kanki) { st.err(Err.CORE_ERROR) } ?: Err(Err.CORE_ERROR, "the core stopped"))
+                    val err = with(Kanki) { st.err(Err.CORE_ERROR) } ?: Err(Err.CORE_ERROR, "the core stopped")
+                    // WireGuard left the country's config and did not live long on the own line: what takes its place now, once
+                    if (o.exitOn && Kanki.protoOf(o) == Proto.WG && err.code == Err.HANDOFF_FAILED) {
+                        val memory = ExitMemory(SharedPrefsKv.of(this@WarpService))
+                        val c = ExitConfigs.store(this@WarpService).byId(o.exitId)
+                        val kind = NetKind.of(this@WarpService)
+                        if (c != null && !memory.stays(c, kind, o.exitMode)) {
+                            Engine.noteError("${o.transport.short} [${Category.of(o).tag}@${kind.key}]", err)
+                            memory.put(c.id, kind, err.code)
+                            again("اتصال دوباره…")
+                            return@launch
+                        }
+                    }
+                    shutdown(err)
                     return@launch
                 }
                 Engine.setTraffic(Traffic(st.up, st.down, (st.up - lastUp).coerceAtLeast(0), (st.down - lastDown).coerceAtLeast(0)))
                 lastUp = st.up; lastDown = st.down
-                if (st.state != lastState || (st.ready && st.path + st.way != lastPath)) {
+                if (st.state != lastState || (st.ready && st.path + st.helperOn != lastPath)) {
                     lastState = st.state
-                    if (st.ready) lastPath = st.path + st.way
-                    Engine.update { it.copy(gateway = st.gateway.ifBlank { it.gateway }, exit = it.exit?.copy(path = if (st.ready) st.path else "", way = st.way),
+                    if (st.ready) lastPath = st.path + st.helperOn
+                    Engine.update { it.copy(gateway = st.gateway.ifBlank { it.gateway }, exit = it.exit?.after(st),
                         message = if (st.state == "reconnecting") "اتصال دوباره…" else "",
                         actual = Kanki.persian(st.detail).ifBlank { it.actual }) }
                     if (st.ready) rememberGateway(o, st)

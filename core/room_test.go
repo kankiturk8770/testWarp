@@ -23,7 +23,6 @@ import (
 // answered. Every protocol has to live with that.
 func TestInsideATunnelThatMoved(t *testing.T) {
 	long := strings.Repeat("x", 6000)
-	disguise := &AWG{Jc: 3, Jmin: 20, Jmax: 40, I: []string{"<r 60>"}}
 	for _, c := range []struct {
 		name   string
 		change func(t *testing.T, r *handoffRig) func(*Config)
@@ -31,13 +30,6 @@ func TestInsideATunnelThatMoved(t *testing.T) {
 	}{
 		{"gool", func(t *testing.T, r *handoffRig) func(*Config) { return layersOn(t, r, "gool") }, "MASQUE HTTP/3 → WireGuard plain"},
 		{"mim", func(t *testing.T, r *handoffRig) func(*Config) { return layersOn(t, r, "mim") }, "MASQUE HTTP/3 → MASQUE HTTP/2"},
-		{"awg", func(t *testing.T, r *handoffRig) func(*Config) {
-			gool := layersOn(t, r, "gool")
-			return func(c *Config) {
-				gool(c)
-				c.Transport, c.Peers, c.InnerPeers, c.AWG, c.Helper.Outer = "wg", c.InnerPeers, nil, disguise, []string{r.peer.String()}
-			}
-		}, "Amnezia · full disguise"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newHandoffRig(t)
@@ -74,55 +66,48 @@ func TestWireGuardFindsItsSize(t *testing.T) {
 		pings    bool // are answered in there
 		fits     string
 	}{
-		{"1100 up", 1100, true, false, true, "packets of up to 1000 bytes come through"},
+		{"1100 up", 1100, true, false, true, "packets of up to 1040 bytes come through"},
 		{"900 both ways", 900, true, true, true, "packets of up to 800 bytes come through"},
 		{"600 down", 600, false, true, true, "packets of up to 420 bytes come through"},
 		{"900 both ways without pings", 900, true, true, false, "with packets of up to 800 bytes now"},
 		{"600 both ways without pings", 600, true, true, false, "with packets of up to 420 bytes now"},
-		{"nothing is lost", 1500, true, true, true, "udp through this tunnel: the answer to a small question came, to a large question came"},
+		{"nothing is lost", 1500, true, true, true, "session: verified"},
 	} {
-		for _, tr := range []string{"wg", "gool"} {
-			t.Run(c.name+", "+tr, func(t *testing.T) {
-				r := newHandoffRig(t)
-				if c.pings {
-					r.pings = []netip.Addr{netip.MustParseAddr(farIP)}
+		t.Run(c.name, func(t *testing.T) {
+			r := newHandoffRig(t)
+			if c.pings {
+				r.pings = []netip.Addr{netip.MustParseAddr(farIP)}
+			}
+			gool := layersOn(t, r, "gool")
+			drop := func(p []byte) bool { return r.gw.fromOut.Load() > 0 && len(p) > c.most && p[9] == 17 }
+			if c.up {
+				farDrops.Store(&drop)
+			}
+			if c.down {
+				farBack.Store(&drop)
+			}
+			t.Cleanup(func() { farDrops.Store(nil); farBack.Store(nil) })
+			start := time.Now()
+			s, socks := r.start(t, "handshake", gool)
+			st := waitReady(t, s)
+			took := time.Since(start)
+			if st.Path != "direct" || took > 6*time.Second {
+				t.Fatalf("%v: %+v\n%s", took, st, DrainLog())
+			}
+			t.Logf("ready after %d ms", took.Milliseconds())
+			if got := getFrom(t, socks, innerWeb, long); got != "hello /"+long {
+				t.Fatalf("got %d bytes", len(got))
+			}
+			log := ""
+			for end := time.Now().Add(4 * time.Second); !strings.Contains(log, c.fits); time.Sleep(20 * time.Millisecond) {
+				if log += DrainLog(); time.Now().After(end) {
+					t.Fatalf("log:\n%s", log)
 				}
-				gool := layersOn(t, r, "gool")
-				drop := func(p []byte) bool { return r.gw.fromOut.Load() > 0 && len(p) > c.most && p[9] == 17 }
-				if c.up {
-					farDrops.Store(&drop)
-				}
-				if c.down {
-					farBack.Store(&drop)
-				}
-				t.Cleanup(func() { farDrops.Store(nil); farBack.Store(nil) })
-				start := time.Now()
-				s, socks := r.start(t, "handshake", func(x *Config) {
-					gool(x)
-					if tr == "wg" {
-						x.Transport, x.Peers, x.InnerPeers, x.Helper.Outer = "wg", x.InnerPeers, nil, []string{r.peer.String()}
-					}
-				})
-				st := waitReady(t, s)
-				took := time.Since(start)
-				if st.Path != "direct" || took > 6*time.Second {
-					t.Fatalf("%v: %+v\n%s", took, st, DrainLog())
-				}
-				t.Logf("ready after %d ms", took.Milliseconds())
-				if got := getFrom(t, socks, innerWeb, long); got != "hello /"+long {
-					t.Fatalf("got %d bytes", len(got))
-				}
-				log := ""
-				for end := time.Now().Add(4 * time.Second); !strings.Contains(log, c.fits) || !strings.Contains(log, "udp through this tunnel"); time.Sleep(20 * time.Millisecond) {
-					if log += DrainLog(); time.Now().After(end) {
-						t.Fatalf("log:\n%s", log)
-					}
-				}
-				if c.most == 1500 && strings.Contains(log, "inner wireguard: packets of up to") {
-					t.Fatalf("smaller for nothing:\n%s", log)
-				}
-			})
-		}
+			}
+			if c.most == 1500 && strings.Contains(log, "inner wireguard: packets of up to") {
+				t.Fatalf("smaller for nothing:\n%s", log)
+			}
+		})
 	}
 }
 

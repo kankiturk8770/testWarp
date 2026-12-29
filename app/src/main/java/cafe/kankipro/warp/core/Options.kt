@@ -137,16 +137,6 @@ data class Options(
     val exitOn: Boolean get() = exitId.isNotBlank()
 
     /**
-     * With a country, the protocol runs inside an M-H3 tunnel that took the country: only QUIC can go over from the
-     * config to the user's own line. On Z-Core M-H3 does so too when the team's gateway does not take the move.
-     */
-    val exitUnder: Boolean get() = exitOn && when (transport) {
-        Transport.AMNEZIA, Transport.WIREGUARD -> true
-        Transport.MASQUE_H2 -> exitMode != ExitMode.ALL // then it goes through the config itself
-        else -> false
-    }
-
-    /**
      * The MTU our core's tunnel uses for [t]: the user's own when set, else 1280. Inside two layers
      * (Gool, Masque 2X) the inner tunnel is always 1180, so its packets fit whole in the outer
      * MASQUE hop (1280) and nothing is cut or dropped on the way.
@@ -258,10 +248,10 @@ data class Options(
          * The transports one connection tries, at most [limit]: the user's choice as it is, then the one
          * that worked last time, then [RANKING]; the fallbacks always fragment the handshake. Iran mode
          * has its own order. The Zero Trust route is never left for the personal account: Z-Core is one try.
+         * With a country see [throughCountry].
          */
-        fun chain(options: Options, remembered: Transport?, limit: Int = 3): List<Options> {
-            // a country asked for: that one or an error, never another way out quietly
-            if (options.exitOn) return listOf(options.copy(fragment = options.fragment || options.iran))
+        fun chain(options: Options, remembered: Transport?, limit: Int = 3, stays: Boolean = false, teamMasque: Boolean = true): List<Options> {
+            if (options.exitOn) return throughCountry(options.copy(fragment = options.fragment || options.iran), stays, teamMasque)
             if (options.zRoute) return listOf(options)
             if (options.iran) return IRAN.map { options.copy(transport = it, fragment = true, z = false) }
             if (!options.autoFallback) return listOf(options)
@@ -272,6 +262,23 @@ data class Options(
                 out += options.copy(transport = t, fragment = true, z = false)
             }
             return out
+        }
+
+        /**
+         * With a country: the protocol chosen, by itself, and always that country. The config is for the first
+         * connection only, and what cannot leave it afterwards gives its place to M-H3, which can (the screen
+         * says so): M-H2 always (it is one TCP connection), AWG and WG when it turns out so, or at once when it
+         * did a while ago ([stays], ExitMemory). Not where the config may carry everything, and not on Z-Core without
+         * the team's MASQUE device ([teamMasque]).
+         */
+        private fun throughCountry(o: Options, stays: Boolean, teamMasque: Boolean): List<Options> {
+            val h3 = o.copy(transport = Transport.MASQUE_H3)
+            return when {
+                o.exitMode == ExitMode.ALL || (o.zRoute && !teamMasque) -> listOf(o)
+                o.transport == Transport.MASQUE_H2 && o.exitMode == ExitMode.HANDSHAKE -> listOf(h3)
+                o.transport == Transport.AMNEZIA || o.transport == Transport.WIREGUARD -> if (stays) listOf(h3, o) else listOf(o, h3)
+                else -> listOf(o)
+            }
         }
     }
 }

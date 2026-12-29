@@ -248,53 +248,63 @@ func dialOne(ctx context.Context, o Outbound, addr string) (net.Conn, error) {
 
 // socksConnect asks a SOCKS5 proxy (RFC 1928, with RFC 1929 password when given) for addr.
 func socksConnect(c net.Conn, u *url.URL, addr string) error {
+	_, err := socksCommand(c, u, 1, addr)
+	return err
+}
+
+// errSocksCommand: the proxy signed us in, and did not do what it was asked.
+var errSocksCommand = errors.New("socks proxy could not connect")
+
+// socksCommand signs in and gives a SOCKS5 proxy one command (1: connect, 3: carry UDP) for addr; it
+// returns the address the proxy names in its answer (not valid when that is a host name).
+func socksCommand(c net.Conn, u *url.URL, command byte, addr string) (bound netip.AddrPort, err error) {
 	methods := []byte{0}
 	if u.User != nil {
 		methods = []byte{0, 2}
 	}
 	if _, err := c.Write(append([]byte{5, byte(len(methods))}, methods...)); err != nil {
-		return err
+		return bound, err
 	}
 	var r [2]byte
 	if _, err := io.ReadFull(c, r[:]); err != nil {
-		return err
+		return bound, err
 	}
 	switch r[1] {
 	case 0:
 	case 2:
 		if u.User == nil {
-			return errors.New("socks proxy asked for a password none was given")
+			return bound, errors.New("socks proxy asked for a password none was given")
 		}
 		user := u.User.Username()
 		pass, _ := u.User.Password()
 		if len(user) > 255 || len(pass) > 255 {
-			return errors.New("socks proxy user name or password longer than 255 bytes")
+			return bound, errors.New("socks proxy user name or password longer than 255 bytes")
 		}
 		b := []byte{1, byte(len(user))}
 		b = append(b, user...)
 		b = append(b, byte(len(pass)))
 		b = append(b, pass...)
 		if _, err := c.Write(b); err != nil {
-			return err
+			return bound, err
 		}
 		if _, err := io.ReadFull(c, r[:]); err != nil {
-			return err
+			return bound, err
 		}
 		if r[1] != 0 {
-			return errors.New("socks proxy refused the password")
+			return bound, errors.New("socks proxy refused the password")
 		}
 	default:
-		return errors.New("socks proxy wants an auth method we do not have")
+		return bound, errors.New("socks proxy wants an auth method we do not have")
 	}
 	host, portS, err := net.SplitHostPort(addr)
 	if err != nil {
-		return err
+		return bound, err
 	}
 	port, err := strconv.Atoi(portS)
-	if err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("socks proxy: bad port %q", portS)
+	if err != nil || port < 0 || port > 65535 || (port == 0 && command == 1) {
+		return bound, fmt.Errorf("socks proxy: bad port %q", portS)
 	}
-	req := []byte{5, 1, 0}
+	req := []byte{5, command, 0}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if ip.Is4() {
 			req = append(req, 1)
@@ -307,21 +317,21 @@ func socksConnect(c net.Conn, u *url.URL, addr string) error {
 		}
 	} else {
 		if len(host) > 255 {
-			return errors.New("socks proxy: host name longer than 255 bytes")
+			return bound, errors.New("socks proxy: host name longer than 255 bytes")
 		}
 		req = append(req, 3, byte(len(host)))
 		req = append(req, host...)
 	}
 	req = binary.BigEndian.AppendUint16(req, uint16(port))
 	if _, err := c.Write(req); err != nil {
-		return err
+		return bound, err
 	}
 	var h [4]byte
 	if _, err := io.ReadFull(c, h[:]); err != nil {
-		return err
+		return bound, err
 	}
 	if h[1] != 0 {
-		return fmt.Errorf("socks proxy could not connect (code %d)", h[1])
+		return bound, fmt.Errorf("%w (code %d)", errSocksCommand, h[1])
 	}
 	skip := 0
 	switch h[3] {
@@ -332,12 +342,19 @@ func socksConnect(c net.Conn, u *url.URL, addr string) error {
 	case 3:
 		var n [1]byte
 		if _, err := io.ReadFull(c, n[:]); err != nil {
-			return err
+			return bound, err
 		}
 		skip = int(n[0])
 	}
-	_, err = io.ReadFull(c, make([]byte, skip+2))
-	return err
+	a := make([]byte, skip+2)
+	if _, err := io.ReadFull(c, a); err != nil {
+		return bound, err
+	}
+	ip, _ := netip.AddrFromSlice(a[:skip])
+	if h[3] == 3 {
+		ip = netip.Addr{}
+	}
+	return netip.AddrPortFrom(ip.Unmap(), binary.BigEndian.Uint16(a[skip:])), nil
 }
 
 // httpConnect asks an HTTP proxy for a CONNECT tunnel to addr.

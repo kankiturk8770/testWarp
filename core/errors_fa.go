@@ -11,6 +11,10 @@ func Persian(msg string) string {
 		return ""
 	case strings.HasPrefix(m, "helper config:"):
 		return "این کانفیگ خوانده نشد"
+	case strings.HasPrefix(m, "helper ") && strings.Contains(m, "carries no udp"):
+		return "این کانفیگ UDP رد نمی‌کند و AWG و WG از آن رد نمی‌شوند؛ با M-H3 وصل شو"
+	case strings.Contains(m, "which cannot leave the config"):
+		return "M-H2 از کانفیگ جدا نمی‌شود (TCP است)؛ با M-H3 وصل شو یا روش «خودکار» را بزن"
 	case strings.Contains(m, "a worker config?"):
 		return "سرور این کانفیگ به کلادفلر راه ندارد (کانفیگ Worker به درد این کار نمی‌خورد)"
 	case strings.HasPrefix(m, "helper "):

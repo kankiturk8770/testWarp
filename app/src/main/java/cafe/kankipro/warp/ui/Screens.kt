@@ -232,9 +232,10 @@ private fun Connected(s: ConnState) {
         }
     }
     // «کشور دلخواه»: whether the config is off now (green) or still carries the traffic (amber)
-    s.exit?.takeIf { it.how.isNotBlank() }?.let { e ->
+    val how = s.exit?.how(shortTag(s).removeSuffix(" · Z-Core")).orEmpty()
+    if (how.isNotBlank()) s.exit?.let { e ->
         Spacer(Modifier.height(8.dp))
-        Text(e.how, style = T.tiny, color = if (e.path == "direct") K.okText else K.warn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(how, style = T.tiny, color = if (e.path == "direct") K.okText else K.warn, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -266,16 +267,14 @@ private fun Destination(options: Options, lists: IpTest.State) {
     }
 }
 
-/** What carries the traffic, as a short technical tag: «AWG · Full», «WG», «M-H3 · Z-Core». */
+/**
+ * What carries the traffic, as a short technical tag: «AWG · Full», «WG», «M-H3 · Z-Core». It is what came
+ * up and not what was chosen, also where they differ (0.23.2 said AWG over a plain WG).
+ */
 internal fun shortTag(s: ConnState): String {
     val a = s.actual
-    val base = when {
-        "AWG · Full" in a -> "AWG · Full"
-        "AWG · Lite" in a -> "AWG · Lite"
-        "Gool" in a || s.transport == Transport.GOOL -> "Gool"
-        "MiM" in a || s.transport == Transport.MIM -> "MiM"
-        else -> s.transport?.short ?: "—"
-    }
+    val base = listOf("AWG · Full", "AWG · Lite", "Gool", "MiM", "M-H3", "M-H2", "AWG", "WG").firstOrNull { it in a }
+        ?: s.transport?.short ?: "—"
     return base + if (s.z) " · Z-Core" else ""
 }
 

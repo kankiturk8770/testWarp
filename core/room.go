@@ -3,8 +3,6 @@ package core
 import (
 	"context"
 	"encoding/binary"
-	"fmt"
-	"net"
 	"net/netip"
 	"sync/atomic"
 	"time"
@@ -21,8 +19,9 @@ import (
 // 0.23.0 and 0.23.1 on a phone: whole 1280-byte pings did come back through about half of the moved
 // tunnels, so this is a safeguard and not what stopped the others (move.go). But WireGuard inside a good
 // one still shook hands and carried nothing larger, at both sizes tried, and no large UDP question of ours
-// was ever answered in one, while TCP was fine: so WireGuard in there measures its own size (wgReady), and
-// the log says what became of a large UDP packet in either direction (largeUDP).
+// was ever answered in one, while TCP was fine: so WireGuard in there measures its own size (wgReady).
+// 0.23.2: 1000 bytes came through in every one of eight tunnels, 1216 in none; what lies between is asked
+// about since.
 
 const (
 	// wholeRoom is what a tunnel carries in one piece when nothing is wrong
@@ -114,7 +113,7 @@ func (t *masqueTunnel) measure(ctx context.Context, src, to netip.Addr) int {
 // wgSizes are the packet sizes asked about in a WireGuard tunnel inside another one that takes room.
 func wgSizes(room int) []int {
 	out := []int{room}
-	for _, n := range []int{1000, 800, 600, 420} {
+	for _, n := range []int{1152, 1088, 1040, 1000, 800, 600, 420} {
 		if n < room {
 			out = append(out, n)
 		}
@@ -241,72 +240,6 @@ func lower(room int) int {
 		}
 	}
 	return room
-}
-
-// largeUDP asks a DNS server through a tunnel, over UDP, for a small answer with a question as large as a
-// packet gets, and for an answer that large with a small one. Which of them came is for the log: it tells
-// in which direction large UDP packets are lost, if they are.
-func largeUDP(ctx context.Context, st *Stack, server netip.AddrPort) (up, down int, small bool) {
-	u, err := st.ListenUDP(false)
-	if err != nil {
-		return
-	}
-	defer u.Close()
-	to := net.UDPAddrFromAddrPort(server)
-	question := func(id byte, padded bool) []byte {
-		return dnsQuestion(netip.IPv4Unspecified(), server, 0, id, padded)[28:] // without its headers
-	}
-	asked := time.Now()
-	for time.Since(asked) < 1300*time.Millisecond && ctx.Err() == nil && (up == 0 || down == 0 || !small) {
-		_, _ = u.WriteTo(question(1, false), to)
-		_, _ = u.WriteTo(question(2, true), to)
-		_, _ = u.WriteTo(rootKeys(3), to)
-		_ = u.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
-		b := make([]byte, 2000)
-		for {
-			n, _, err := u.ReadFrom(b)
-			if err != nil {
-				break
-			}
-			if n < 12 || b[2]&0x80 == 0 {
-				continue
-			}
-			switch b[1] {
-			case 1:
-				small = true
-			case 2:
-				up = wholeRoom - 20
-			case 3:
-				down = n + 28
-			}
-			if up > 0 && down > 0 && small {
-				return
-			}
-		}
-	}
-	return
-}
-
-// rootKeys asks for the keys of the DNS root with their signature: more than a thousand bytes.
-func rootKeys(id byte) []byte {
-	q := []byte{0, id, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 48, 0, 1}
-	return append(q, 0, 0, 41, 0x04, 0xd0, 0, 0, 0x80, 0, 0, 0) // OPT: 1232-byte answers, DNSSEC
-}
-
-// tellLargeUDP writes what became of them.
-func (s *Session) tellLargeUDP(ctx context.Context, st *Stack, server netip.AddrPort) {
-	up, down, small := largeUDP(ctx, st, server)
-	if ctx.Err() != nil {
-		return
-	}
-	yes := func(n int) string {
-		if n > 0 {
-			return fmt.Sprintf("came (%d bytes)", n)
-		}
-		return "never came"
-	}
-	word := map[bool]string{true: "came", false: "never came"}
-	logf("udp through this tunnel: the answer to a small question %s, to a large question %s; a large answer %s", word[small], word[up > 0], yes(down))
 }
 
 // echoRequest is a ping of size bytes, headers included, that may not be cut.

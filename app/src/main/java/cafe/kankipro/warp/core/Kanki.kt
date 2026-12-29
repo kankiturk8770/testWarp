@@ -151,12 +151,14 @@ object Kanki {
         val stage: String = "", val path: String = "",
         /** Gool's NAT64 gateway in use: its country. */
         val nat64: String = "",
-        /** How the country was taken: move, under (inside an M-H3 tunnel whose gateway is [outer]), whole. */
-        val way: String = "", val outer: String = "",
+        /** How the country was taken: move (off the config after the handshake), whole (all of it through the config). */
+        val way: String = "",
         /** The core's SOCKS port (127.0.0.1:n) for [Probe]. */
         val socks: String = "",
         /** The file of a personal account Cloudflare no longer knows. */
         val badAccount: String = "",
+        /** «کشور دلخواه»: the config is still connected (also for a few seconds after the move). */
+        val helperOn: Boolean = false,
     ) {
         val ready: Boolean get() = state == "ready"
         val ended: Boolean get() = state == "failed" || state == "stopped"
@@ -172,7 +174,7 @@ object Kanki {
             j.optString("colo"), j.optString("loc"), j.optString("exit_ip"), j.optString("level"),
             j.optString("code"), j.optString("error"), j.optInt("rtt_ms"), j.optInt("checks"), j.optString("warp"),
             j.optString("stage"), j.optString("path"), j.optString("nat64"),
-            j.optString("way"), j.optString("outer"), j.optString("socks"), j.optString("bad_account"))
+            j.optString("way"), j.optString("socks"), j.optString("bad_account"), j.optBoolean("helper_on"))
 
     /** The status's failure as code and English detail, or null when there is none. */
     fun Status.err(fallback: String): Err? = if (error.isBlank() && english.isBlank()) null else Err.fromCore(code, english.ifBlank { error }, fallback)
@@ -259,7 +261,7 @@ object Kanki {
     /** The core's transport name, and whether its (outer) MASQUE hop runs over HTTP/2. */
     private fun mode(o: Options): Pair<String, Boolean> {
         // through a country's config: QUIC (it moves to the user's own line after the handshake), or HTTP/2 inside the config
-        // all the way; what cannot move (AWG, WG, M-H2) the core puts inside a tunnel that did
+        // all the way
         val tcp = if (o.exitOn) o.exitMode == ExitMode.ALL else o.iran
         return when (o.transport) {
             Transport.AMNEZIA, Transport.WIREGUARD -> "wg" to false
@@ -328,7 +330,7 @@ object Kanki {
         if (o.apiShield) j.put("frag_api", o.fragment || o.iran).put("ech_api", o.ech)
         o.noize.value?.takeIf { it != "off" }?.let { j.put("noize", it) }
         if (o.iran && o.noize == Noize.AUTO) j.put("noize", "auto")
-        // inside a country's tunnel what the own line let through says nothing: the full disguise first
+        // through a country's config what the own line let through says nothing: the full disguise first
         val learnt = if (o.transport == Transport.AMNEZIA && !o.exitOn) Prefs.awgLevel(ctx, o.zRoute) else null
         AwgMemory.apply(awg(o), learnt)?.let { j.put("awg", it) }
         if (account != null) j.put(if (transport == "wg") "wg_account" else "masque_account", account)
@@ -351,8 +353,7 @@ object Kanki {
         if (transport != "wg") j.put("opener", o.opener.value)
         if (o.transport == Transport.GOOL && o.nat64 != Nat64.OFF && !o.exitOn) j.put("nat64", o.nat64.value)
         // a country's config, already opened by the caller's check (WarpService); its place is the exit, so no filter beside it
-        if (o.exitOn) j.put("helper", JSONObject().put("config", ExitConfigs.store(ctx).text(o.exitId).orEmpty()).put("mode", o.exitMode.value)
-            .put("outer", JSONArray(outerPeers(ctx, o))))
+        if (o.exitOn) j.put("helper", JSONObject().put("config", ExitConfigs.store(ctx).text(o.exitId).orEmpty()).put("mode", o.exitMode.value))
         else exitList(o.exitAllow).takeIf { it.isNotEmpty() }?.let { j.put("exit", JSONObject().put("allow", JSONArray(it))) }
         // WireGuard / Amnezia straight to Cloudflare (games): a dead tunnel is noticed in 10 s, two misses and it reconnects
         if (protoOf(o) == Proto.WG && o.transport in Options.Z_TRANSPORTS) j.put("keepalive", 15).put("health", 10)
@@ -370,22 +371,13 @@ object Kanki {
         return b.joinToString("") { "%02x".format(it) }.also { socksPass = it }
     }
 
-    /** The personal M-H3 device a country is taken with, for a protocol that cannot go over itself (M-H3: when it did not). */
-    fun exitOuter(o: Options): String? =
-        if (o.exitOn && (o.exitUnder || o.transport == Transport.MASQUE_H3 && o.exitMode != ExitMode.ALL)) MASQUE2 else null
-
     /**
-     * The accounts a country needs beside the protocol's own: [exitOuter], and one that only the tunnel through the
-     * config has. With one device in two of a session's tunnels the answers got lost (0.23.0 on a phone).
+     * The account a country needs beside the protocol's own, or null: a device that only the QUIC tunnel through the
+     * config has (M-H3, and the first tunnel of Gool and MiM). With one device in two of a session's tunnels the
+     * answers got lost (0.23.0 on a phone). AWG and WG have one tunnel, and so has all of it through the config.
      */
-    fun exitAccounts(o: Options): List<String> =
-        if (!o.exitOn) emptyList() else listOfNotNull(exitOuter(o), MASQUE3.takeIf { o.exitMode != ExitMode.ALL }) // all of it through the config: one tunnel there
-
-    /** The gateways of that M-H3 tunnel, once it goes on on the user's own line. */
-    private fun outerPeers(ctx: Context, o: Options): List<String> {
-        val file = exitOuter(o) ?: return emptyList()
-        return exitPeers(Category.H3, null, remembered(ctx, Category.H3), EndpointStore.of(ctx).list(Category.H3, NetKind.of(ctx)), account(ctx, file)?.endpoint)
-    }
+    fun exitAccount(o: Options): String? =
+        MASQUE3.takeIf { o.exitOn && o.exitMode != ExitMode.ALL && o.transport in listOf(Transport.MASQUE_H3, Transport.GOOL, Transport.MIM) }
 
     /**
      * Makes the personal account [file] anew: Cloudflare no longer knows its device. The old file comes back

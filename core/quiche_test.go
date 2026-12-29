@@ -227,7 +227,6 @@ func writeCert(t *testing.T, dir string, c tls.Certificate) {
 // What a phone's own line can do to a tunnel that moves to it, on Cloudflare's own library.
 func TestQuicheMove(t *testing.T) {
 	small := func(up bool, n int) bool { return !up && n > 1210 }
-	const probed, swapped = "(asked first, against its wish)", "(swapped, "
 	for _, c := range []struct {
 		name   string
 		env    string
@@ -237,9 +236,8 @@ func TestQuicheMove(t *testing.T) {
 		path   string
 		log    []string
 	}{
-		{"a good line", "", nil, nil, "handshake", "direct", []string{probed, "the config is off"}},
-		// without a spare connection ID there is nothing to ask with
-		{"no spare ID", "QGATE_SPARE=0", nil, nil, "handshake", "direct", []string{swapped + "no spare connection ID)", "the config is off"}},
+		{"a good line", "", nil, nil, "handshake", "direct", []string{"the config is off"}},
+		{"no spare ID", "QGATE_SPARE=0", nil, nil, "handshake", "direct", []string{"the config is off"}},
 		{"a tenth is lost", "", func(bool, int) bool { return rand.IntN(10) == 0 }, nil, "handshake", "direct", []string{"the config is off"}},
 		// the phone of 0.23.1: small answers by the own line, large ones by the way the connection came by
 		{"large answers by the config", "", nil, func(n int) bool { return n >= 1200 }, "handshake", "both", []string{"goes on by the config", "which stays on"}},
@@ -290,33 +288,19 @@ func TestQuicheMove(t *testing.T) {
 	}
 }
 
-// Every protocol inside a tunnel that moved there.
+// The two protocols that are a tunnel inside one that moved there.
 func TestQuicheInside(t *testing.T) {
-	disguise := &AWG{Jc: 3, Jmin: 20, Jmax: 40, I: []string{"<r 60>"}}
 	for _, c := range []struct {
 		name, layers, detail string
-		change               func(c *Config)
 	}{
-		{"AWG", "gool", "Amnezia · full disguise", func(c *Config) { c.Transport, c.Peers, c.InnerPeers, c.AWG = "wg", c.InnerPeers, nil, disguise }},
-		{"WG", "gool", "WireGuard plain", func(c *Config) { c.Transport, c.Peers, c.InnerPeers = "wg", c.InnerPeers, nil }},
-		{"M-H2", "mim", "MASQUE HTTP/2", func(c *Config) { c.Transport, c.H2, c.Peers, c.InnerPeers = "masque", true, c.InnerPeers, nil }},
-		{"Gool", "gool", "Gool · MASQUE HTTP/3 → WireGuard plain", nil},
-		{"MiM", "mim", "MASQUE in MASQUE · MASQUE HTTP/3 → MASQUE HTTP/2", nil},
+		{"Gool", "gool", "Gool · MASQUE HTTP/3 → WireGuard plain"},
+		{"MiM", "mim", "MASQUE in MASQUE · MASQUE HTTP/3 → MASQUE HTTP/2"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, q := newQuicheRig(t)
 			layered := layersOn(t, r, c.layers)
-			if c.name == "M-H2" {
-				swapMasque(t, r)
-			}
 			start := time.Now()
-			s, socks := r.start(t, "handshake", func(x *Config) {
-				x.Helper.Outer = []string{r.peer.String()}
-				layered(x)
-				if c.change != nil {
-					c.change(x)
-				}
-			})
+			s, socks := r.start(t, "handshake", layered)
 			st := waitReady(t, s)
 			took := time.Since(start)
 			if st.Detail != c.detail || st.Path != "direct" {

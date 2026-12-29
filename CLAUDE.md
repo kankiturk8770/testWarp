@@ -44,19 +44,25 @@
 | خطای فارسی کوتاه روی صفحه | از `core/errors_fa.go` | متن انگلیسی کامل در گزارش است |
 | `kanki {… "helper":{"mode":…,"config":"***"}}` | «کشور دلخواه» روشن است | `core/handoff.go` |
 | `own country: packets go directly…` / `… on the own line, and part of the answers come through the config` | انتقال گرفت / گرفت ولی نصفه (`both`) | نصفه زیاد بود ← `linger` و `half` در `move.go` |
-| `handoff: moved to your own line in N ms (<روش>); so far A by it, B by the config` | منتقل شد؛ روش: `asked first` (با پرسیدن)، `against its wish` (دروازه منع کرده بود)، `swapped, …` (عوض کردن سوکت و دلیلش) | اگر همیشه `swapped` بود، دروازه‌ی واقعی به پرسیدن جواب نمی‌دهد: از 0.23.1 فقط «خواندن هر دو راه» می‌ماند |
+| `handoff: moved to your own line in N ms; so far A by it, B by the config` | منتقل شد (از 0.23.3 فقط با عوض کردن سوکت) | بعدش باید `tunnel up` بیاید |
+| `handoff: no large packet came back on the direct socket, only small ones: …` | انتقال خراب، بعد از ~۱ ثانیه رها شد و اتصال تازه می‌آید | یکی دو بار طبیعی؛ هر شش بار ← `live` و `moveHasty` در `move.go` |
 | `handoff: N s after the move: A packets (a large) by your own line, B packets (b large) by the config` | شمارش دو راه، ۵ و ۳۰ ثانیه بعد، و موقع شکست | **b بزرگ** ← دروازه هنوز از کانفیگ می‌فرستد؛ **هر دو صفر** ← جواب گم می‌شود |
 | `handoff: the config is off` | ثابت شد دروازه فقط از خط گوشی می‌فرستد (حداقل ۱۲ ثانیه بعد از انتقال) | طبیعی |
 | `handoff: the gateway still sends by the config, which stays on` | کانفیگ باید روشن بماند | اگر همیشه این بود: کلادفلر اتصال را کامل منتقل نمی‌کند |
 | `handoff: nothing came back on the direct socket` / `… went silent after the first answer` | این سوکت نگرفت؛ بعدی | هر دو سوکت و همه‌ی اتصال‌ها ← خط کاربر UDP را بسته (`nothing came back by it`) |
-| `udp through this tunnel: the answer to a small question …, to a large question …; a large answer …` | UDP بزرگ داخل تونل بیرونی در کدام جهت گم می‌شود | `never came` فقط برای بزرگ‌ها ← اندازه‌ی WireGuard باید کوچک شود (`wgReady`) |
 | `inner wireguard: packets of up to N bytes come through` / `nothing came back in 1.8 s; with packets of up to N bytes now` | WireGuard داخلی اندازه‌اش را پیدا کرد | N کوچک (۴۲۰) ← سرعت کم؛ مسیر `h2` برای آن پروتکل بهتر است |
 | `own country: no device of its own for the first tunnel` | `masque3.json` و `masque2.json` ساخته نشده | API کلادفلر؛ خط `prepare own country` |
 | `nat64: no answer from anywhere: the outer tunnel carries nothing` | تقصیر تونل بیرونی Gool است، نه دروازه‌ی کشور | طبیعی اگر بعدش وصل شد؛ `nat64Now` |
 | `ERR HANDOFF_FAILED` | خط کاربر به مرکز دیگری می‌رسد یا UDP بسته است | «خودکار»/«کل مسیر»؛ `move` در `handoff.go` |
 | `… address already in use` | فقط 0.21.x و قبل (پورت 1819 ثابت بود) | از 0.22.0 پورت تصادفی است؛ نباید بیاید |
-| `own country: way «move» failed (…); now «under»` | راه اول کشور دلخواه نگرفت، راه بعدی | طبیعی؛ `core/ways.go` |
-| `… runs inside an M-H3 tunnel (<دروازه>)` | AWG/WG/M-H2 داخل تونل کشور | طبیعی |
+| `own country: way «move» failed (…); now «whole»` | در «خودکار» انتقال M-H3 نگرفت، کل مسیر از کانفیگ | طبیعی؛ `core/ways.go` |
+| `own country: AWG did not get through this config … : M-H3 in its place` | تا ۶ ساعت بعد از شکست، M-H3 اول می‌آید | `ExitMemory`، `Options.throughCountry` |
+| `wireguard: on your own line in N ms: … A came by it, B by the config` | AWG/WG از کانفیگ جدا شد (**روش تازه‌ی 0.23.3 کار کرد**) | بعدش `the config is off` |
+| `wireguard: the gateway did not follow to your own line: … 0 packets … came by it` | کلادفلر داده‌ی خط کاربر را قبول نکرد | همیشه همین بود ← AWG/WG فقط با «خودکار»؛ `configwg.go` |
+| `wireguard: the config is off (…); it comes on for a moment every two minutes` | طبیعی؛ برای کلید تازه | `configBind.rest` |
+| `wireguard: the config did not come on for a handshake: …` | سرور کانفیگ وقت کلید تازه جواب نداد | تکرار شد ← تونل بعد از ۳ دقیقه می‌میرد و از نو وصل می‌شود |
+| `ERR HELPER_NO_UDP` | کانفیگ UDP رد نمی‌کند (http، یا سرور بسته) | طبیعی؛ M-H3 جایش می‌آید |
+| `ERR HANDOFF_TCP` | M-H2 در «فقط دست‌دادن» به هسته رسیده | نباید بیاید: `Options.throughCountry` اول M-H3 می‌گذارد |
 | `the first tunnel dropped during the handshake (…)` | دروازه تونل اول را وسط دست‌دادن بست | اگر با Z-Core باز آمد: تونل اول با کدام اکانت است؟ `runWay` |
 | `Cloudflare no longer knows the device in …: making a new one` | دستگاه شخصی در کلادفلر حذف شده | طبیعی؛ `Kanki.renew` |
 | `… is silent to the phone` | گوشی فرستاد و ۸ ثانیه جواب نیامد | طبیعی اگر کم باشد؛ `quiet` در `alive.go` |
@@ -73,11 +79,19 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-29 — نسخه‌ی 0.23.3 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.2): گزارش گوشی 0.23.2 (ترکیه، وای‌فای) و متن خود صاحب پروژه:
+  «قاطی پاتی نکن؛ امنزیا، وایرگارد، مسکیو ۲ و ۳ همه جدا با کانفیگ»، «کانفیگ فقط برای اتصال اولیه باید باشد، نه کلی». **قانون:** با کشور دلخواه هیچ پروتکلی داخل پروتکل دیگر نرود (`under` حذف شد و برنگردد).
+  **روی گوشی تأیید شد (0.23.2):** هر ده حالت با سوئد وصل شد (پینگ ۱۱۳ تا ۲۶۳ms)، ولی انتقال اول ۱۱ بار از ۱۲ خراب (۱۳ تا ۳۸ ثانیه تا اتصال).
+  **علت از روی شمارش (همه‌ی انتقال‌های 0.23.1 و 0.23.2):** PATH_CHALLENGE ما: ۱ از ۱۴ گرفت؛ عوض کردن سوکت بی سؤال: ۱۱ از ۱۳. بعد از عوض کردن: ۱۸ از ۱۸ که پینگ بزرگشان برگشت گرفتند، از ۱۳ تا که فقط جواب کوچک داشتند ۲ تا.
+  Go: `configwg.go` (`configBind`: دست‌دادن همیشه از کانفیگ، داده بعد از `leave` از خط خود؛ `rest` کانفیگ را بعد از ۳ ثانیه بی‌کاری می‌بندد؛ `leaveConfig`)، `helper_udp.go` (`DialUDP`)، `ways.go` فقط `move`/`whole`، `memKey` با اثر انگشت کانفیگ، `take` ساده، `settle` با پینگ، `errMoveSmall`/`moveHasty`، `HelperReport.UDP`.
+  Kotlin: `Options.throughCountry` (جانشین M-H3 در زنجیره‌ی اپ، نه در هسته: TUN آدرس اکانت همان پروتکل را دارد)، `ExitMemory` (۶ ساعت)، `ExitLine.after`/`instead`، `Kanki.exitAccount`، `ExitTest.udp`، `Err.OF_THE_CONFIG`.
+  **نامعلوم:** کلادفلر بعد از دست‌دادن WireGuard از راه کانفیگ، داده را از خط کاربر (مرکز دیگر) قبول می‌کند یا نه؛ سندی نیست. خط `wireguard: on your own line in …` یا `… did not follow …` می‌گوید. اگر نکرد، راهی جز M-H3 نیست.
+  **دانستنی:** Xray در hysteria2 تکه‌ی اول بسته‌ی دوتکه را در بافر بعدی می‌خواند (خراب برمی‌گردد)، پس تا وقتی کانفیگ راه است بسته‌ها کوچک‌اند (`hy2Room`). quiche محلی رفتار دروازه‌ی واقعی را کامل نشان نمی‌دهد؛ هر روش تازه را با شمارش گزارش گوشی بسنج. **روی گوشی هنوز نه.**
 - 2026-12-29 — نسخه‌ی 0.23.2 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.1): گزارش گوشی 0.23.1 (ترکیه، وای‌فای)، «همه‌چیز را اعلا درست کن».
   **رد شد:** علت 0.23.1 («یک دستگاه در دو تونل»). از ~۲۸ انتقال ۱۱ خوب، ۹ شکست با ۲۶ تا ۶۱ بسته از خط گوشی و ۱۰ بسته (یک پنجره‌ی ازدحام) از کانفیگ: دروازه ACK را از راه تازه و داده را از راه قبلی می‌فرستد. رفتار دقیق سرور معلوم نیست؛ quiche ساده (۰.۲۲، ۰.۲۴.۶، ۰.۳۰.۲) این را خودش نمی‌کند.
   Go: `move.go` (`ownLine`، `switchConn` با `readToo`، `movedFrom.take`، `unlock`، `moveProof`، `linger`/`burst`)، `room.go` (`wgReady`، `largeUDP`)، `errLineMute`، `autoMoves`/`moveHalves`، تونل اول تازه برای هر تلاش. Kotlin: `path = "both"`.
-  **هنوز نامعلوم:** چرا داخل تونل منتقل‌شده هیچ UDP بزرگ جواب نمی‌گیرد (Gool و MiM بی انتقال سالم‌اند)؛ خط `udp through this tunnel` در گزارش بعدی می‌گوید.
-  **قانون:** `unlock` با reflect یک فیلد داخلی `quic-go` را عوض می‌کند؛ با هر نسخه‌ی تازه‌ی `quic-go` اول `TestUnlock`. راه قبلی فقط بعد از اثبات (`burst`) بسته شود، نه با ساکت بودن. **روی گوشی هنوز نه.**
+  **هنوز نامعلوم:** چرا داخل تونل منتقل‌شده هیچ UDP بزرگ جواب نمی‌گیرد (Gool و MiM بی انتقال سالم‌اند)؛ WireGuard با ۱۰۰۰ بایت رد می‌شود (گزارش 0.23.2)، ۱۲۱۶ نه.
+  **در 0.23.3 حذف شد:** پرسیدن از دروازه و `unlock`. **قانون:** راه قبلی فقط بعد از اثبات (`burst`) بسته شود، نه با ساکت بودن. **روی گوشی هنوز نه.**
 - 2026-12-29 — نسخه‌ی 0.23.1 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.0): گزارش گوشی 0.23.0 (ترکیه، وای‌فای).
   **روی گوشی تأیید شد:** بی کشور AWG، WG، M-H3، M-H2 (هر چهار با و بی Z) و MiM؛ با سوئد M-H2، M-H2·Z، M-H3·Z. **نگرفت:** AWG (با و بی Z)، WG·Z، Gool و M-H3 با سوئد (۷ از ۱۰ تونل منتقل‌شده بعد از یک جواب کوچک ساکت)، و Gool با NAT64 US.
   **علت محتمل (در 0.23.2 رد شد):** یک دستگاه WARP در دو تونل هم‌زمان، یا تونلی که بی خداحافظی مانده؛ سندی از کلادفلر پیدا نشد. **علت 0.22.1 (اندازه‌ی بسته) رد شد:** پینگ ۱۲۸۰ بایتی از سه تونل منتقل‌شده کامل برگشت؛ خرابی WG آن نسخه به احتمال زیاد ضریب ۱۶ بود.

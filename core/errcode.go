@@ -37,10 +37,14 @@ func CodeOf(msg string) string {
 		return ""
 	case strings.HasPrefix(m, "helper config:"):
 		return "HELPER_BAD_CONFIG"
+	case strings.HasPrefix(m, "helper ") && has("carries no udp"):
+		return "HELPER_NO_UDP"
 	case has("a worker config?"):
 		return "HELPER_NO_CLOUDFLARE"
 	case strings.HasPrefix(m, "helper "):
 		return "HELPER_FAILED"
+	case has("which cannot leave the config"):
+		return "HANDOFF_TCP"
 	case strings.HasPrefix(m, "handoff: "):
 		return "HANDOFF_FAILED"
 	case strings.HasPrefix(m, "nat64: "):

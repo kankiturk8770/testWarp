@@ -26,7 +26,7 @@ import (
 // A connection lives in one Cloudflare site and anycast decides which site a packet reaches, but on a
 // phone it moved even where the two ways reach different sites, so nothing is assumed: step 3 is tried.
 // When it does not move, mode "auto" keeps the whole tunnel (over HTTP/2) on the helper, and
-// "handshake" says so. What cannot move by itself (WireGuard, HTTP/2) goes inside one that did: ways.go.
+// "handshake" says so. The other protocols: ways.go.
 //
 // The idea is Aether's (--handshake-via, with Psiphon); the code is ours.
 
@@ -39,8 +39,6 @@ type HelperCfg struct {
 	Mode string `json:"mode,omitempty"`
 	// gateways of the first tunnel (default: the known HTTP/2 ones)
 	Boot []string `json:"boot,omitempty"`
-	// gateways of the personal HTTP/3 tunnel under a protocol that cannot move (default: the known ones)
-	Outer []string `json:"outer,omitempty"`
 }
 
 const (
@@ -81,14 +79,14 @@ var (
 )
 
 // moveShake is how long one gateway has for the handshake through the first tunnel.
-const moveShake = 6 * time.Second
+const moveShake = 4 * time.Second
 
 // moveHalves is how many connections of a session are left because the gateway answered the own line by the
 // config; the next one is used as it is.
 const moveHalves = 1
 
 // autoMoves is how many connections mode «auto» tries to move before the config carries it all.
-const autoMoves = 2
+const autoMoves = 3
 
 // handoffPacket is the QUIC packet size of a handed-over tunnel: a whole 1280-byte packet fits, and
 // so does its own 1378-byte IP packet in the first tunnel (HTTP/2 has no packet size).
@@ -122,11 +120,12 @@ type helperPlan struct {
 	note func(stage string)
 	// acc is the account of the first tunnel. nil: the tunnel's own (a team's allows no second one: firstAcc)
 	acc *Account
-	// path tells the status that the way of a moved tunnel is another one after all («direct», «both»)
-	path func(string)
+	// path tells the status which way a moved tunnel goes after all («direct», «both»), and whether the
+	// config is still on
+	path func(way string, on bool)
 
-	halves  int  // connections that moved with one direction only
-	noProbe bool // the gateway does not answer probes: the next connection does not wait for that
+	halves int // connections that moved with one direction only
+	small  int // connections that were left because only small packets came back
 
 	mu    sync.Mutex
 	cur   *bootTunnel
@@ -170,7 +169,7 @@ func newHelperPlan(c *HelperCfg, dir string) (*helperPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &helperPlan{h: h, mode: c.Mode, dir: dir, note: func(string) {}, path: func(string) {}, place: new(atomic.Pointer[Trace]), own: &ownSite{done: make(chan struct{})}}
+	p := &helperPlan{h: h, mode: c.Mode, dir: dir, note: func(string) {}, path: func(string, bool) {}, place: new(atomic.Pointer[Trace]), own: &ownSite{done: make(chan struct{})}}
 	switch p.mode {
 	case "":
 		p.mode = helperHandshake
@@ -563,7 +562,7 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 		}
 		return nil, err
 	}
-	logf("handoff: moved to your own line in %d ms (%s); so far %s by it, %s by the config", time.Since(start).Milliseconds(), from.how, from.own(), &sc.got)
+	logf("handoff: moved to your own line in %d ms; so far %s by it, %s by the config", time.Since(start).Milliseconds(), from.own(), &sc.got)
 	if from.half && p.halves < moveHalves {
 		p.halves++
 		t.Close()
@@ -623,7 +622,7 @@ func (s *Session) movedReady(ctx context.Context, role string, acc *Account, p *
 			open--
 			if tr, err = r.tr, r.err; err == nil {
 				open = 0
-			} else if !small && t.carried && ctx.Err() == nil {
+			} else if whole := t.moved != nil && t.moved.fits >= wholeRoom; !small && !whole && t.carried && ctx.Err() == nil {
 				shrink(movedRoom)
 				open++
 			}
@@ -674,12 +673,13 @@ func (s *Session) fit(ctx context.Context, role string, t *masqueTunnel, src net
 	return n
 }
 
-// explainNoMove adds which Cloudflare sites the two ways reach, when both are known.
+// explainNoMove adds which Cloudflare sites the two ways reach, when both are known by now: the next
+// connection does not wait for that, and its error, should there be one, will have it.
 func (p *helperPlan) explainNoMove(ctx context.Context, err error) error {
 	p.own.look(ctx)
 	select {
 	case <-p.own.done:
-	case <-ctx.Done():
+	default:
 		return err
 	}
 	own, there := p.own.t, p.place.Load()
@@ -707,22 +707,16 @@ func lineTrace(ctx context.Context) (*Trace, error) {
 // range, so an answer that comes late never reaches the phone.
 const moveDNSPort = stackPortHi
 
-// dnsQuestion is an IPv4/UDP packet asking for cloudflare.com's address, padded (EDNS, RFC 7830) to
-// fill a whole tunnel packet when asked.
-func dnsQuestion(src netip.Addr, to netip.AddrPort, round, seq byte, padded bool) []byte {
+// dnsQuestion is an IPv4/UDP packet asking for cloudflare.com's address.
+func dnsQuestion(src netip.Addr, to netip.AddrPort, round, seq byte) []byte {
+	return ipv4UDP(netip.AddrPortFrom(src, moveDNSPort), to, dnsAsk(round, seq))
+}
+
+// dnsAsk is the question alone.
+func dnsAsk(round, seq byte) []byte {
 	q := []byte{round, seq, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 1}
 	q = append(q, "\x0acloudflare\x03com\x00\x00\x01\x00\x01"...)
-	q = append(q, 0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0) // OPT, 1232-byte answers
-	if padded {
-		n := 1232 - len(q) - 2 - 4
-		q = binary.BigEndian.AppendUint16(q, uint16(n+4))
-		q = binary.BigEndian.AppendUint16(q, 12)
-		q = binary.BigEndian.AppendUint16(q, uint16(n))
-		q = append(q, make([]byte, n)...)
-	} else {
-		q = append(q, 0, 0)
-	}
-	return ipv4UDP(netip.AddrPortFrom(src, moveDNSPort), to, q)
+	return append(q, 0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0) // OPT, 1232-byte answers
 }
 
 // dnsAnswer reads the round and number out of an answer to one of our questions.
