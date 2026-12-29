@@ -28,15 +28,18 @@ class PhaseThreeTest {
      * The fresh port, sender index and TAI64N of every probe are the core's (core/fix_test.go).
      */
     @Test fun roundsAreSpacedFromStartAndNeverOverlap() = runBlocking {
-        val starts = ArrayList<Long>()
-        Scanner.rounds(listOf("a:1"), rounds = 3, minGapMs = 150) { round, _ ->
-            starts += System.currentTimeMillis()
+        // the scanner's own record and one clock for both: a clock read a moment later here saw 149 ms now and then
+        val clock = { System.nanoTime() / 1_000_000 }
+        val sent = ArrayList<Scanner.Sent>()
+        val ends = ArrayList<Long>()
+        Scanner.rounds(listOf("a:1"), rounds = 3, minGapMs = 150, now = clock, sent = sent) { round, _ ->
             kotlinx.coroutines.delay(if (round == 1) 300 else 20) // round 1's batch takes longer than the gap
+            ends += clock()
             mapOf("a:1" to 40)
         }
-        assertEquals(3, starts.size)
-        assertTrue(starts[1] - starts[0] >= 150) // the gap from round 0's start
-        assertTrue(starts[2] - starts[1] >= 300) // never before round 1 ended
+        assertEquals(listOf(0, 1, 2), sent.map { it.round })
+        assertTrue("$sent", sent[1].atMs - sent[0].atMs >= 150) // the gap from round 0's start
+        assertTrue("$sent $ends", sent[1].atMs >= ends[0] && sent[2].atMs >= ends[1]) // never before the one before ended
     }
 
     @Test fun aStopKeepsTheRoundsMeasuredSoFar() = runBlocking {
