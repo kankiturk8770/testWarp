@@ -78,6 +78,56 @@ func (s *Session) noticeSleep(slept func() time.Duration) {
 
 var errSilent = errors.New("no sign of life")
 
+// silentLong is how long the phone may send without one packet coming back before the gateway is asked
+// for a sign of life.
+var silentLong = 8 * time.Second
+
+// quiet watches for a phone that sends and hears nothing (Aether does as much). It reads the counters
+// the TUN keeps anyway, once a second, so no packet is any slower for it.
+type quiet struct {
+	tun      *tunDevice
+	t        *time.Ticker
+	up, down uint64    // at the last packet that came
+	heard    time.Time // when that was, or when there was nothing to answer
+	most     time.Duration
+}
+
+func (s *Session) newQuiet(role string) *quiet {
+	if s.tun == nil || role == "outer" {
+		return &quiet{}
+	}
+	return &quiet{tun: s.tun, t: time.NewTicker(time.Second), up: s.tun.Up.Load(), down: s.tun.Down.Load(), heard: time.Now(), most: silentLong}
+}
+
+func (q *quiet) look() <-chan time.Time {
+	if q.t == nil {
+		return nil
+	}
+	return q.t.C
+}
+
+func (q *quiet) stop() {
+	if q.t != nil {
+		q.t.Stop()
+	}
+}
+
+// long is asked every second: true when it is time to ask the gateway. Each time in a row takes twice
+// as long: it may be just a place that never answers.
+func (q *quiet) long() bool {
+	up, down, now := q.tun.Up.Load(), q.tun.Down.Load(), time.Now()
+	switch {
+	case down != q.down:
+		q.up, q.down, q.heard, q.most = up, down, now, silentLong
+	case up == q.up:
+		q.heard = now
+	case now.Sub(q.heard) >= q.most:
+		q.up, q.heard, q.most = up, now, min(q.most*2, time.Minute)
+		return true
+	}
+	return false
+}
+
 // alive asks a tunnel's gateway for a sign of life. True as well when it cannot be asked.
 func alive(ctx context.Context, ping func(context.Context) error) bool {
 	if ping == nil {

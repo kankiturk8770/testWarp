@@ -149,6 +149,12 @@ object Kanki {
         val stage: String = "", val path: String = "",
         /** Gool's NAT64 gateway in use: its country. */
         val nat64: String = "",
+        /** How the country was taken: move, under (inside an M-H3 tunnel whose gateway is [outer]), whole. */
+        val way: String = "", val outer: String = "",
+        /** The core's SOCKS port (127.0.0.1:n) for [Probe]. */
+        val socks: String = "",
+        /** The file of a personal account Cloudflare no longer knows. */
+        val badAccount: String = "",
     ) {
         val ready: Boolean get() = state == "ready"
         val ended: Boolean get() = state == "failed" || state == "stopped"
@@ -163,7 +169,8 @@ object Kanki {
             j.optString("error_fa").ifBlank { j.optString("error") }, j.optLong("up"), j.optLong("down"), j.optInt("connects"),
             j.optString("colo"), j.optString("loc"), j.optString("exit_ip"), j.optString("level"),
             j.optString("code"), j.optString("error"), j.optInt("rtt_ms"), j.optInt("checks"), j.optString("warp"),
-            j.optString("stage"), j.optString("path"), j.optString("nat64"))
+            j.optString("stage"), j.optString("path"), j.optString("nat64"),
+            j.optString("way"), j.optString("outer"), j.optString("socks"), j.optString("bad_account"))
 
     /** The status's failure as code and English detail, or null when there is none. */
     fun Status.err(fallback: String): Err? = if (error.isBlank() && english.isBlank()) null else Err.fromCore(code, english.ifBlank { error }, fallback)
@@ -191,9 +198,16 @@ object Kanki {
         return if (reply.optBoolean("ok")) null else Err.fromCore(reply.optString("code"), reply.optString("error").ifBlank { "the core did not start" })
     }
 
-    /** [cfg] as the log shows it (pure, tested): no user or password of a proxy, nothing of a country's config but its mode. */
+    /**
+     * [cfg] as the log shows it (pure, tested): no user or password of a proxy, nothing of a country's config but
+     * its mode, no site of the user's rules (their number only).
+     */
     fun forLog(cfg: JSONObject): JSONObject = JSONObject(cfg.toString()).apply {
         remove("tun_fd")
+        remove("socks_pass")
+        optJSONObject("routes")?.let { r ->
+            put("routes", JSONObject().put("direct", r.optJSONArray("direct")?.length() ?: 0).put("block", r.optJSONArray("block")?.length() ?: 0))
+        }
         optString("proxy").takeIf { it.isNotBlank() }?.let { put("proxy", redact(it)) }
         optJSONObject("helper")?.let { put("helper", JSONObject().put("mode", it.optString("mode")).put("config", "***")) }
     }
@@ -242,7 +256,8 @@ object Kanki {
 
     /** The core's transport name, and whether its (outer) MASQUE hop runs over HTTP/2. */
     private fun mode(o: Options): Pair<String, Boolean> {
-        // through a country's config: QUIC (it moves to the user's own line after the handshake), or HTTP/2 inside the config all the way
+        // through a country's config: QUIC (it moves to the user's own line after the handshake), or HTTP/2 inside the config
+        // all the way; what cannot move (AWG, WG, M-H2) the core puts inside a tunnel that did
         val tcp = if (o.exitOn) o.exitMode == ExitMode.ALL else o.iran
         return when (o.transport) {
             Transport.AMNEZIA, Transport.WIREGUARD -> "wg" to false
@@ -294,7 +309,8 @@ object Kanki {
             .put("peers", JSONArray(peers))
             .put("tun_fd", tunFd)
             .put("mtu", o.mtuFor(o.transport))
-            .put("socks", "127.0.0.1:${o.port}")
+            // a port of the system's choosing, and a password: no other app on the phone can use it
+            .put("socks", "127.0.0.1:0").put("socks_pass", newSocksPass())
             .put("dns", JSONArray(dnsFor(ctx, o)))
             .put("keepalive", 20)
             .put("peer_wait", if (o.iran) 10 else 7)
@@ -310,11 +326,13 @@ object Kanki {
         if (o.apiShield) j.put("frag_api", o.fragment || o.iran).put("ech_api", o.ech)
         o.noize.value?.takeIf { it != "off" }?.let { j.put("noize", it) }
         if (o.iran && o.noize == Noize.AUTO) j.put("noize", "auto")
-        val learnt = if (o.transport == Transport.AMNEZIA) Prefs.awgLevel(ctx, o.zRoute) else null
+        // inside a country's tunnel what the own line let through says nothing: the full disguise first
+        val learnt = if (o.transport == Transport.AMNEZIA && !o.exitOn) Prefs.awgLevel(ctx, o.zRoute) else null
         AwgMemory.apply(awg(o), learnt)?.let { j.put("awg", it) }
         if (account != null) j.put(if (transport == "wg") "wg_account" else "masque_account", account)
         innerPeers(ctx, o).takeIf { it.isNotEmpty() }?.let { j.put("inner_peers", JSONArray(it)) }
-        if (account != null || picked) j.put("remember", false)
+        // (with a country the core keeps the team's apart by itself)
+        if ((account != null && !o.exitOn) || picked) j.put("remember", false)
         j.put("tls", JSONObject().put("profile", o.tlsPrint.value))
         val dns = dnsPlan(ctx, o)
         when {
@@ -331,12 +349,53 @@ object Kanki {
         if (transport != "wg") j.put("opener", o.opener.value)
         if (o.transport == Transport.GOOL && o.nat64 != Nat64.OFF && !o.exitOn) j.put("nat64", o.nat64.value)
         // a country's config, already opened by the caller's check (WarpService); its place is the exit, so no filter beside it
-        if (o.exitOn) j.put("helper", JSONObject().put("config", ExitConfigs.store(ctx).text(o.exitId).orEmpty()).put("mode", o.exitMode.value))
+        if (o.exitOn) j.put("helper", JSONObject().put("config", ExitConfigs.store(ctx).text(o.exitId).orEmpty()).put("mode", o.exitMode.value)
+            .put("outer", JSONArray(outerPeers(ctx, o))))
         else exitList(o.exitAllow).takeIf { it.isNotEmpty() }?.let { j.put("exit", JSONObject().put("allow", JSONArray(it))) }
         // WireGuard / Amnezia straight to Cloudflare (games): a dead tunnel is noticed in 10 s, two misses and it reconnects
         if (protoOf(o) == Proto.WG && o.transport in Options.Z_TRANSPORTS) j.put("keepalive", 15).put("health", 10)
         j.put("verify_wait", if (o.iran) 15 else 10)
+        Routes.config(o, Routes.lineDns(ctx))?.let { j.put("routes", it) }
         return j
+    }
+
+    /** The password of the running session's SOCKS port (user «kanki»), new for each. */
+    @Volatile var socksPass: String = ""
+        private set
+
+    private fun newSocksPass(): String {
+        val b = ByteArray(24).also { java.security.SecureRandom().nextBytes(it) }
+        return b.joinToString("") { "%02x".format(it) }.also { socksPass = it }
+    }
+
+    /** The accounts a country needs beside the protocol's own: the personal M-H3 device the country is taken with. */
+    fun exitAccounts(o: Options): List<String> = when {
+        !o.exitOn -> emptyList()
+        o.transport == Transport.MASQUE_H2 && !o.zRoute -> listOf(MASQUE2) // its own tunnel is MASQUE's first device
+        o.exitUnder || o.zRoute -> listOf(MASQUE)
+        else -> emptyList()
+    }
+
+    /** The gateways of that M-H3 tunnel, once it goes on on the user's own line. */
+    private fun outerPeers(ctx: Context, o: Options): List<String> {
+        val file = exitAccounts(o).firstOrNull() ?: return emptyList()
+        return exitPeers(Category.H3, null, remembered(ctx, Category.H3), EndpointStore.of(ctx).list(Category.H3, NetKind.of(ctx)), account(ctx, file)?.endpoint)
+    }
+
+    /**
+     * Makes the personal account [file] anew: Cloudflare no longer knows its device. The old file comes back
+     * when no new one could be made. Null on success, else the reason.
+     */
+    suspend fun renew(ctx: Context, file: String): String? {
+        if (file != MASQUE && file != MASQUE2) return "not a personal MASQUE account: $file"
+        val f = File(dir(ctx), file)
+        val old = File(dir(ctx), "$file.old")
+        if (!f.renameTo(old)) return "$file could not be moved away"
+        try {
+            return register(ctx, "masque", file)
+        } finally {
+            if (account(f) == null) old.renameTo(f) else old.delete()
+        }
     }
 
     /** The DNS the phone (VpnService.Builder) and the core (its «dns») both use: the profile the user chose, never another. */
@@ -492,10 +551,11 @@ object Kanki {
 
     /**
      * The gateways of a connection through a country's config (pure, tested): the one picked by hand, the
-     * last that worked, the best three saved, then the account's own and the first ones of its pool on 443.
+     * last that worked, the best three saved, then the account's own and the first ones of its pool on the main port.
      */
     fun exitPeers(c: Category, picked: String?, last: String?, top: List<WgScan.Hit>, own: String?): List<String> =
-        (listOfNotNull(picked, last) + Scanner.rank(top).take(3).map { it.endpoint } + instantTargets(c, own).filter { it.endsWith(":443") })
+        (listOfNotNull(picked, last) + Scanner.rank(top).take(3).map { it.endpoint } +
+            instantTargets(c, own).filter { it.endsWith(if (c.proto == Proto.WG) ":2408" else ":443") })
             .filter { it == picked || c.allows(it) }.distinct().take(6)
 
     /** The main ports of an instant test: WireGuard's that answer most often, MASQUE's seven. */

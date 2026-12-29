@@ -16,7 +16,7 @@ import java.io.File
 import java.util.Base64
 import java.util.UUID
 
-/** How much of a connection goes through the config the user picked for a country. */
+/** How much of a connection goes through the config the user picked for a country (every protocol, 0.22.0). */
 enum class ExitMode(val title: String, val value: String, val about: String) {
     /** the first handshake only; then the config is off */
     HANDSHAKE("فقط دست‌دادن", "handshake", "دست‌دادن از راه کانفیگ، بعد کانفیگ خاموش و همه‌چیز روی خط خودت."),
@@ -307,18 +307,22 @@ data class ExitLine(
     val stage: String = "",
     /** direct: the config is off, packets go on the user's own line; helper: the config carries them */
     val path: String = "",
+    /** under: the protocol runs inside the M-H3 tunnel that took the country */
+    val way: String = "",
 ) {
     /** What is being done now, in a few words. */
     val doing: String get() = when (stage) {
         "helper" -> "وصل شدن به سرور ${place()}…"
         "handshake" -> "دست دادن از ${place()}…"
         "moving" -> "انتقال به خط خودت…"
+        "inner" -> "وصل شدن پروتکل از ${place()}…"
         else -> ""
     }
 
     /** How the packets go, once connected. */
     val how: String get() = when (path) {
-        "direct" -> "دست‌دادن از ${place()} · کانفیگ خاموش · خط خودت"
+        "direct" -> if (way == "under") "${place()} · کانفیگ خاموش · داخل \u2066M-H3\u2069 روی خط خودت"
+            else "دست‌دادن از ${place()} · کانفیگ خاموش · خط خودت"
         "helper" -> "کل مسیر از کانفیگ ${place()}"
         else -> ""
     }

@@ -25,6 +25,7 @@ import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.PrivateDns
 import cafe.kankipro.warp.core.DnsRouting
 import cafe.kankipro.warp.core.Traffic
+import cafe.kankipro.warp.core.Routes
 import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Phase
@@ -144,13 +145,21 @@ class WarpService : VpnService() {
      * (the server picked by hand first, Kanki.peers), a TUN with the account's own addresses, then a
      * real request through the tunnel. Null when connected, else why not.
      */
-    private suspend fun tryKanki(mine: Int, c: Options, i: Int, fromReserve: Boolean = false): Err? {
+    private suspend fun tryKanki(mine: Int, c: Options, i: Int, fromReserve: Boolean = false, renewed: Boolean = false): Err? {
         fun alive() = session.get() == mine
         val t = c.transport
         if (!c.zRoute && !Kanki.has(this, t)) {
             Engine.update { it.copy(message = "ساخت اکانت WARP…") }
             Kanki.ensure(this, t)?.let { return Err(Err.NO_ACCOUNT, "${t.title}: the WARP account was not made: $it") }
             Engine.note("${t.title}: account ready")
+        }
+        for (extra in Kanki.exitAccounts(c)) {
+            if (Kanki.account(this, extra) != null) continue
+            Engine.update { it.copy(message = "ساخت اکانت WARP…") }
+            val why = Kanki.register(this, "masque", extra) ?: continue
+            // (a team's M-H3 can still try with its own device alone)
+            if (c.exitUnder) return Err(Err.NO_ACCOUNT, "${t.title}: the WARP account for the country was not made: $why")
+            Engine.note("own country: no personal account for the first tunnel: $why")
         }
         val file = Kanki.outerAccountFile(this, c) ?: return Err(Err.Z_NOT_ACTIVE, "${t.title}: no Zero Trust account")
         if (Kanki.account(this, file) == null) return Err(Err.NO_ACCOUNT, "${t.title}: the account file $file could not be read")
@@ -187,8 +196,8 @@ class WarpService : VpnService() {
                 Engine.update { it.copy(gateway = st.gateway, proven = maxOf(it.proven, 2),
                     message = if (st.ready) it.message else "دست دادن با ${st.gateway}…") }
             }
-            if (c.exitOn && st.stage != Engine.state.value.exit?.stage) Engine.update { s ->
-                val line = s.exit?.copy(stage = st.stage)
+            if (c.exitOn && (st.stage != Engine.state.value.exit?.stage || st.way != Engine.state.value.exit?.way)) Engine.update { s ->
+                val line = s.exit?.copy(stage = st.stage, way = st.way)
                 s.copy(exit = line, message = line?.doing?.ifBlank { null } ?: s.message)
             }
             if (!st.ready) { delay(150); continue }
@@ -196,22 +205,25 @@ class WarpService : VpnService() {
             Engine.update { it.copy(proven = 3, message = if (tries > 1) "trace · $tries" else "trace…") }
             // «ready» comes only after the core's own real request through the tunnel: its answer is the
             // exit; one trace of ours (through the core's SOCKS port) only when the core could not tell the place
-            val egress = Probe.fromStatus(st) ?: Probe.traceOnce(c.port, 2500, tries - 1)
+            val egress = Probe.fromStatus(st) ?: Probe.traceOnce(st.socks, Kanki.socksPass, 2500, tries - 1)
             if (egress == null) { delay(300); continue }
             if (!alive()) return null
             val ping = egress.pingMs
             // through a country's config it says nothing about this protocol or gateway on the user's own line
             if (!c.zRoute && !c.exitOn) Prefs.rememberGood(this, t)
-            if (st.path != "helper") Kanki.remember(this, Category.of(c), st.gateway)
+            rememberGateway(c, st)
             Kanki.settle(this, st.gateway, ping.toInt(), egress.colo)
-            if (t == Transport.AMNEZIA && st.level.isNotBlank()) Prefs.rememberAwgLevel(this, c.zRoute, st.level)
+            if (t == Transport.AMNEZIA && !c.exitOn && st.level.isNotBlank()) Prefs.rememberAwgLevel(this, c.zRoute, st.level)
             val actual = Kanki.persian(st.detail).ifBlank { t.title } + (if (c.zRoute) " · Z-Core" else "") +
                 (st.level.takeIf { it.isNotBlank() && it != "off" && it !in WG_LEVELS }?.let { " · junk $it" } ?: "")
             Engine.note("verified via ${t.title} (${st.gateway}): ${egress.ip} ${egress.colo} warp=${egress.warp}")
             Engine.note("✓ connected: $actual")
             Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
-                egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime(), exit = it.exit?.copy(stage = "", path = st.path)) }
-            if (c.exitOn) Engine.note("own country: packets go " + if (st.path == "direct") "directly on the own line, the config is off" else "through the config")
+                egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime(), exit = it.exit?.copy(stage = "", path = st.path, way = st.way)) }
+            if (c.exitOn) {
+                val how = if (st.path == "direct") "directly on the own line, the config is off" else "through the config"
+                Engine.note("own country: packets go $how" + if (st.way == "under") "; $actual runs inside an M-H3 tunnel (${st.outer})" else "")
+            }
             if (st.nat64.isNotBlank()) Engine.note("nat64: exit in ${st.nat64}")
             foreground("وصل · ${t.short} · ${egress.colo}")
             startKankiWatch(mine, c)
@@ -222,13 +234,28 @@ class WarpService : VpnService() {
         Kanki.pumpLog()
         Kanki.settle(this, null)
         // a remembered «junk» that did not pass: the next connect starts with the full disguise again
-        if (t == Transport.AMNEZIA) Prefs.forgetAwgLevel(this, c.zRoute)
+        if (t == Transport.AMNEZIA && !c.exitOn) Prefs.forgetAwgLevel(this, c.zRoute)
+        // Cloudflare no longer knows this phone's device (it was removed there): a new one, once, and again
+        if (st.badAccount.isNotBlank() && !renewed && picked == null && alive()) {
+            Engine.note("${t.title}: Cloudflare no longer knows the device in ${st.badAccount}: making a new one")
+            Engine.update { it.copy(message = "ساخت اکانت تازه…") }
+            val why = Kanki.renew(this, st.badAccount)
+            if (why == null) return tryKanki(mine, c, i, fromReserve, renewed = true)
+            Engine.note("${t.title}: no new account: $why")
+        }
         val where = "${t.title}, peers ${peers.take(4).joinToString(",")}${if (peers.size > 4) ",…" else ""}"
         return with(Kanki) { st.err(Err.CORE_ERROR) }?.let { it.copy(detail = "$where: ${it.detail}") } ?: when {
             picked != null && peers.size == 1 -> Err(Err.PIN_NO_ANSWER, "the server picked by hand ($picked) did not answer")
             st.ready -> Err(Err.TUNNEL_NO_INTERNET, "$where: the tunnel came up but no request came back through it")
             else -> Err(Err.HANDSHAKE_TIMEOUT, "$where: no gateway answered in ${budget / 1000} s")
         }
+    }
+
+    /** Keeps the gateway that carried this connection on the user's own line, in the list it belongs to. */
+    private fun rememberGateway(o: Options, st: Kanki.Status) = when {
+        st.path == "helper" -> Unit // the user's server reached it, not this line
+        st.way == "under" -> Kanki.remember(this, Category.H3, st.outer)
+        else -> Kanki.remember(this, Category.of(o), st.gateway)
     }
 
     /** The TUN for our core: the WARP account's own addresses, so packets go to Cloudflare unchanged. */
@@ -255,7 +282,8 @@ class WarpService : VpnService() {
             b.addRoute("::", 0)
         }
         // the DNS the user chose and nothing else (no Cloudflare fallback): the same list goes to the core
-        dns.dns.forEach { b.addDnsServer(it) }
+        // («مسیر سایت‌ها» on: the core answers, asking that same list for every name without a rule)
+        if (Routes.on(o)) b.addDnsServer(Routes.DNS) else dns.dns.forEach { b.addDnsServer(it) }
         Engine.note(DnsRouting.logLine(dns, PrivateDns.mode(this)))
         // the core's own sockets go to Cloudflare directly, never back into the TUN
         runCatching { b.addDisallowedApplication(packageName) }
@@ -275,7 +303,7 @@ class WarpService : VpnService() {
             var lastUp = 0L
             var lastDown = 0L
             var lastState = "ready"
-            var lastPath = Engine.state.value.exit?.path.orEmpty()
+            var lastPath = Engine.state.value.exit?.let { it.path + it.way }.orEmpty()
             while (isActive && session.get() == mine) {
                 Kanki.pumpLog()
                 // Wi-Fi ↔ mobile data: the old network's sockets are dead; up again at once from the new network's lists
@@ -296,13 +324,13 @@ class WarpService : VpnService() {
                 }
                 Engine.setTraffic(Traffic(st.up, st.down, (st.up - lastUp).coerceAtLeast(0), (st.down - lastDown).coerceAtLeast(0)))
                 lastUp = st.up; lastDown = st.down
-                if (st.state != lastState || (st.ready && st.path != lastPath)) {
+                if (st.state != lastState || (st.ready && st.path + st.way != lastPath)) {
                     lastState = st.state
-                    if (st.ready) lastPath = st.path
-                    Engine.update { it.copy(gateway = st.gateway.ifBlank { it.gateway }, exit = it.exit?.copy(path = if (st.ready) st.path else ""),
+                    if (st.ready) lastPath = st.path + st.way
+                    Engine.update { it.copy(gateway = st.gateway.ifBlank { it.gateway }, exit = it.exit?.copy(path = if (st.ready) st.path else "", way = st.way),
                         message = if (st.state == "reconnecting") "اتصال دوباره…" else "",
                         actual = Kanki.persian(st.detail).ifBlank { it.actual }) }
-                    if (st.ready && st.path != "helper") Kanki.remember(this@WarpService, Category.of(o), st.gateway)
+                    if (st.ready) rememberGateway(o, st)
                 }
                 // the core's own health checks are real requests through the tunnel: their answer is the ping
                 if (st.ready && st.checks != lastChecks) {
@@ -396,8 +424,9 @@ class WarpService : VpnService() {
         private const val IRAN_FIRST_MS = 90_000L
         private const val IRAN_NEXT_MS = 50_000L
         private const val NEXT_PROBE_MS = 35_000L
-        // to the config's server, through it to Cloudflare, the handshake, the move to the own line (twice)
-        private const val EXIT_MS = 75_000L
+        // to the config's server, through it to Cloudflare, the handshake, the move to the own line (twice), then the
+        // protocol inside it; on Z-Core up to three ways one after the other
+        private const val EXIT_MS = 120_000L
         const val ACTION_START = "cafe.kankipro.warp.START"
         const val ACTION_STOP = "cafe.kankipro.warp.STOP"
         const val EXTRA_RESERVE = "reserve"

@@ -152,10 +152,14 @@ internal fun ExitPart(options: Options, onOptions: (Options) -> Unit, onPick: (S
     LaunchedEffect(Unit) { ExitConfigs.load(ctx) }
     var adding by remember { mutableStateOf(false) }
     val labels = remember(state.list) { ExitStore.labels(state.list) }
-    Text("کانفیگ هر کشور را بده. اتصال اول از آن رد می‌شود تا کلادفلر تو را در آن کشور ببیند.", style = T.small.copy(lineHeight = 19.sp), color = K.rose)
+    Text("کانفیگ هر کشور را بده. اتصال اول از آن رد می‌شود تا کلادفلر تو را در آن کشور ببیند. روی همه‌ی پروتکل‌ها کار می‌کند.", style = T.small.copy(lineHeight = 19.sp), color = K.rose)
     Spacer(Modifier.height(10.dp))
     Section("روش") { Choice(ExitMode.entries, options.exitMode, { it.title }, enabled) { onOptions(options.copy(exitMode = it)) } }
     Text(options.exitMode.about, style = T.small.copy(fontSize = 11.sp, lineHeight = 18.sp), color = K.rose)
+    exitNote(options)?.let {
+        Spacer(Modifier.height(4.dp))
+        Text(it, style = T.small.copy(fontSize = 11.sp, lineHeight = 18.sp), color = K.gold)
+    }
     Spacer(Modifier.height(10.dp))
     if (state.list.isNotEmpty()) {
         ExitOff(options.exitId.isBlank(), enabled) { onPick("") }
@@ -231,13 +235,13 @@ internal fun ExitConfigRow(
                         if (t.rttMs > 0) Badge("${t.rttMs} ms", pingColor(t.rttMs))
                         if (t.colo.isNotBlank()) Badge(t.colo, K.gold)
                         if (!t.gateway) Badge("WARP ✗", K.ember)
-                        else if (t.lineColo.isNotBlank()) Badge(if (t.same) "Handoff ✓" else "Handoff ?", if (t.same) K.ok else K.warn)
+                        else if (t.lineColo.isNotBlank()) Badge(if (t.same) "Handoff ✓" else "Handoff ~", if (t.same) K.ok else K.gold)
                     }
                 }
             }
             exitAdvice(c)?.let {
                 Spacer(Modifier.height(4.dp))
-                Text(it, style = T.small.copy(fontSize = 11.sp, lineHeight = 17.sp), color = if (t.error != null || !t.gateway) K.ember else if (t.same) K.ok else K.warn)
+                Text(it, style = T.small.copy(fontSize = 11.sp, lineHeight = 17.sp), color = if (t.error != null || !t.gateway) K.ember else if (t.same) K.ok else K.rose)
             }
         }
         if (countries || c.cc.isBlank()) {
@@ -245,6 +249,12 @@ internal fun ExitConfigRow(
             CountryPick(c.cc.takeIf { c.ccFixed }.orEmpty()) { countries = false; onCountry(it) }
         }
     }
+}
+
+/** How the chosen protocol takes the country, when it is not by itself (pure, tested). */
+internal fun exitNote(o: Options): String? {
+    if (!o.copy(exitId = "x").exitUnder) return null
+    return rtl(ltr(o.transport.short) + " داخل یک تونل " + ltr("M-H3") + " می‌رود که آن کشور را گرفته (مثل " + ltr("Gool") + ")؛ سریع‌ترین راه خود " + ltr("M-H3") + " است.")
 }
 
 /** What the last test means for this config, in one line (pure, tested). */
@@ -256,7 +266,7 @@ internal fun exitAdvice(c: ExitConfig): String? {
         !t.gateway -> Err.hint(Err.HELPER_NO_CLOUDFLARE)
         t.lineColo.isBlank() -> null
         t.same -> "خط تو هم به ${city(t.lineColo)} می‌رسد: «فقط دست‌دادن» کافی است."
-        else -> "خط تو به ${city(t.lineColo)} می‌رسد، کانفیگ به ${city(t.colo)}: شاید فقط «خودکار» یا «کل مسیر» بگیرد."
+        else -> "خط تو به ${city(t.lineColo)} می‌رسد، کانفیگ به ${city(t.colo)}: معمولاً می‌گیرد؛ اگر نگرفت «خودکار» را بزن."
     }
 }
 

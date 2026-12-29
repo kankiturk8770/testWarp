@@ -84,7 +84,6 @@ data class Options(
      * hand one of [MTU_CHOICES]. Never under 1280: Android refuses an IPv6 address on a smaller TUN.
      */
     val mtu: Int = 0,
-    val port: Int = 1819,
     /**
      * «Z-Core»: AWG, WG and M-H3 go through the Zero Trust team's account and its own pools
      * (162.159.193.0/24, 162.159.197.0/24). Only when a team is joined; M-H2, Gool and MiM have no Z route.
@@ -129,16 +128,23 @@ data class Options(
     val exitMode: ExitMode = ExitMode.HANDSHAKE,
     /** Gool's exit country by a public NAT64 gateway */
     val nat64: Nat64 = Nat64.OFF,
+    // ---- «مسیر سایت‌ها» (Routes): ready lists and the user's own rules for the own line, and what goes nowhere
+    val routeSets: Set<RouteSet> = emptySet(),
+    val routeDirect: String = "",
+    val routeBlock: String = "",
 ) {
-    /** This connection starts through the user's config of a country (only MASQUE can: WireGuard's handshake repeats). */
-    val exitOn: Boolean get() = exitId.isNotBlank() && transport in EXIT_TRANSPORTS
+    /** This connection starts through the user's config of a country: every protocol can (0.22.0). */
+    val exitOn: Boolean get() = exitId.isNotBlank()
 
-    /** The protocol [t] picked on its key: one that cannot use a country's config turns «کشور دلخواه» off. */
-    fun withTransport(t: Transport): Options = copy(transport = t, exitId = if (t in EXIT_TRANSPORTS) exitId else "")
-
-    /** The country's config [id] picked (empty: none); from AWG, WG or M-H2 the protocol becomes M-H3. */
-    fun withExit(id: String): Options =
-        copy(exitId = id, transport = if (id.isBlank() || transport in EXIT_TRANSPORTS) transport else Transport.MASQUE_H3)
+    /**
+     * With a country, the protocol runs inside an M-H3 tunnel that took the country: only QUIC can go over from the
+     * config to the user's own line. On Z-Core M-H3 does so too when the team's gateway does not take the move.
+     */
+    val exitUnder: Boolean get() = exitOn && when (transport) {
+        Transport.AMNEZIA, Transport.WIREGUARD -> true
+        Transport.MASQUE_H2 -> exitMode != ExitMode.ALL // then it goes through the config itself
+        else -> false
+    }
 
     /**
      * The MTU our core's tunnel uses for [t]: the user's own when set, else 1280. Inside two layers
@@ -175,6 +181,7 @@ data class Options(
         .put("fragMode", fragMode.name).put("tlsPrint", tlsPrint.name).put("doh", doh).put("exitAllow", exitAllow)
         .put("proxy", proxy).put("apiShield", apiShield)
         .put("opener", opener.name).put("exitId", exitId).put("exitMode", exitMode.name).put("nat64", nat64.name)
+        .put("routeSets", org.json.JSONArray(routeSets.map { it.name })).put("routeDirect", routeDirect).put("routeBlock", routeBlock)
         .toString()
 
     companion object {
@@ -214,6 +221,9 @@ data class Options(
                     exitId = j.optString("exitId", ""),
                     exitMode = ExitMode.of(j.optString("exitMode")),
                     nat64 = Nat64.entries.firstOrNull { it.name == j.optString("nat64") } ?: Nat64.OFF,
+                    routeSets = j.optJSONArray("routeSets")?.let { a -> (0 until a.length()).mapNotNull { i -> RouteSet.entries.firstOrNull { it.name == a.optString(i) } }.toSet() }.orEmpty(),
+                    routeDirect = j.optString("routeDirect", ""),
+                    routeBlock = j.optString("routeBlock", ""),
                 )
             } catch (_: Exception) {
                 Options()
@@ -235,9 +245,6 @@ data class Options(
         val ADVANCED = listOf(Transport.GOOL, Transport.MIM)
         /** What has a Zero Trust route: WireGuard (162.159.193.0/24) and MASQUE over QUIC and over TLS (162.159.197.0/24). */
         val Z_TRANSPORTS = setOf(Transport.AMNEZIA, Transport.WIREGUARD, Transport.MASQUE_H3, Transport.MASQUE_H2)
-
-        /** What can start through a country's config: QUIC moves from it to the user's own line. */
-        val EXIT_TRANSPORTS = setOf(Transport.MASQUE_H3, Transport.GOOL, Transport.MIM)
 
         /** Order tried after the user's choice: what survives a hostile network first. */
         val RANKING = listOf(

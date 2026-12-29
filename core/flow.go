@@ -24,26 +24,17 @@ type flowPick struct {
 	remembers bool
 }
 
-func (s *Session) newFlowPick(o MasqueOpts) *flowPick {
+func (s *Session) newFlowPick(acc *Account, o MasqueOpts) *flowPick {
 	f := &flowPick{dir: s.cfg.Accounts, key: s.memKey(), remembers: *s.cfg.Remember}
 	if o.Via != nil {
 		return f // inside another tunnel nobody looks
 	}
-	f.pickSNI = o.SNI == "" && s.team() == ""
+	// a team's gateways do read the name, so it stays theirs
+	f.pickSNI = o.SNI == "" && acc.Team == ""
 	f.pickOpen = !o.H2 && (o.Opener == "" || o.Opener == "auto")
 	f.usualSNI = defaultSNI
 	f.base = loadMemory(f.dir).Flows[f.key]
 	return f
-}
-
-// team is the Zero Trust team of the session's MASQUE account ("" for a personal one). A team's
-// gateways do read the name, so it stays theirs.
-func (s *Session) team() string {
-	acc, err := LoadAccount(s.accountFile(s.cfg.MasqueAccount))
-	if err != nil {
-		return ""
-	}
-	return acc.Team
 }
 
 func (f *flowPick) next(o MasqueOpts) MasqueOpts {

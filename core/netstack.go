@@ -137,7 +137,7 @@ func (st *Stack) WritePacket(p []byte) error {
 	if len(p) == 0 || st.ctx.Err() != nil {
 		return nil
 	}
-	pkb := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(p)})
+	pkb := packetBuffer(p)
 	defer pkb.DecRef()
 	switch p[0] >> 4 {
 	case 4:
@@ -146,6 +146,11 @@ func (st *Stack) WritePacket(p []byte) error {
 		st.ep.InjectInbound(header.IPv6ProtocolNumber, pkb)
 	}
 	return nil
+}
+
+// packetBuffer is a copy of an IP packet for a stack to take in.
+func packetBuffer(p []byte) *stack.PacketBuffer {
+	return stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(p)})
 }
 
 func (st *Stack) Close() error {

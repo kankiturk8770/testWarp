@@ -80,9 +80,11 @@ func (d *stackDevice) Close() error {
 // tunExtras are what the TUN does itself before the tunnel sees a packet: destinations it
 // drops, and DNS questions it answers by DoH through the tunnel.
 type tunExtras struct {
-	block []netip.Prefix
-	doh   string
-	ctx   context.Context
+	block  []netip.Prefix
+	doh    string
+	routes *Routes // what goes by the phone's own line, or nowhere (route.go)
+	dns    []string
+	ctx    context.Context
 }
 
 // tunDevice is the phone's TUN, with our own stack beside it on the same addresses:
@@ -91,6 +93,7 @@ type tunDevice struct {
 	f      *os.File
 	x      tunExtras
 	dns    *dohRelay
+	route  *router
 	st     *Stack
 	out    chan Packet
 	ctx    context.Context
@@ -111,7 +114,14 @@ func newTunDevice(fd int, st *Stack, x tunExtras) (*tunDevice, error) {
 	}
 	// the session's context is the parent: stopping it ends the device and its DoH questions
 	ctx, cancel := context.WithCancel(parent)
-	d := &tunDevice{f: os.NewFile(uintptr(fd), "tun"), x: x, st: st, out: make(chan Packet, perfProfile().Queue), ctx: ctx, cancel: cancel}
+	d := &tunDevice{x: x, st: st, out: make(chan Packet, perfProfile().Queue), ctx: ctx, cancel: cancel}
+	r, err := newRouter(ctx, x.routes, x.dns, st, x.doh != "", func(p []byte) { _, _ = d.f.Write(p) })
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	d.route = r
+	d.f = os.NewFile(uintptr(fd), "tun") // from here on closed with the device
 	if x.doh != "" {
 		d.dns = newDoHRelay(ctx, x.doh, st, d.writeTun)
 		logf("dns: the phone's questions go by DoH (%s) through the tunnel", x.doh)
@@ -149,6 +159,10 @@ func (d *tunDevice) readTun() {
 		}
 		pkt := (*b)[headroom : headroom+n]
 		if len(d.x.block) > 0 && blocked(pkt, d.x.block) {
+			putBuf(b)
+			continue
+		}
+		if d.route != nil && d.route.take(pkt) {
 			putBuf(b)
 			continue
 		}
@@ -222,6 +236,9 @@ func (d *tunDevice) Close() error {
 		d.cancel()
 		if d.dns != nil {
 			d.dns.Close()
+		}
+		if d.route != nil {
+			d.route.Close()
 		}
 		_ = d.f.Close()
 		_ = d.st.Close()

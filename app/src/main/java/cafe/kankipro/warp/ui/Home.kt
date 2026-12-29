@@ -95,8 +95,8 @@ internal fun Home(
     var exitSheet by rememberSaveable { mutableStateOf(false) }
     // another country while connected: over to it at once, as with the countries under it
     val pickExit: (String) -> Unit = { id ->
-        if (id != options.exitId || (id.isNotBlank() && !options.exitOn)) {
-            onOptions(options.withExit(id))
+        if (id != options.exitId) {
+            onOptions(options.copy(exitId = id))
             if (!free) onConnectNow()
         }
     }
@@ -209,7 +209,7 @@ private fun TopBar(options: Options, enabled: Boolean, onOptions: (Options) -> U
                                 }
                             },
                             trailingIcon = { if (on) Icon(Ic.check, null, tint = K.gold, modifier = Modifier.size(16.dp)) },
-                            onClick = { menu = false; onOptions(options.withTransport(t).copy(z = false)) },
+                            onClick = { menu = false; onOptions(options.copy(transport = t, z = false)) },
                         )
                     }
                 }
@@ -241,7 +241,7 @@ internal fun ProtoBar(options: Options, enabled: Boolean, onOptions: (Options) -
             val accent = if (zOn) K.z else K.gold
             ProtoKey(Modifier.weight(1f), t.short, on, if (on) accent else K.champagne, if (on) accent.copy(alpha = 0.7f) else Color.Transparent,
                 if (on) accent.copy(alpha = 0.16f) else Color.Transparent, enabled && !blocked) {
-                onOptions(options.withTransport(t))
+                onOptions(options.copy(transport = t))
             }
         }
         ProtoKey(

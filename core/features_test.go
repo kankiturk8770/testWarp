@@ -220,7 +220,7 @@ func TestFlowPick(t *testing.T) {
 	dir := t.TempDir()
 	masqueAccount(t, dir, "masque.json", "")
 	s := &Session{cfg: Config{Transport: "masque", Accounts: dir, MasqueAccount: "masque.json", Remember: ptr(true)}}
-	f := s.newFlowPick(MasqueOpts{})
+	f := s.newFlowPick(&Account{}, MasqueOpts{})
 	names := map[string]bool{}
 	var other MasqueOpts
 	for i := 0; i < 32; i++ {
@@ -241,7 +241,7 @@ func TestFlowPick(t *testing.T) {
 	}
 	// the look that passed leads next time; the usual one forgets it
 	f.won(other)
-	if g := s.newFlowPick(MasqueOpts{}); g.next(MasqueOpts{}).SNI != other.SNI || g.next(MasqueOpts{}).Opener != "off" {
+	if g := s.newFlowPick(&Account{}, MasqueOpts{}); g.next(MasqueOpts{}).SNI != other.SNI || g.next(MasqueOpts{}).Opener != "off" {
 		t.Fatal("the look that passed was not remembered")
 	} else {
 		g.won(MasqueOpts{Opener: "stun"})
@@ -250,13 +250,13 @@ func TestFlowPick(t *testing.T) {
 		t.Fatal("the usual look needs no memory")
 	}
 	// what the user chose is never changed; a tunnel cut at once moves on to another look
-	f = s.newFlowPick(MasqueOpts{SNI: "x.example", Opener: "off"})
+	f = s.newFlowPick(&Account{}, MasqueOpts{SNI: "x.example", Opener: "off"})
 	for i := 0; i < 8; i++ {
 		if o := f.next(MasqueOpts{SNI: "x.example", Opener: "off"}); o.SNI != "x.example" || o.Opener != "off" || o.Trial {
 			t.Fatalf("the user's own look became %+v", o)
 		}
 	}
-	f = s.newFlowPick(MasqueOpts{})
+	f = s.newFlowPick(&Account{}, MasqueOpts{})
 	f.next(MasqueOpts{})
 	f.lost()
 	if o := f.next(MasqueOpts{}); o.SNI == "" {

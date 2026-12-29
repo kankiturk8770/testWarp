@@ -75,9 +75,9 @@ import cafe.kankipro.warp.core.Sni
 import cafe.kankipro.warp.core.TlsPrint
 
 /**
- * «تنظیمات» (0.20.0): five folding glass cards, one open at a time (an accordion; all closed at the
+ * «تنظیمات» (0.20.0): folding glass cards, one open at a time (an accordion; all closed at the
  * start, and the open one stays open across tabs): اکانت و Z-Core، کشور دلخواه (0.21.0)، DNS و شبکه،
- * اتصال و حافظه، ضد فیلترینگ (پیشرفته). Every setting of 0.19.0 is still here, only grouped anew.
+ * مسیر سایت‌ها (0.22.0)، اتصال و حافظه، ضد فیلترینگ (پیشرفته). Every setting of 0.19.0 is still here, only grouped anew.
  */
 @Composable
 internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onForget: () -> Unit) {
@@ -111,7 +111,7 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
 
         Fold("کشور دلخواه", Ic.share, K.ok, exitSummary(options, exits.list),
             active == SettingsFolds.CARD_EXIT, { SettingsFolds.toggle(SettingsFolds.CARD_EXIT) }) {
-            ExitPart(options, onOptions, { onOptions(options.withExit(it)) }, on)
+            ExitPart(options, onOptions, { onOptions(options.copy(exitId = it)) }, on)
         }
 
         Fold("DNS و شبکه", Ic.globe, K.gold,
@@ -128,6 +128,11 @@ internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onFo
             Toggle("خروج DNS از تونل", options.dnsBypass, on) { onOptions(options.copy(dnsBypass = it)) }
             Section("نوع آی‌پی") { Choice(IpFamily.entries, options.ip, { it.title }, on) { onOptions(options.copy(ip = it)) } }
             Toggle("DoH", options.doh, on) { onOptions(options.copy(doh = it)) }
+        }
+
+        Fold("مسیر سایت‌ها", Ic.fork, K.zLight, routeSummary(options),
+            active == SettingsFolds.CARD_ROUTES, { SettingsFolds.toggle(SettingsFolds.CARD_ROUTES) }) {
+            RoutesPart(options, onOptions, on)
         }
 
         MemoryFold(options, onOptions, on, active == SettingsFolds.CARD_CONNECT)
@@ -162,6 +167,7 @@ internal object SettingsFolds {
     const val CARD_CONNECT = 3
     const val CARD_ANTI = 4
     const val CARD_EXIT = 5
+    const val CARD_ROUTES = 6
     /** Z-Core lives in the account card. */
     const val CARD_ZCORE = CARD_ACCOUNT
     var active by mutableStateOf<Int?>(null)

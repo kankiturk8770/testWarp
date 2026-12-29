@@ -370,7 +370,7 @@ class ShotsTest {
         // the screen reads the phone's own (empty) store when it opens; the samples come after it
         shot("9q-exit-connected", ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H3, actual = "M-H3",
             egress = cafe.kankipro.warp.core.Probe.Egress("104.28.212.71", "FRA", "DE", "on", 91), gateway = "162.159.198.2:443",
-            exit = cafe.kankipro.warp.core.ExitLine("DE", path = "direct")), options = Options(exitId = "x-2").withExit("x-2")) {
+            exit = cafe.kankipro.warp.core.ExitLine("DE", path = "direct")), options = Options(exitId = "x-2")) {
             cafe.kankipro.warp.core.ExitConfigs.show(exits())
         }
         rule.onNodeWithText("کانفیگ خاموش", substring = true).assertExists()
@@ -379,7 +379,7 @@ class ShotsTest {
     }
 
     @Test fun exitList() {
-        val o = Options().withExit("x-2")
+        val o = Options(exitId = "x-2")
         part("9r-exit-list") {
             val s = exits()
             val labels = cafe.kankipro.warp.core.ExitStore.labels(s.list)
@@ -389,7 +389,7 @@ class ShotsTest {
         }
         rule.onNodeWithText("ERR: HELPER_FAILED").assertExists()
         rule.onNodeWithText("Handoff ✓").assertExists()
-        rule.onNodeWithText("Handoff ?").assertExists()
+        rule.onNodeWithText("Handoff ~").assertExists()
         rule.onNodeWithText("ذخیره و تست").assertExists()
     }
 
@@ -400,9 +400,25 @@ class ShotsTest {
         SettingsFolds.reset()
     }
 
+    /** «مسیر سایت‌ها» (0.22.0). */
+    @Test fun routes() {
+        val o = androidx.compose.runtime.mutableStateOf(Options(routeSets = setOf(cafe.kankipro.warp.core.RouteSet.IRAN),
+            routeDirect = "https://bank.example/login\n10.0.0.0/8", routeBlock = "ads.example.com port:99999"))
+        part("9u-routes") { RoutesPart(o.value, { o.value = it }, true, privateDns = "hostname") }
+        rule.onNodeWithText("خوانده نشد", substring = true).assertExists()
+        rule.onNodeWithText("Private DNS", substring = true).assertExists()
+        rule.onNodeWithText(cafe.kankipro.warp.core.RouteSet.TURKEY.title).assertExists()
+    }
+
+    @Test fun routesInSettings() {
+        shot("9v-routes-settings", ConnState(), Tab.SETTINGS) { rule.onNodeWithText("مسیر سایت‌ها").performClick() }
+        rule.onNodeWithText("همه از تونل").assertExists()
+        SettingsFolds.reset()
+    }
+
     @Test fun exitError() {
         shot("9t-exit-error", ConnState(phase = Phase.ERROR, proven = 2, transport = Transport.MASQUE_H3, error = "ERR: HANDOFF_FAILED", errCode = "HANDOFF_FAILED",
-            errScope = cafe.kankipro.warp.core.ErrScope(Transport.MASQUE_H3, false)), options = Options().withExit("x-1"))
+            errScope = cafe.kankipro.warp.core.ErrScope(Transport.MASQUE_H3, false)), options = Options(transport = Transport.MASQUE_H3, exitId = "x-1"))
         rule.onNodeWithText("خودکار", substring = true).assertExists()
     }
 }

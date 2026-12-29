@@ -40,7 +40,13 @@
 | `kanki {… "helper":{"mode":…,"config":"***"}}` | «کشور دلخواه» روشن است | `core/handoff.go` |
 | `own country: packets go directly…` | انتقال گرفت، کانفیگ خاموش است | — |
 | `ERR HANDOFF_FAILED` | خط کاربر به مرکز دیگری می‌رسد یا UDP بسته است | «خودکار»/«کل مسیر»؛ `move` در `handoff.go` |
-| `… 1819 … address already in use` | جلسه‌ی قبلی هسته تمام نشده (0.21.1 درستش کرد) | چه چیزی `Session.free` را نگه داشته؛ `stuck_test.go` |
+| `… address already in use` | فقط 0.21.x و قبل (پورت 1819 ثابت بود) | از 0.22.0 پورت تصادفی است؛ نباید بیاید |
+| `own country: way «move» failed (…); now «under»` | راه اول کشور دلخواه نگرفت، راه بعدی | طبیعی؛ `core/ways.go` |
+| `… runs inside an M-H3 tunnel (<دروازه>)` | AWG/WG/M-H2 داخل تونل کشور | طبیعی |
+| `the first tunnel dropped during the handshake (…)` | دروازه تونل اول را وسط دست‌دادن بست | اگر با Z-Core باز آمد: تونل اول با کدام اکانت است؟ `runWay` |
+| `Cloudflare no longer knows the device in …: making a new one` | دستگاه شخصی در کلادفلر حذف شده | طبیعی؛ `Kanki.renew` |
+| `… is silent to the phone` | گوشی فرستاد و ۸ ثانیه جواب نیامد | طبیعی اگر کم باشد؛ `quiet` در `alive.go` |
+| `route: N KB went by the phone's own line, N times blocked` | «مسیر سایت‌ها» روشن است | سایت باز نشد ← اول آن را خاموش کن؛ `route.go` |
 | `handoff: only packets of up to 1150 bytes…` | خط مستقیم بسته‌ی بزرگ را نمی‌برد؛ MSS کوچک شد | طبیعی است؛ کند بود ← «کل مسیر» |
 | `it answers there but carries no traffic (… the config's X, yours Y)` | انتقال گرفت ولی ترافیک نه | مرکز X و Y؛ `movedReady` در `handoff.go` |
 | `… is silent after the phone slept; again` | گوشی خوابیده بود، همان دروازه دوباره وصل می‌شود | طبیعی؛ `alive.go` |
@@ -50,6 +56,12 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-29 — نسخه‌ی 0.22.0 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.21.1): خواسته‌ی صاحب پروژه: انتخاب کشور با کانفیگ روی **همه‌ی** پروتکل‌ها، قابلیت‌های جامانده‌ی Aether (فقط ایده)، امنیت قوی‌تر، «کارایی مارو دست نزن».
+  **گزارش گوشی 0.21.1:** M-H3 شخصی + کشور گرفت (انتقال ~۶۷۶ms) با این‌که مرکز کانفیگ و خط فرق داشت (پس «فقط با یک colo» غلط بود)؛ Z-Core M-H3 + کشور هیچ‌وقت نه (تونل اول دقیقاً بعد ۸ ثانیه می‌افتاد).
+  **علت محتمل Z (اثبات نشده، گزارش بعدی می‌گوید):** یک دستگاه تیم در دو تونل. Go: `ways.go` (`waysOf`/`runWays`/`under`)، `route.go` (آی‌پی ساختگی `198.18.0.0/15`، `RouteDNS`)، `quiet`، `Status.way/outer/socks/bad_account/side/blocked`، `HelperCfg.outer`، `Config.routes/socks_pass`.
+  Kotlin: `Options.exitUnder`/`routeSets`/`routeDirect`/`routeBlock`، `Kanki.exitAccounts`/`renew`/`socksPass`، `Routes.kt`، `ui/RoutesCard.kt`؛ `EXIT_TRANSPORTS`، `withExit`، `withTransport` و `Options.port` حذف شد.
+  **دانستنی:** `GOTOOLCHAIN=go1.26.12` (همان `go.mod`؛ 1.27.x کرش `x/net/http2`). `Kanki.forLog` باید رمز SOCKS و سایت‌های کاربر را پنهان کند. **ریپو الان عمومی (public) است و کلید امضا داخلش**؛ به صاحب پروژه گفته شد، تصمیم با خودش.
+  عمداً نه: `--gateway`، `--mark`، سرویس SOCKS برای بیرون، Tor/Psiphon، R8، رمز کردن فایل اکانت‌ها (در حافظه‌ی خصوصی برنامه‌اند). **روی گوشی هنوز نه.**
 - 2026-12-29 — نسخه‌ی 0.21.1 (برنچ `claude/ecstatic-albattani-s611fk`): گزارش گوشی 0.21.0 (ترکیه، وای‌فای).
   **روی گوشی تأیید شد:** M-H2، M-H3، AWG، WG، MiM، Z-Core، Gool با NAT64 US (خروج ORD)، و انتقال «کشور دلخواه» با vless+reality سوئد در ۶۸۸ms (با این‌که کانفیگ ARN و خط IST بود).
   **سه خرابی و رفع:** ۱) `connect-ip-go` در خواندن جواب CONNECT به ctx توجه نمی‌کند ← جلسه‌ی گیرکرده و پورت 1819 اشغال ← `context.AfterFunc(rctx, CloseWithError)`، `masqueTunnel.cut`/`closeGrace`، `Session.free`.
@@ -60,7 +72,7 @@ APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d94
   Go: `helper*.go` (`ParseHelper`؛ پروتکل‌ها از روی توضیح عمومی نوشته شد، نه از Xray/sing-box)، `handoff.go` (`helperPlan`: H2 داخل کانفیگ ← دست‌دادن QUIC ← `move` به سوکت مستقیم)، `helper_check.go` (`kanki_helper`، در `bridge.c` اختیاری)،
   `opener.go` (STUN)، `flow.go` (چرخش SNI، حافظه در `memory.json` `flows`)، `nat64.go` (Gool)، `ScanReq.enough`، `innerWait`. `Status`: `stage`، `path` (`direct`/`helper`)، `helper_colo`، `nat64`.
   Kotlin: `ExitConfig.kt` (`ExitStore` رمزشده، `ExitConfigs`، `ExitMode`، `Nat64`، `ExitLine`)، `ui/ExitCountry.kt`، `Options.exitOn`/`withExit`/`withTransport`، `Kanki.exitPeers` (بی پروب)، `Kanki.forLog` (متن کانفیگ هرگز در گزارش نیاید)، `Err.hint`.
-  **دانستنی:** انتقال فقط وقتی کانفیگ و خط به یک colo برسند؛ کانفیگ پشت کلادفلر (Worker) به WARP راه ندارد. Go 1.27.5 در `x/net/http2` کرش می‌کند ← `GOTOOLCHAIN=go1.26.3` (همان `go.mod`).
+  **دانستنی:** (انتقال با colo متفاوت هم گرفت، 0.21.1)؛ کانفیگ پشت کلادفلر (Worker) به WARP راه ندارد. Go 1.27.5 در `x/net/http2` کرش می‌کند ← `GOTOOLCHAIN=go1.26.3` (همان `go.mod`).
   تست انواع کانفیگ: `KANKI_XRAY=<xray> go test -run Xray`. عمداً نه: `199.x` در استخرها، روتینگ Tor/Psiphon (نداریم). **روی گوشی و با WARP واقعی هنوز نه.**
 - 2026-12-06 — نسخه‌ی 0.20.1 (همان برنچ `ccr-e5ed97ee-a03gy4`): `hopTrace` (`hopBudget` ۶s، `hopTry` ۴s)، `Status.Warp`، `ScanReq.give_up`؛ MASQUE هیچ پورتی را با کشف پورت حذف نمی‌کند
   (`EndpointPools.scanParts`، `H3_HEAD_TAILS` ۱۶، `H3_GIVE_UP` ۶۰)، `Scanner.masqueStage2Rate` (≤ ۱۲)، `Kanki.persian` ← `Gool`/`MiM`/`M-H3`/`M-H2`، `Category.tag` فقط برای لاگ (**کلیدهای ذخیره عوض نشود**)،

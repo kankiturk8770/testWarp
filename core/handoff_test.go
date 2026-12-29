@@ -207,6 +207,19 @@ type handoffRig struct {
 	gw     *twoWay
 	helper *socksHelper
 	far    *Stack
+	first  *Stack // the far end of the first tunnel
+}
+
+// webOnFirst puts Gool's inner gateway behind the first tunnel (for a config that carries it all).
+func (r *handoffRig) webOnFirst(t *testing.T) {
+	t.Helper()
+	cpriv, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	spub := wgServerOn(t, r.first, 2408, webStack(t, innerWeb), cpriv.PublicKey().Bytes(), "10.8.0.2")
+	a := &Account{Kind: "wg", ID: "t", Token: "t", PrivateKey: base64.StdEncoding.EncodeToString(cpriv.Bytes()),
+		PeerPublic: base64.StdEncoding.EncodeToString(spub), V4: "10.8.0.2"}
+	if err := a.Save(filepath.Join(r.dir, "wg.json")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // newHandoffRig: a helper, an HTTP/2 gateway, and behind it the HTTP/3 gateway, at one address both
@@ -244,7 +257,7 @@ func newHandoffRig(t *testing.T) *handoffRig {
 	_, key := h3ServerOn(t, gw, far)
 	dir := t.TempDir()
 	masqueAccount(t, dir, "masque.json", key)
-	return &handoffRig{dir: dir, peer: netip.AddrPortFrom(ip, uint16(port)), boot: boot, gw: gw, helper: newSocksHelper(t), far: far}
+	return &handoffRig{dir: dir, peer: netip.AddrPortFrom(ip, uint16(port)), boot: boot, gw: gw, helper: newSocksHelper(t), far: far, first: first}
 }
 
 func (r *handoffRig) start(t *testing.T, mode string, change func(*Config)) (*Session, string) {
@@ -427,7 +440,7 @@ func TestHelperErrors(t *testing.T) {
 	for _, c := range []Config{
 		{Transport: "masque", Accounts: r.dir, TunFd: -1, Helper: &HelperCfg{Config: "not a config"}},
 		{Transport: "masque", Accounts: r.dir, TunFd: -1, Helper: &HelperCfg{Config: "socks5://1.2.3.4:1", Mode: "x"}},
-		{Transport: "wg", Accounts: r.dir, TunFd: -1, Helper: &HelperCfg{Config: "socks5://1.2.3.4:1"}},
+		{Transport: "wiw", Accounts: r.dir, TunFd: -1, Helper: &HelperCfg{Config: "socks5://1.2.3.4:1"}},
 	} {
 		raw, _ := jsonMarshal(c)
 		if _, err := Start(raw); ErrCode(err) != "HELPER_BAD_CONFIG" {

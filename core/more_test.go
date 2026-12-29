@@ -300,7 +300,7 @@ func TestUpstreamProxies(t *testing.T) {
 			}
 			go func() {
 				defer c.Close()
-				to, err := socksHandshake(c)
+				to, err := socksHandshake(c, "")
 				if err != nil {
 					return
 				}

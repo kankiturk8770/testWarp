@@ -52,6 +52,12 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
+      # a warning only: a hole published overnight must not stop a build that fixes something else
+      - name: Known holes in Go and its libraries
+        continue-on-error: true
+        working-directory: core
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
       - name: Build libkanki.so
         working-directory: core
         run: |
@@ -114,7 +120,8 @@ jobs:
           tag="build-${GITHUB_REF_NAME//\//-}"
           gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$tag" out/*.apk --prerelease --target "$GITHUB_SHA" \
-            --title "Kanki Warp · $GITHUB_REF_NAME · #$GITHUB_RUN_NUMBER" --notes "Built from $GITHUB_SHA"
+            --title "Kanki Warp · $GITHUB_REF_NAME · #$GITHUB_RUN_NUMBER" \
+            --notes "Built from $GITHUB_SHA · SHA-256 of the APK: $(sha256sum out/*.apk | cut -d' ' -f1)"
 
       # Secrets of this repository: TG_BOT_TOKEN and TG_CHAT_ID (without them this step is skipped).
       - name: Send the APK to Telegram

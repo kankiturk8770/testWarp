@@ -30,9 +30,9 @@ object Probe {
      */
     private val HOSTS = listOf("1.1.1.1", "cloudflare.com")
 
-    /** One request through the SOCKS port; [attempt] picks the host, so tries alternate between them. */
-    fun traceOnce(port: Int, timeoutMs: Int, attempt: Int): Egress? = try {
-        once(port, HOSTS[attempt % HOSTS.size], timeoutMs)
+    /** One request through the core's SOCKS port ([socks]: 127.0.0.1:n, with the session's own password); [attempt] picks the host, so tries alternate between them. */
+    fun traceOnce(socks: String, pass: String, timeoutMs: Int, attempt: Int): Egress? = try {
+        once(socks.substringAfterLast(':').toInt(), pass, HOSTS[attempt % HOSTS.size], timeoutMs)
     } catch (_: Exception) {
         null
     }
@@ -45,12 +45,12 @@ object Probe {
         if (st.colo.isBlank() || st.exitIp.isBlank()) null
         else Egress(st.exitIp, st.colo, st.loc, st.warp, st.rttMs.toLong())
 
-    private fun once(port: Int, host: String, timeoutMs: Int): Egress? {
+    private fun once(port: Int, pass: String, host: String, timeoutMs: Int): Egress? {
         Socket().use { raw ->
             raw.soTimeout = timeoutMs
             raw.tcpNoDelay = true
             raw.connect(InetSocketAddress("127.0.0.1", port), 1500)
-            socks5Connect(raw, host, 443)
+            socks5Connect(raw, pass, host, 443)
             val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                 .createSocket(raw, host, 443, true) as SSLSocket
             ssl.use { s ->
@@ -94,13 +94,19 @@ object Probe {
         return out.toByteArray()
     }
 
+    private const val SOCKS_USER = "kanki"
+
     /** SOCKS5 CONNECT by name, so the name is resolved inside the tunnel, not on the phone. */
-    private fun socks5Connect(s: Socket, host: String, port: Int) {
+    internal fun socks5Connect(s: Socket, pass: String, host: String, port: Int) {
         val out = s.getOutputStream()
         val inp = s.getInputStream()
-        out.write(byteArrayOf(5, 1, 0)); out.flush()
+        out.write(byteArrayOf(5, 1, 2)); out.flush()
         val hello = readN(inp, 2)
-        require(hello[0].toInt() == 5 && hello[1].toInt() == 0) { "socks5: no-auth refused" }
+        require(hello[0].toInt() == 5 && hello[1].toInt() == 2) { "socks5: password refused" }
+        val user = SOCKS_USER.toByteArray()
+        val secret = pass.toByteArray()
+        out.write(byteArrayOf(1, user.size.toByte()) + user + byteArrayOf(secret.size.toByte()) + secret); out.flush()
+        require(readN(inp, 2)[1].toInt() == 0) { "socks5: wrong password" }
         val v4 = host.split('.').takeIf { p -> p.size == 4 && p.all { it.toIntOrNull() in 0..255 } }
         val addr = if (v4 != null) {
             byteArrayOf(1) + v4.map { it.toInt().toByte() }.toByteArray()

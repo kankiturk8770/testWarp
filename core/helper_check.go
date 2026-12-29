@@ -21,8 +21,8 @@ type HelperReport struct {
 	RTT  int    `json:"rtt_ms,omitempty"`
 	// Gateway: Cloudflare's MASQUE gateways answer through it
 	Gateway bool `json:"gateway"`
-	// the Cloudflare site the phone's own line reaches; the handshake can move from the config to
-	// the line only when both reach the same one (Same)
+	// the Cloudflare site the phone's own line reaches; the handshake moves from the config to the line
+	// most surely when both reach the same one (Same), but it moved between two on a phone as well
 	LineColo string `json:"line_colo,omitempty"`
 	LineLoc  string `json:"line_loc,omitempty"`
 	Same     bool   `json:"same"`
@@ -107,34 +107,50 @@ func gatewayThrough(ctx context.Context, link *helperLink, file string) error {
 	}
 	list := checkGateways
 	if list == nil {
-		list = bootGateways(acc)[:3]
+		// every port: some servers send 443 elsewhere (0.21.1 said «no gateway» of configs that worked)
+		list = bootGateways(acc)
 	}
-	var last error
-	for _, gw := range list {
-		cctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		last = func() error {
-			var c net.Conn
-			c, err := link.Dial(cctx, "tcp", gw.String())
-			if err != nil {
-				return err
+	// the next one starts while the last is still being tried
+	cctx, cancel := context.WithTimeout(ctx, 9*time.Second)
+	defer cancel()
+	res := make(chan error, len(list))
+	for i, gw := range list {
+		go func() {
+			if !waitCtx(cctx, time.Duration(i)*bootStagger) {
+				res <- cctx.Err()
+				return
 			}
-			defer c.Close()
-			tc, alpn, err := tlsClient(cctx, c, conf, nil, nil)
-			if err != nil {
-				return explainTLS(err)
-			}
-			_ = tc.Close()
-			if alpn != "h2" {
-				return errors.New("gateway did not speak HTTP/2")
-			}
-			return nil
+			res <- func() error {
+				var c net.Conn
+				c, err := link.Dial(cctx, "tcp", gw.String())
+				if err != nil {
+					return err
+				}
+				defer c.Close()
+				tc, alpn, err := tlsClient(cctx, c, conf, nil, nil)
+				if err != nil {
+					return explainTLS(err)
+				}
+				_ = tc.Close()
+				if alpn != "h2" {
+					return errors.New("gateway did not speak HTTP/2")
+				}
+				return nil
+			}()
 		}()
-		cancel()
-		if last == nil || ctx.Err() != nil {
-			break
+	}
+	var worst error
+	for range list {
+		err := <-res
+		if err == nil {
+			return nil
+		}
+		// a wrong key says more than a silence
+		if worst == nil || errors.Is(err, errWrongKey) {
+			worst = err
 		}
 	}
-	return last
+	return worst
 }
 
 // checkGateways, when set, are the gateways of a config test (tests).

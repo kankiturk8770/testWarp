@@ -109,17 +109,21 @@ class ExitCountryTest {
         assertTrue(ExitConfigs.addAll(store(), "vless://a@h:1", "").first.isEmpty())
     }
 
-    @Test fun pickingACountryChoosesAProtocolThatCan() {
-        val o = Options(transport = Transport.AMNEZIA).withExit("x-1")
-        assertEquals(Transport.MASQUE_H3, o.transport)
-        assertTrue(o.exitOn)
-        assertEquals(Transport.GOOL, Options(transport = Transport.GOOL).withExit("x-1").transport)
-        assertTrue(o.withTransport(Transport.MIM).exitOn)
-        assertEquals("", o.withTransport(Transport.WIREGUARD).exitId)
-        assertEquals(Transport.MASQUE_H3, o.withExit("").transport)
-        assertFalse(o.withExit("").exitOn)
-        // only that way out: no other protocol, Iran mode or not, Z-Core kept
-        assertEquals(listOf(Transport.MASQUE_H3), Options.chain(o.copy(iran = true), Transport.AMNEZIA).map { it.transport })
+    /** 0.22.0: a country goes with every protocol, on Z-Core too; none of them is changed for it. */
+    @Test fun everyProtocolCanTakeACountry() {
+        for (t in Transport.entries) for (z in listOf(false, true)) {
+            val x = Options(transport = t, exitId = "x-1", z = z)
+            assertTrue(x.exitOn)
+            // only that way out: no other protocol, Iran mode or not
+            assertEquals(listOf(t), Options.chain(x.copy(iran = true), Transport.GOOL).map { it.transport })
+            assertEquals("$t $z", when {
+                t == Transport.GOOL || t == Transport.MIM || t == Transport.MASQUE_H3 && !z -> emptyList()
+                t == Transport.MASQUE_H2 && !z -> listOf(Kanki.MASQUE2)
+                else -> listOf(Kanki.MASQUE)
+            }, Kanki.exitAccounts(x))
+            assertTrue(Kanki.exitAccounts(x.copy(exitId = "")).isEmpty())
+        }
+        val o = Options(transport = Transport.MASQUE_H3, exitId = "x-1")
         assertTrue(Options.chain(o.copy(iran = true, fragment = false), null).single().fragment)
         assertTrue(Options.chain(o.copy(z = true), null).single().zRoute)
         val back = Options.fromJson(o.copy(exitMode = ExitMode.AUTO, nat64 = Nat64.FI, opener = Opener.STUN, sni = Sni.CDNJS).toJson())
@@ -141,7 +145,7 @@ class ExitCountryTest {
         val link = "vless://secret-id@tr.example:443#t"
         val id = ExitConfigs.store(ctx).add(link, "t", "vless", "TR", false)!!.id
         val peers = listOf("162.159.198.1:443")
-        val o = Options(transport = Transport.MASQUE_H3, exitAllow = "DE").withExit(id)
+        val o = Options(transport = Transport.MASQUE_H3, exitAllow = "DE").copy(exitId = id)
         val j = Kanki.config(ctx, o, -1, peers)
         assertEquals(link, j.getJSONObject("helper").getString("config"))
         assertEquals("handshake", j.getJSONObject("helper").getString("mode"))
@@ -161,14 +165,26 @@ class ExitCountryTest {
         assertTrue(Kanki.config(ctx, all, -1, peers).getBoolean("h2"))
         assertEquals(Category.H2, Category.of(all))
         assertEquals(Category.H3, Category.of(o.copy(iran = true)))
+        // the protocols that run inside the country's own M-H3 tunnel
+        val awg = Kanki.config(ctx, o.copy(transport = Transport.AMNEZIA), -1, peers)
+        assertEquals("wg", awg.getString("transport"))
+        assertEquals(4, awg.getJSONObject("awg").getJSONArray("i").length()) // the disguise stays
+        assertTrue(awg.getJSONObject("helper").getJSONArray("outer").getString(0).endsWith(":443"))
+        val h2 = Kanki.config(ctx, o.copy(transport = Transport.MASQUE_H2), -1, peers)
+        assertTrue(h2.getBoolean("h2"))
+        assertEquals("handshake", h2.getJSONObject("helper").getString("mode"))
+        assertFalse(h2.has("remember"))
+        assertFalse(Kanki.config(ctx, o, -1, peers, picked = true).getBoolean("remember"))
+        assertFalse(Kanki.config(ctx, o.copy(z = true), -1, peers, account = "team-x-masque.json").has("remember"))
+        assertFalse(Kanki.config(ctx, o.copy(z = true, exitId = ""), -1, peers, account = "team-x-masque.json").getBoolean("remember"))
         // none picked: as before
-        val none = Kanki.config(ctx, o.withExit(""), -1, peers)
+        val none = Kanki.config(ctx, o.copy(exitId = ""), -1, peers)
         assertFalse(none.has("helper"))
         assertTrue(none.has("exit"))
         // NAT64 only for Gool, and not beside a country's config; WireGuard has no opener
         val gool = Options(transport = Transport.GOOL, nat64 = Nat64.NL)
         assertEquals("nl", Kanki.config(ctx, gool, -1, peers).getString("nat64"))
-        assertFalse(Kanki.config(ctx, gool.withExit(id), -1, peers).has("nat64"))
+        assertFalse(Kanki.config(ctx, gool.copy(exitId = id), -1, peers).has("nat64"))
         assertFalse(Kanki.config(ctx, gool.copy(transport = Transport.MASQUE_H3), -1, peers).has("nat64"))
         assertFalse(Kanki.config(ctx, gool.copy(transport = Transport.WIREGUARD), -1, peers).has("opener"))
     }
@@ -181,6 +197,8 @@ class ExitCountryTest {
         assertTrue(p.contains("162.159.198.2:443"))
         assertTrue(p.all { Category.H3.allows(it) })
         assertTrue(Kanki.exitPeers(Category.Z_H3, null, null, emptyList(), null).all { it.startsWith("162.159.197.") && it.endsWith(":443") })
+        // WireGuard's own port, not MASQUE's
+        assertTrue(Kanki.exitPeers(Category.WG, null, null, emptyList(), "162.159.192.5").let { l -> l.isNotEmpty() && l.first() == "162.159.192.5:2408" && l.all { it.endsWith(":2408") } })
         // a server picked by hand leads, wherever it is
         assertEquals("1.2.3.4:443", Kanki.exitPeers(Category.H3, "1.2.3.4:443", null, top, null).first())
     }
@@ -193,9 +211,13 @@ class ExitCountryTest {
         assertTrue("ترکیه" in ExitLine("TR", stage = "helper").doing)
         assertTrue("خاموش" in ExitLine("TR", path = "direct").how)
         assertEquals("", ExitLine("TR").how)
+        val under = Kanki.status(JSONObject("""{"state":"ready","path":"direct","way":"under","outer":"162.159.198.2:443","socks":"127.0.0.1:41000","bad_account":"masque.json"}"""))
+        assertEquals(listOf("under", "162.159.198.2:443", "127.0.0.1:41000", "masque.json"), listOf(under.way, under.outer, under.socks, under.badAccount))
+        assertTrue(ExitLine("TR", path = "direct", way = under.way).how.let { "M-H3" in it && "خاموش" in it })
+        assertTrue("ترکیه" in ExitLine("TR", stage = "inner").doing)
         for (c in listOf(Err.HELPER_BAD_CONFIG, Err.HELPER_FAILED, Err.HELPER_NO_CLOUDFLARE, Err.HANDOFF_FAILED, Err.NAT64_FAILED, Err.EXIT_LOST)) assertNotNull(c, Err.hint(c))
         assertNull(Err.hint(Err.HANDSHAKE_TIMEOUT))
-        assertTrue(Engine.scopeChanged(Options(), Options().withExit("x")))
+        assertTrue(Engine.scopeChanged(Options(), Options(exitId = "x")))
     }
 
     @Test fun aFirstConnectDoesNotWaitForEveryGateway() {

@@ -17,7 +17,8 @@ How Cloudflare's MASQUE gateways expect to be spoken to was learned by reading u
 Diniboy1123 — https://github.com/Diniboy1123/usque (MIT). No code of Aether or RIX is in core/.
 The ideas of 0.21.0 (a first handshake through another country, NAT64 for Gool, a STUN opener,
 several SNI names) come from the release notes and design of Aether 2.5.0 by CluvexStudio —
-https://github.com/CluvexStudio/Aether (AGPL-3.0); the code is our own. The proxy protocols a
+https://github.com/CluvexStudio/Aether (AGPL-3.0); so do the routing rules, the watch for a silent
+tunnel and the replacing of a refused account of 0.22.0. The code is our own. The proxy protocols a
 country's config may use (VLESS, VMess, Trojan, Shadowsocks, Hysteria 2) are written from their
 public descriptions, with no code of Xray or sing-box.
 

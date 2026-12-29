@@ -40,6 +40,8 @@ type Account struct {
 	EndpointV4 string `json:"endpoint_v4,omitempty"`
 	EndpointV6 string `json:"endpoint_v6,omitempty"`
 	Created    string `json:"created"`
+
+	file string // the name of the file it was loaded from
 }
 
 const (
@@ -70,6 +72,7 @@ func LoadAccount(path string) (*Account, error) {
 	if a.ID == "" || a.PrivateKey == "" || a.PeerPublic == "" {
 		return nil, fmt.Errorf("account %s is incomplete", filepath.Base(path))
 	}
+	a.file = filepath.Base(path)
 	return &a, nil
 }
 

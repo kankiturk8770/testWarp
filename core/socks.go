@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -12,8 +13,9 @@ import (
 )
 
 // serveSocks answers SOCKS5 CONNECT on a loopback address and makes each connection
-// through the tunnel's stack. The app's own checks (and a chained Psiphon) use it.
-func serveSocks(ctx context.Context, addr string, st *Stack) (net.Listener, error) {
+// through the tunnel's stack. The app's own checks use it. With a password nobody else can: every app on
+// a phone reaches its loopback ports, and one that found this one could learn the exit's address.
+func serveSocks(ctx context.Context, addr, pass string, st *Stack) (net.Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
@@ -24,16 +26,16 @@ func serveSocks(ctx context.Context, addr string, st *Stack) (net.Listener, erro
 			if err != nil {
 				return
 			}
-			go socksConn(ctx, c, st)
+			go socksConn(ctx, c, pass, st)
 		}
 	}()
 	return ln, nil
 }
 
-func socksConn(ctx context.Context, c net.Conn, st *Stack) {
+func socksConn(ctx context.Context, c net.Conn, pass string, st *Stack) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
-	target, err := socksHandshake(c)
+	target, err := socksHandshake(c, pass)
 	if err != nil {
 		return
 	}
@@ -55,7 +57,7 @@ func socksConn(ctx context.Context, c net.Conn, st *Stack) {
 }
 
 // socksHandshake reads the greeting and the request and returns the target "host:port".
-func socksHandshake(c net.Conn) (string, error) {
+func socksHandshake(c net.Conn, pass string) (string, error) {
 	var h [2]byte
 	if _, err := io.ReadFull(c, h[:]); err != nil {
 		return "", err
@@ -67,13 +69,22 @@ func socksHandshake(c net.Conn) (string, error) {
 	if _, err := io.ReadFull(c, methods); err != nil {
 		return "", err
 	}
-	// we take only "no authentication" (the port is loopback): a client that does not offer it is told so
-	if !bytes.Contains(methods, []byte{0}) {
+	// one method only, "no authentication" or the password; a client that does not offer it is told so
+	method := byte(0)
+	if pass != "" {
+		method = 2
+	}
+	if !bytes.Contains(methods, []byte{method}) {
 		_, _ = c.Write([]byte{5, 0xff})
 		return "", errors.New("socks client offers no method we take")
 	}
-	if _, err := c.Write([]byte{5, 0}); err != nil {
+	if _, err := c.Write([]byte{5, method}); err != nil {
 		return "", err
+	}
+	if pass != "" {
+		if err := socksPassword(c, pass); err != nil {
+			return "", err
+		}
 	}
 	var req [4]byte
 	if _, err := io.ReadFull(c, req[:]); err != nil {
@@ -117,6 +128,33 @@ func socksHandshake(c net.Conn) (string, error) {
 	}
 	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(p[:])))), nil
 }
+
+// socksPassword checks the client's name and password (RFC 1929).
+func socksPassword(c net.Conn, pass string) error {
+	var got [2]string
+	b := make([]byte, 255)
+	if _, err := io.ReadFull(c, b[:1]); err != nil {
+		return err
+	}
+	for i := range got {
+		if _, err := io.ReadFull(c, b[:1]); err != nil {
+			return err
+		}
+		n := int(b[0])
+		if _, err := io.ReadFull(c, b[:n]); err != nil {
+			return err
+		}
+		got[i] = string(b[:n])
+	}
+	if subtle.ConstantTimeCompare([]byte(got[0]+"\x00"+got[1]), []byte(socksUser+"\x00"+pass)) != 1 {
+		_, _ = c.Write([]byte{1, 1})
+		return errors.New("socks client has another password")
+	}
+	_, err := c.Write([]byte{1, 0})
+	return err
+}
+
+const socksUser = "kanki"
 
 type closeWriter interface{ CloseWrite() error }
 

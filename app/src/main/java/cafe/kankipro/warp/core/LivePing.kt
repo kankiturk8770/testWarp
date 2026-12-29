@@ -174,8 +174,9 @@ object LivePing {
      * Tapping the ping card while connected: one request through the tunnel (the core's SOCKS port), its
      * time to first byte as the new ping. Null when it did not answer (the old figure stays).
      */
-    suspend fun tunnel(port: Int): Probe.Egress? = withContext(Dispatchers.IO) {
-        val e = Probe.traceOnce(port, 3000, 0) ?: Probe.traceOnce(port, 3000, 1) ?: return@withContext null
+    suspend fun tunnel(): Probe.Egress? = withContext(Dispatchers.IO) {
+        val socks = Kanki.status().socks
+        val e = (0..1).firstNotNullOfOrNull { Probe.traceOnce(socks, Kanki.socksPass, 3000, it) } ?: return@withContext null
         Engine.update { s -> if (s.phase == Phase.RUNNING) s.copy(egress = e) else s }
         e
     }

@@ -197,6 +197,11 @@ func dialMasque(ctx context.Context, acc *Account, peer netip.AddrPort, o Masque
 }
 
 func dialMasqueOnce(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts, wait time.Duration) (*masqueTunnel, error) {
+	t, err := dialMasqueKind(ctx, acc, peer, o, wait)
+	return t, refused(acc, err)
+}
+
+func dialMasqueKind(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts, wait time.Duration) (*masqueTunnel, error) {
 	if !o.H2 {
 		return dialMasqueH3(ctx, acc, peer, o, wait)
 	}

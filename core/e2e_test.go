@@ -247,6 +247,28 @@ func serveIP(ip *connectip.Conn, far *Stack) {
 	}
 }
 
+// oneTunnel holds the devices (by the public key of their certificate) that may have one tunnel at a
+// time, with what ends the one they have, as Cloudflare does with a Zero Trust team's.
+var oneTunnel struct {
+	sync.Mutex
+	of map[string]func()
+}
+
+// newTunnel is told of every tunnel a test gateway is asked for, before it answers.
+func newTunnel(certs []*x509.Certificate, end func()) {
+	pub, _ := x509.MarshalPKIXPublicKey(certs[0].PublicKey)
+	oneTunnel.Lock()
+	defer oneTunnel.Unlock()
+	old, single := oneTunnel.of[string(pub)]
+	if !single {
+		return
+	}
+	if old != nil {
+		old()
+	}
+	oneTunnel.of[string(pub)] = end
+}
+
 // farDrops, when set, says which packets the HTTP/3 gateways take and never deliver.
 var farDrops atomic.Pointer[func(p []byte) bool]
 
@@ -310,8 +332,9 @@ func h3ServerOn(t *testing.T, udp net.PacketConn, far *Stack) (netip.AddrPort, s
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			ip, err := p.Proxy(w, req)
-			if err != nil {
+			var ip *connectip.Conn
+			newTunnel(r.TLS.PeerCertificates, func() { _ = ip.Close() })
+			if ip, err = p.Proxy(w, req); err != nil {
 				return
 			}
 			serveIP(ip, far)
@@ -375,6 +398,7 @@ func h2ServerOn(t *testing.T, raw net.Listener, far *Stack) (string, *int) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
+				newTunnel(c.(*tls.Conn).ConnectionState().PeerCertificates, func() { _ = c.Close() })
 				w.WriteHeader(http.StatusOK)
 				w.(http.Flusher).Flush()
 				var mu sync.Mutex

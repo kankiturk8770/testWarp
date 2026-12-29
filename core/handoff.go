@@ -24,9 +24,10 @@ import (
 //     connections by id, not by address: a phone that changes networks does the same);
 //  4. the first tunnel and the helper are switched off. Nothing goes through the helper any more.
 //
-// Step 3 works only when the user's own line reaches the same Cloudflare site as the helper does: a
-// connection lives in one site, and anycast decides which site a packet reaches. When it does not
-// move, mode "auto" keeps the whole tunnel (over HTTP/2) on the helper, and "handshake" says so.
+// A connection lives in one Cloudflare site and anycast decides which site a packet reaches, but on a
+// phone it moved even where the two ways reach different sites, so nothing is assumed: step 3 is tried.
+// When it does not move, mode "auto" keeps the whole tunnel (over HTTP/2) on the helper, and
+// "handshake" says so. What cannot move by itself (WireGuard, HTTP/2) goes inside one that did: ways.go.
 //
 // The idea is Aether's (--handshake-via, with Psiphon); the code is ours.
 
@@ -39,6 +40,8 @@ type HelperCfg struct {
 	Mode string `json:"mode,omitempty"`
 	// gateways of the first tunnel (default: the known HTTP/2 ones)
 	Boot []string `json:"boot,omitempty"`
+	// gateways of the personal HTTP/3 tunnel under a protocol that cannot move (default: the known ones)
+	Outer []string `json:"outer,omitempty"`
 }
 
 const (
@@ -52,6 +55,8 @@ var (
 	errHelper = errors.New("helper failed")
 	// errNoMove: the handshake went well, but the connection did not live on the user's own line
 	errNoMove = errors.New("handoff: the connection did not move to your own line")
+	// errBootLost: the first tunnel was gone before the handshake inside it was done
+	errBootLost = errors.New("the first tunnel dropped during the handshake")
 )
 
 // helperError is an error of the helper; its text never has the server's address in it.
@@ -108,12 +113,19 @@ type helperPlan struct {
 	dir  string           // where memory.json is
 	// note tells the session's status what is being done (helper, handshake, moving)
 	note func(stage string)
+	// acc is the account of the first tunnel (nil: the tunnel's own)
+	acc *Account
 
 	mu    sync.Mutex
 	cur   *bootTunnel
 	whole bool // auto: the connection could not move once, so the helper carries it all
 
-	place atomic.Pointer[Trace] // where the first tunnel came out
+	place *atomic.Pointer[Trace] // where the first tunnel came out
+}
+
+// with is the same helper for one way of a session.
+func (p *helperPlan) with(mode string) *helperPlan {
+	return &helperPlan{h: p.h, mode: mode, boot: p.boot, dir: p.dir, note: p.note, place: p.place}
 }
 
 func newHelperPlan(c *HelperCfg, dir string) (*helperPlan, error) {
@@ -121,7 +133,7 @@ func newHelperPlan(c *HelperCfg, dir string) (*helperPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &helperPlan{h: h, mode: c.Mode, dir: dir, note: func(string) {}}
+	p := &helperPlan{h: h, mode: c.Mode, dir: dir, note: func(string) {}, place: new(atomic.Pointer[Trace])}
 	switch p.mode {
 	case "":
 		p.mode = helperHandshake
@@ -239,7 +251,7 @@ func (p *helperPlan) openH2(ctx context.Context, acc *Account, o MasqueOpts, fir
 		cctx, end := context.WithCancel(WithNet(ctx, n.out, n.api))
 		go func() {
 			t, err := dialMasqueH2(cctx, acc, gw, o, 9*time.Second)
-			res <- result{t, gw, err, end}
+			res <- result{t, gw, refused(acc, err), end}
 		}()
 	}
 	drain := func() {
@@ -387,7 +399,11 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 	if !peer.Addr().Is4() {
 		return nil, errors.New("handoff: an IPv6 gateway cannot be reached from inside the first tunnel")
 	}
-	b, err := p.bootstrap(ctx, acc, o, netip.AddrPortFrom(peer.Addr(), 443))
+	bacc, first := acc, netip.AddrPortFrom(peer.Addr(), 443)
+	if p.acc != nil {
+		bacc, first = p.acc, netip.AddrPort{} // its gateways are not this account's
+	}
+	b, err := p.bootstrap(ctx, bacc, o, first)
 	if err != nil {
 		return nil, err
 	}
@@ -402,15 +418,28 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 	oo.Helper, oo.ECH, oo.QUICv2, oo.Noize, oo.Frag = nil, false, false, "off", nil
 	oo.PacketSize, oo.Conn = handoffPacket, sc
 	// through the helper every step takes longer, but a gateway that is silent so long stays silent
-	t, err := dialMasqueOnce(ctx, acc, peer, oo, min(wait+3*time.Second, 8*time.Second))
+	// (and one whose way there is gone cannot answer at all)
+	hctx, hcancel := context.WithCancel(ctx)
+	made := make(chan struct{})
+	go func() {
+		select {
+		case <-b.done:
+			hcancel()
+		case <-made:
+		}
+	}()
+	t, err := dialMasqueOnce(hctx, acc, peer, oo, min(wait+3*time.Second, 8*time.Second))
+	close(made)
 	if err != nil {
+		hcancel()
 		sc.Close()
-		if !b.alive() {
+		if ctx.Err() == nil && !b.alive() {
 			p.Release()
-			return nil, &helperError{msg: "helper " + p.h.Label() + ": the first tunnel dropped during the handshake", err: err}
+			return nil, fmt.Errorf("helper %s: %w (%s)", p.h.Label(), errBootLost, shortErr(err))
 		}
 		return nil, err
 	}
+	t.close = append([]func(){hcancel}, t.close...)
 	p.note("moving")
 	start := time.Now()
 	if err := p.move(ctx, acc, peer, o, t, sc); err != nil {
