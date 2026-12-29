@@ -810,21 +810,21 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 					continue
 				}
 				// a real request through it before it counts
-				if role == "inner" && s.way.name == wayUnder && !o.H2 {
-					tt.room.Store(movedRoom) // what QUIC's 1200-byte packets carry
-				}
 				tctx, tcancel := context.WithCancel(ctx)
 				done := make(chan error, 1)
 				go func() { done <- pumpMasque(tctx, dev, tt) }()
 				// a tunnel that moved is told of once it is checked: what fits it decides how the
 				// inner one is made
 				told := up != nil && tt.path != "direct"
+				if role == "outer" && tt.path != "direct" {
+					s.outerRoom.Store(0)
+				}
 				if told {
 					up(true)
 				}
 				var tr *Trace
 				if tt.path == "direct" {
-					tr, err = s.movedReady(ctx, role, o.Helper, tt)
+					tr, err = s.movedReady(ctx, role, acc, o.Helper, tt)
 				} else {
 					tr, err = s.hopReady(ctx, role)
 				}
@@ -1036,6 +1036,9 @@ func pumpMasque(ctx context.Context, dev Device, t *masqueTunnel) error {
 				errc <- err
 				return
 			}
+			if q := t.sizes.Load(); q != nil && q.take(p) {
+				continue
+			}
 			if r := t.room.Load(); r > 0 {
 				clampMSS(p, int(r))
 			}
@@ -1051,6 +1054,11 @@ func pumpMasque(ctx context.Context, dev Device, t *masqueTunnel) error {
 		case p := <-dev.Out():
 			if r := t.room.Load(); r > 0 {
 				clampMSS(p.Data, int(r))
+				if no := tooBig(p.Data, int(r)); no != nil {
+					p.Free()
+					_ = dev.In(no)
+					continue
+				}
 			}
 			icmp, err := t.ip.WritePacketBuffer(*p.Buf, headroom, len(p.Data))
 			p.Free()
@@ -1086,20 +1094,21 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 			profiles, level = wgProfiles(s.cfg.AWG, ""), "wg/in"
 		}
 	}
-	if role == "inner" {
-		room := 0
-		if s.way.name == wayUnder {
-			room = 1280 - wgHeaders
+	room := func() int { // of the phone's packets inside another tunnel; 0: no limit
+		r := int(s.outerRoom.Load())
+		switch {
+		case role != "inner":
+			return 0
+		case r > 0 && s.nat64.IsValid():
+			return (r - (wholeRoom - nat64Room)) &^ 15
+		case r > 0:
+			return insideWG(r)
+		case s.nat64.IsValid():
+			return nat64Room
+		case s.way.name == wayUnder:
+			return insideWG(wholeRoom)
 		}
-		if s.nat64.IsValid() {
-			room = nat64Room
-		}
-		if r := int(s.outerRoom.Load()); r > 0 {
-			room = r - wgHeaders
-		}
-		for i := range profiles {
-			profiles[i].room = room
-		}
+		return 0
 	}
 	connected := false
 	start := 0
@@ -1122,6 +1131,7 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				if ctx.Err() != nil {
 					return nil
 				}
+				prof.room = room()
 				logf("%swireguard: trying %s (%s)", label, peer, prof.name)
 				var bind conn.Bind
 				to := peer
@@ -1155,11 +1165,15 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 					if ctx.Err() != nil {
 						return nil
 					}
-					if role == "inner" {
-						s.ask.fire()
-					}
 					errs.add(peer, err)
 					logf("%swireguard: %s: %s", label, peer, err)
+					if role == "inner" {
+						s.ask.fire()
+						if s.outerRoom.CompareAndSwap(wholeRoom, movedRoom) {
+							logf("session: smaller packets from now on: large ones may not come through the outer tunnel")
+						}
+						break // it shook hands: another disguise changes nothing in there
+					}
 					if errors.Is(err, errExit) {
 						break
 					}
@@ -1250,9 +1264,6 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 	}
 	return nil
 }
-
-// wgHeaders is what one WireGuard packet adds: an IPv4, a UDP and its own header.
-const wgHeaders = 60
 
 // wgStale: a handshake older than this has no keys left.
 var wgStale = 180 * time.Second
@@ -1426,7 +1437,7 @@ func (s *Session) twoLayers(l layers) error {
 					// nobody looks inside the outer tunnel: no QUIC v2 there (it cost half of each try)
 					io := MasqueOpts{H2: kind == "h2", SNI: s.cfg.SNI, Print: s.cfg.TLS, Keepalive: time.Duration(s.cfg.Keepalive) * time.Second, Via: outerStack}
 					if s.outerRoom.Load() > 0 {
-						io.H2 = true // QUIC's 1200-byte packets do not fit the outer tunnel: TCP takes any size
+						io.H2 = true // QUIC's 1200-byte packets do not fit a tunnel that moved: TCP takes any size
 					}
 					err = s.keepMasque(innerCtx, l.innerAcc, peers, io, s.dev, "inner", nil)
 				}

@@ -255,6 +255,13 @@ func (t *devTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		if !ok {
 			return 0, os.ErrClosed
 		}
+		if t.room > 0 {
+			if no := tooBig(p.Data, t.room); no != nil {
+				p.Free()
+				_ = t.d.In(no)
+				return 0, nil
+			}
+		}
 		sizes[0] = copy(bufs[0][offset:], p.Data)
 		p.Free()
 		if t.room > 0 {

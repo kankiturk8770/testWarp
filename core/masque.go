@@ -86,6 +86,8 @@ type masqueTunnel struct {
 	ping func(ctx context.Context) error
 	// room, when set, is the largest IP packet that comes through; TCP inside is told so
 	room atomic.Int32
+	// sizes, when set, is asking how large that is (room.go)
+	sizes atomic.Pointer[sizeProbe]
 }
 
 // closeGrace is how long a goodbye may take before the connection under it is cut: closing never

@@ -40,7 +40,7 @@ data class Err(val code: String, val detail: String) {
         /** What to do about [code], in one line under it; null when the code says enough. */
         fun hint(code: String?): String? = when (code) {
             HELPER_BAD_CONFIG -> "کانفیگ خوانده نشد؛ دوباره کامل کپی‌اش کن"
-            HELPER_NO_CLOUDFLARE -> "سرور این کانفیگ به WARP راه ندارد (پشت کلادفلر یا Worker است)"
+            HELPER_NO_CLOUDFLARE -> "سرور این کانفیگ به WARP راه ندارد (Worker است، یا سرورش آدرس‌های WARP را می‌بندد)"
             HELPER_FAILED -> "سرور کانفیگ جواب نداد"
             HANDOFF_FAILED -> "روی خط خودت نگرفت؛ روش «خودکار» یا «کل مسیر» را بزن"
             EXIT_LOST -> "کانفیگ این کشور پیدا نشد؛ دوباره اضافه‌اش کن"

@@ -47,15 +47,23 @@
 | `Cloudflare no longer knows the device in …: making a new one` | دستگاه شخصی در کلادفلر حذف شده | طبیعی؛ `Kanki.renew` |
 | `… is silent to the phone` | گوشی فرستاد و ۸ ثانیه جواب نیامد | طبیعی اگر کم باشد؛ `quiet` در `alive.go` |
 | `route: N KB went by the phone's own line, N times blocked` | «مسیر سایت‌ها» روشن است | سایت باز نشد ← اول آن را خاموش کن؛ `route.go` |
-| `handoff: only packets of up to 1150 bytes…` | خط مستقیم بسته‌ی بزرگ را نمی‌برد؛ MSS کوچک شد | طبیعی است؛ کند بود ← «کل مسیر» |
+| `handoff: packets of up to N bytes come through on your own line` | دروازه بعد از انتقال بسته‌ی بزرگ UDP نمی‌فرستد؛ همه‌چیز داخلش کوچک شد | طبیعی (N معمولاً ۱۱۵۰)؛ `core/room.go` |
+| `handoff: how large a packet fits … is not known` | پینگ جواب نداد؛ همان اندازه‌ی کوچک می‌ماند | طبیعی |
+| `helper: … the handshake goes through it as plain UDP` | کانفیگ WireGuard: TCP به دروازه‌ها نمی‌رسد، UDP امتحان می‌شود | طبیعی؛ `bareBoot` در `handoff.go` |
+| `helper: no gateway answered UDP through it either` | آن سرور WARP را کامل می‌بندد | کانفیگ دیگری لازم است |
 | `it answers there but carries no traffic (… the config's X, yours Y)` | انتقال گرفت ولی ترافیک نه | مرکز X و Y؛ `movedReady` در `handoff.go` |
 | `… is silent after the phone slept; again` | گوشی خوابیده بود، همان دروازه دوباره وصل می‌شود | طبیعی؛ `alive.go` |
-| `ERR HELPER_FAILED` / `HELPER_NO_CLOUDFLARE` | سرور کانفیگ جواب نداد / به WARP راه ندارد | `helper_dial.go` / کانفیگ Worker است |
+| `ERR HELPER_FAILED` / `HELPER_NO_CLOUDFLARE` | سرور کانفیگ جواب نداد / به WARP راه ندارد | `helper_dial.go` / کانفیگ Worker است یا سرورش آدرس‌های WARP را می‌بندد |
 چیزهای مشکوک برای چک: پینگ گیمر حالا از راه پورت SOCKS هسته اندازه گرفته می‌شود (نه DNS)؛ اگر عدد عجیب بود ← `Probe.traceOnce`.
 تنظیمات تازه‌ای که شاید اتصال را خراب کنند (اول خاموش کن): پروکسی بیرونی، کشور خروج، «همین پوشش برای ساخت اکانت»، DoH.
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-29 — نسخه‌ی 0.22.1 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.22.0): گزارش گوشی 0.22.0 (ترکیه، وای‌فای).
+  **روی گوشی تأیید شد:** M-H3 + سوئد (۱۰۹ms)، M-H2 + سوئد داخل M-H3 (۱۴۰ms)، M-H2 Z-Core + سوئد و هلند (hysteria2)، و همه‌ی پروتکل‌ها بی کشور (MiM و Gool+NAT64 هم).
+  **نگرفت:** AWG/WG + کشور (دست می‌داد، ترافیک نه)، MiM + کشور (QUIC داخلی بی‌جواب)، کانفیگ WireGuard ترکیه (TCP 4443/8095 رد، 443/8443 گواهی خودش).
+  **علت محتمل (روی گوشی اثبات نشده، خط `packets of up to` می‌گوید):** دروازه بعد از جابه‌جایی فقط بسته‌ی ۱۲۰۰ بایتی QUIC می‌فرستد. رفع: `room.go` (`insideWG`، `measure`، `tooBig`)، `outerRoom` همیشه بعد از انتقال، داخلی M-H3/MiM روی H2، `bareBoot`/`openBare`/`gatewayOverUDP`.
+  **قانون:** هر تونلی که داخل تونل انتقال‌یافته می‌رود باید اندازه‌اش را از `s.outerRoom` بگیرد؛ اندازه‌ی WireGuard همیشه ضریب ۱۶.
 - 2026-12-29 — نسخه‌ی 0.22.0 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.21.1): خواسته‌ی صاحب پروژه: انتخاب کشور با کانفیگ روی **همه‌ی** پروتکل‌ها، قابلیت‌های جامانده‌ی Aether (فقط ایده)، امنیت قوی‌تر، «کارایی مارو دست نزن».
   **گزارش گوشی 0.21.1:** M-H3 شخصی + کشور گرفت (انتقال ~۶۷۶ms) با این‌که مرکز کانفیگ و خط فرق داشت (پس «فقط با یک colo» غلط بود)؛ Z-Core M-H3 + کشور هیچ‌وقت نه (تونل اول دقیقاً بعد ۸ ثانیه می‌افتاد).
   **علت محتمل Z (اثبات نشده، گزارش بعدی می‌گوید):** یک دستگاه تیم در دو تونل. Go: `ways.go` (`waysOf`/`runWays`/`under`)، `route.go` (آی‌پی ساختگی `198.18.0.0/15`، `RouteDNS`)، `quiet`، `Status.way/outer/socks/bad_account/side/blocked`، `HelperCfg.outer`، `Config.routes/socks_pass`.

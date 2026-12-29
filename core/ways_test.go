@@ -163,7 +163,7 @@ func TestCountryOfATeamDevice(t *testing.T) {
 			c.Transport, c.MasqueAccount, c.Peers, c.InnerPeers, c.Helper.Outer = "masque", name, c.InnerPeers, nil, []string{r.peer.String()}
 		}
 		s, socks := r.start(t, "handshake", change)
-		want := Status{Way: "under", Path: "direct", Detail: "MASQUE HTTP/3", Gateway: farIP + ":443", Outer: r.peer.String()}
+		want := Status{Way: "under", Path: "direct", Detail: "MASQUE HTTP/2", Gateway: farIP + ":443", Outer: r.peer.String()}
 		wants(t, s, socks, innerWeb, want)
 		s.Stop()
 		// the way that worked leads next time

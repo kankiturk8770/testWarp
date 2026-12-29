@@ -63,6 +63,8 @@ var (
 type helperError struct {
 	msg string
 	err error
+	// far: the server answered, Cloudflare's gateways through it did not
+	far bool
 }
 
 func (e *helperError) Error() string        { return e.msg }
@@ -118,7 +120,8 @@ type helperPlan struct {
 
 	mu    sync.Mutex
 	cur   *bootTunnel
-	whole bool // auto: the connection could not move once, so the helper carries it all
+	why   error // of a bare helper (bareBoot): what TCP through it said
+	whole bool  // auto: the connection could not move once, so the helper carries it all
 
 	place *atomic.Pointer[Trace] // where the first tunnel came out
 	own   *ownSite               // where the phone's own line does
@@ -175,7 +178,8 @@ func newHelperPlan(c *HelperCfg, dir string) (*helperPlan, error) {
 	return p, nil
 }
 
-// bootTunnel is the HTTP/2 tunnel through the helper, ending in a stack of its own.
+// bootTunnel is the HTTP/2 tunnel through the helper, ending in a stack of its own; or the helper
+// alone, when it carries UDP itself (t and dev are nil).
 type bootTunnel struct {
 	link *helperLink
 	t    *masqueTunnel
@@ -198,9 +202,13 @@ func (b *bootTunnel) alive() bool {
 
 func (b *bootTunnel) Close() {
 	b.cancel()
-	b.t.Close()
+	if b.t != nil {
+		b.t.Close()
+	}
 	<-b.done
-	_ = b.dev.Close()
+	if b.dev != nil {
+		_ = b.dev.Close()
+	}
 	b.link.Close()
 }
 
@@ -323,10 +331,9 @@ func (p *helperPlan) openH2(ctx context.Context, acc *Account, o MasqueOpts, fir
 				link.Close()
 				msg := "helper " + p.h.Label() + ": no Cloudflare gateway answered through it: " + errs.String()
 				if wrongKey > 0 {
-					// a server that itself sits behind Cloudflare (a Worker) cannot connect to Cloudflare
-					msg = "helper " + p.h.Label() + ": it cannot reach Cloudflare's gateways (a Worker config?): " + errs.String()
+					msg = noGateways(p.h) + ": " + errs.String()
 				}
-				return nil, nil, r.gw, &helperError{msg: msg, err: r.err}
+				return nil, nil, r.gw, &helperError{msg: msg, err: r.err, far: true}
 			}
 		case <-tick.C:
 			if started < len(cands) && pending < 3 {
@@ -338,7 +345,7 @@ func (p *helperPlan) openH2(ctx context.Context, acc *Account, o MasqueOpts, fir
 			if ctx.Err() != nil {
 				return nil, nil, netip.AddrPort{}, ctx.Err()
 			}
-			return nil, nil, netip.AddrPort{}, &helperError{msg: "helper " + p.h.Label() + ": no Cloudflare gateway answered through it in time: " + errs.String(), err: context.DeadlineExceeded}
+			return nil, nil, netip.AddrPort{}, &helperError{msg: "helper " + p.h.Label() + ": no Cloudflare gateway answered through it in time: " + errs.String(), err: context.DeadlineExceeded, far: true}
 		}
 	}
 }
@@ -364,6 +371,9 @@ func (p *helperPlan) bootstrap(ctx context.Context, acc *Account, o MasqueOpts, 
 	start := time.Now()
 	link, t, gw, err := p.openH2(ctx, acc, o, first)
 	if err != nil {
+		if he := (*helperError)(nil); errors.As(err, &he) && he.far && p.h.Kind == "wireguard" && ctx.Err() == nil {
+			return p.bareBoot(ctx, err)
+		}
 		return nil, err
 	}
 	// the QUIC packets it carries are larger than a tunnel's usual 1280 bytes
@@ -388,6 +398,49 @@ func (p *helperPlan) bootstrap(ctx context.Context, acc *Account, o MasqueOpts, 
 	}()
 	p.mu.Lock()
 	p.cur = b
+	p.mu.Unlock()
+	return b, nil
+}
+
+// openBare opens a WireGuard helper so that a whole QUIC packet of the handshake fits in it.
+func openBare(ctx context.Context, h *Helper) (*helperLink, error) {
+	c, wg := *h, *h.WG
+	wg.MTU = max(wg.MTU, handoffPacket+28)
+	c.WG = &wg
+	return openHelper(ctx, &c)
+}
+
+// noGateways says that Cloudflare's gateways are out of h's reach, and the usual reason.
+func noGateways(h *Helper) string {
+	why := "a Worker config?" // a server that itself sits behind Cloudflare cannot connect to Cloudflare
+	if h.Kind == "wireguard" {
+		why = "the server keeps their addresses for itself" // 0.22.0 on a phone
+	}
+	return "helper " + h.Label() + ": it cannot reach Cloudflare's gateways (" + why + ")"
+}
+
+// bareBoot is for a WireGuard helper through which TCP reaches no gateway (why): it carries UDP too, so
+// the QUIC handshake goes through it as it is.
+func (p *helperPlan) bareBoot(ctx context.Context, why error) (*bootTunnel, error) {
+	link, err := openBare(ctx, p.h)
+	if err != nil {
+		return nil, why
+	}
+	logf("helper: %s; the handshake goes through it as plain UDP", shortErr(why))
+	pctx, cancel := context.WithCancel(ctx)
+	b := &bootTunnel{link: link, st: link.wg.st, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(b.done)
+		<-pctx.Done()
+	}()
+	go func() {
+		if tr, err := traceVia(pctx, b.st.DialContext, nil, 6*time.Second); err == nil {
+			p.place.Store(tr)
+			logf("helper: it is in %s %s", tr.Colo, tr.Loc)
+		}
+	}()
+	p.mu.Lock()
+	p.cur, p.why = b, why
 	p.mu.Unlock()
 	return b, nil
 }
@@ -461,6 +514,11 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 			p.Release()
 			return nil, fmt.Errorf("helper %s: %w (%s)", p.h.Label(), errBootLost, shortErr(err))
 		}
+		if b.t == nil && ctx.Err() == nil {
+			logf("helper: no gateway answered UDP through it either: %s", shortErr(err))
+			p.Release()
+			return nil, p.why // the server's own fault: another gateway changes nothing
+		}
 		return nil, err
 	}
 	t.close = append([]func(){hcancel}, t.close...)
@@ -482,10 +540,6 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 	return t, nil
 }
 
-// movedRoom is the largest packet a tunnel is sure to carry when only QUIC's smallest packets (1200
-// bytes, which every path takes) come through on the way it moved to.
-const movedRoom = 1150
-
 // movedReady checks a tunnel that has just moved to the user's own line with a real request (whole
 // packets both ways, not only the small ones that proved the move). When only small packets pass, TCP
 // inside is told so and the tunnel is used all the same. A tunnel that carries nothing is errNoMove,
@@ -493,27 +547,56 @@ const movedRoom = 1150
 //
 // 0.21.0 on a phone: the move was proven by one small answer, the outer tunnel of MiM counted as up,
 // and its inner hop then asked every gateway for 40 seconds without an answer.
-func (s *Session) movedReady(ctx context.Context, role string, p *helperPlan, t *masqueTunnel) (*Trace, error) {
-	if !*s.cfg.Verify {
-		return nil, nil
-	}
+func (s *Session) movedReady(ctx context.Context, role string, acc *Account, p *helperPlan, t *masqueTunnel) (*Trace, error) {
 	st, urls := s.stack, s.cfg.VerifyURLs
 	if role == "outer" {
 		st, urls = s.outerStack, nil // the user's own check page is for the exit, one tunnel further
-		s.outerRoom.Store(0)
+		s.outerRoom.Store(movedRoom)
 	}
-	check := func() (*Trace, error) {
-		cctx, cancel := context.WithTimeout(ctx, movedTry)
-		defer cancel()
-		return traceVia(cctx, st.DialContext, urls, movedTry*2/3)
+	if !*s.cfg.Verify {
+		return nil, nil
 	}
-	tr, err := check()
-	if err != nil && t.carried && ctx.Err() == nil {
-		t.room.Store(movedRoom)
-		if tr, err = check(); err == nil {
-			logf("handoff: only packets of up to %d bytes come through on your own line; TCP is told so", movedRoom)
-			if role == "outer" {
-				s.outerRoom.Store(movedRoom)
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		tr  *Trace
+		err error
+	}
+	res, sizes := make(chan result, 2), make(chan int, 1)
+	check := func() {
+		c, end := context.WithTimeout(cctx, movedTry)
+		defer end()
+		tr, err := traceVia(c, st.DialContext, urls, movedTry*2/3)
+		res <- result{tr, err}
+	}
+	go check()
+	if src, ok := accountV4(acc); ok {
+		// on ctx, not cctx: what it finds is worth knowing after the check too
+		go func() { sizes <- s.fit(ctx, role, t, src) }()
+	}
+	var tr *Trace
+	var err error
+	small := false
+	// smaller packets: the check starts again beside the one that may be stuck
+	shrink := func(n int) {
+		small = true
+		t.room.Store(int32(n))
+		go check()
+	}
+	for open := 1; open > 0; {
+		select {
+		case r := <-res:
+			open--
+			if tr, err = r.tr, r.err; err == nil {
+				open = 0
+			} else if !small && t.carried && ctx.Err() == nil {
+				shrink(movedRoom)
+				open++
+			}
+		case n := <-sizes:
+			if n > 0 && n < wholeRoom && !small && ctx.Err() == nil {
+				shrink(n)
+				open++
 			}
 		}
 	}
@@ -533,7 +616,23 @@ func (s *Session) movedReady(ctx context.Context, role string, p *helperPlan, t 
 }
 
 // movedTry is how long one check of a moved tunnel may take.
-var movedTry = 4500 * time.Millisecond
+var movedTry = 3500 * time.Millisecond
+
+// fit finds how large a packet the moved tunnel carries and tells everybody inside it.
+func (s *Session) fit(ctx context.Context, role string, t *masqueTunnel, src netip.Addr) int {
+	n := t.measure(ctx, src, moveDNS[0].Addr())
+	switch {
+	case ctx.Err() != nil:
+	case n == 0:
+		logf("handoff: how large a packet fits on your own line is not known (no ping answered)")
+	case n < wholeRoom:
+		logf("handoff: packets of up to %d bytes come through on your own line", n)
+		t.room.Store(int32(n))
+	case role == "outer":
+		s.outerRoom.Store(wholeRoom)
+	}
+	return n
+}
 
 // explainNoMove adds which Cloudflare sites the two ways reach, when both are known.
 func (p *helperPlan) explainNoMove(ctx context.Context, err error) error {
@@ -762,24 +861,12 @@ func ipv4UDP(src, dst netip.AddrPort, data []byte) []byte {
 	binary.BigEndian.PutUint16(b[22:], dst.Port())
 	binary.BigEndian.PutUint16(b[24:], uint16(8+len(data)))
 	copy(b[28:], data)
-	sum := func(start uint32, b []byte) uint16 {
-		for i := 0; i+1 < len(b); i += 2 {
-			start += uint32(b[i])<<8 | uint32(b[i+1])
-		}
-		if len(b)%2 == 1 {
-			start += uint32(b[len(b)-1]) << 8
-		}
-		for start > 0xffff {
-			start = start>>16 + start&0xffff
-		}
-		return ^uint16(start)
-	}
-	binary.BigEndian.PutUint16(b[10:], sum(0, b[:20]))
+	binary.BigEndian.PutUint16(b[10:], ipSum(0, b[:20]))
 	pseudo := uint32(17) + uint32(8+len(data))
 	for i := 12; i < 20; i += 2 {
 		pseudo += uint32(b[i])<<8 | uint32(b[i+1])
 	}
-	c := sum(pseudo, b[20:])
+	c := ipSum(pseudo, b[20:])
 	if c == 0 {
 		c = 0xffff
 	}

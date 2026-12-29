@@ -126,10 +126,8 @@ func (s *Session) under() (l layers, err error) {
 	switch {
 	case s.cfg.Transport == "wg":
 		l.kinds, inner, port = []string{"wg"}, s.cfg.WgAccount, 2408
-	case s.cfg.H2:
-		l.kinds = []string{"h2"}
 	default:
-		l.kinds = []string{"h3", "h2"}
+		l.kinds = []string{"h2"} // for M-H3 too: QUIC does not fit in a tunnel that moved (room.go)
 	}
 	if inner == outer {
 		outer = personalMasque2 // two tunnels, two devices

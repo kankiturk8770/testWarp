@@ -231,6 +231,9 @@ func serveIP(ip *connectip.Conn, far *Stack) {
 				if err != nil {
 					return
 				}
+				if drop := farBack.Load(); drop != nil && (*drop)(buf[:n]) {
+					continue
+				}
 				_, _ = route.Load().WritePacket(buf[:n])
 			}
 		}()
@@ -271,6 +274,9 @@ func newTunnel(certs []*x509.Certificate, end func()) {
 
 // farDrops, when set, says which packets the HTTP/3 gateways take and never deliver.
 var farDrops atomic.Pointer[func(p []byte) bool]
+
+// farBack is asked about every packet on its way to the client: true loses it.
+var farBack atomic.Pointer[func([]byte) bool]
 
 // oneCert, when set, is the certificate every test gateway shows (Cloudflare's all have one key).
 var oneCert *struct {

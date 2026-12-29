@@ -8,6 +8,9 @@ import (
 	"net/netip"
 	"sync"
 	"time"
+
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 )
 
 // HelperReport is what a test of the user's config found.
@@ -63,7 +66,10 @@ func CheckHelper(ctx context.Context, text, file string, probe bool) (*HelperRep
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		gerr = gatewayThrough(ctx, link, file)
+		if gerr = gatewayThrough(ctx, link, file); gerr != nil && h.Kind == "wireguard" && gatewayOverUDP(ctx, h, file) {
+			logf("config test: gateways answer through it over UDP only: %s", shortErr(gerr))
+			gerr = nil
+		}
 	}()
 	tr, terr = traceVia(ctx, link.Dial, checkURLs, 8*time.Second)
 	wg.Wait()
@@ -79,7 +85,7 @@ func CheckHelper(ctx context.Context, text, file string, probe bool) (*HelperRep
 		r.Kind, orText(r.Loc, "?"), orText(r.Colo, "?"), r.Gateway, orText(r.LineColo, "?"))
 	if terr != nil && gerr != nil {
 		if errors.Is(gerr, errWrongKey) {
-			return nil, &helperError{msg: "helper " + h.Label() + ": it cannot reach Cloudflare's gateways (a Worker config?)", err: gerr}
+			return nil, &helperError{msg: noGateways(h), err: gerr}
 		}
 		if !errors.Is(terr, errHelper) {
 			terr = helperErr(h, terr)
@@ -151,6 +157,44 @@ func gatewayThrough(ctx context.Context, link *helperLink, file string) error {
 		}
 	}
 	return worst
+}
+
+// gatewayOverUDP is a QUIC handshake with a gateway through the WireGuard helper h: how bareBoot goes.
+func gatewayOverUDP(ctx context.Context, h *Helper, file string) bool {
+	acc, err := LoadAccount(file)
+	if err != nil {
+		return false // without the gateways' key anyone may have answered
+	}
+	conf, err := masqueTLS(acc, "", http3.NextProtoH3)
+	if err != nil {
+		return false
+	}
+	link, err := openBare(ctx, h)
+	if err != nil {
+		return false
+	}
+	defer link.Close()
+	pc, err := link.wg.st.ListenUDP(false)
+	if err != nil {
+		return false
+	}
+	defer pc.Close()
+	tr := &quic.Transport{Conn: pc}
+	defer tr.Close()
+	list := checkGateways
+	if list == nil {
+		list = bootGateways(acc)[:3]
+	}
+	res := make(chan bool, len(list))
+	for _, gw := range list {
+		go func() { _, ok := masqueOnce(ctx, tr, conf, gw, 5*time.Second, false); res <- ok }()
+	}
+	for range list {
+		if <-res {
+			return true
+		}
+	}
+	return false
 }
 
 // checkGateways, when set, are the gateways of a config test (tests).
