@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -122,6 +123,29 @@ func TestWireGuardFindsItsSize(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// One large ping lost by chance is no smaller tunnel: wgReady waits for the next one, also when the page is
+// long there.
+func TestALostPingMakesNothingSmaller(t *testing.T) {
+	old := wgLate
+	wgLate = 50 * time.Millisecond // well before the second round of pings
+	t.Cleanup(func() { wgLate = old })
+	r := newHandoffRig(t)
+	r.pings = []netip.Addr{netip.MustParseAddr(farIP)}
+	gool := layersOn(t, r, "gool")
+	var lost atomic.Bool
+	drop := func(p []byte) bool {
+		// the first large UDP packet up is the largest ping: the request for the page is small
+		return r.gw.fromOut.Load() > 0 && len(p) > 1100 && p[9] == 17 && p[23] != 53 && lost.CompareAndSwap(false, true)
+	}
+	farDrops.Store(&drop)
+	t.Cleanup(func() { farDrops.Store(nil) })
+	s, _ := r.start(t, "handshake", gool)
+	waitReady(t, s)
+	if l := DrainLog(); !lost.Load() || strings.Contains(l, "inner wireguard: packets of up to") {
+		t.Fatalf("lost %v\n%s", lost.Load(), l)
 	}
 }
 

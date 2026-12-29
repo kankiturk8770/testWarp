@@ -208,7 +208,11 @@ func (s *Session) wgReady(ctx context.Context, role string, acc *Account, w *wgT
 				return good, nil
 			}
 		case <-late:
-			enough() // the pings are back by now, or never: what is known counts
+			// the pings are back by now, or never; when only small ones are, the large one gets the rest of
+			// its rounds: a packet lost by chance must not make every later one smaller
+			if q := w.tun.sizes.Load(); q == nil || q.best.Load() == 0 {
+				enough()
+			}
 		case <-slow.C:
 			// no answer to anything, and it may be the size
 			if n := lower(room); blind && good == nil && n < room {
