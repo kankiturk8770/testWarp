@@ -205,7 +205,7 @@ func TestRoutesOfThePhone(t *testing.T) {
 	lookup := func(name string) ([]netip.Addr, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		return ph.st.resolver.LookupNetIP(ctx, "ip", name)
+		return ph.st.resolver.LookupNetIP(ctx, "ip", name+".") // whole: this machine's search list stays out
 	}
 	// the tunnel carries the rest, its DNS questions too
 	if got, err := ph.get(t, farIP+":80", "tunnel"); err != nil || got != "hello /tunnel" {

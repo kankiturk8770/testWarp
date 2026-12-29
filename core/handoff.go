@@ -121,11 +121,35 @@ type helperPlan struct {
 	whole bool // auto: the connection could not move once, so the helper carries it all
 
 	place *atomic.Pointer[Trace] // where the first tunnel came out
+	own   *ownSite               // where the phone's own line does
+}
+
+// ownSite is the Cloudflare site of the phone's own line, asked once in a session and only to explain a
+// connection that did not move.
+type ownSite struct {
+	once sync.Once
+	done chan struct{}
+	t    *Trace
+}
+
+var askOwnSite = lineTrace
+
+// look asks for it in the background.
+func (s *ownSite) look(ctx context.Context) {
+	s.once.Do(func() {
+		ask := askOwnSite
+		go func() {
+			defer close(s.done)
+			if t, err := ask(ctx); err == nil {
+				s.t = t
+			}
+		}()
+	})
 }
 
 // with is the same helper for one way of a session.
 func (p *helperPlan) with(mode string) *helperPlan {
-	return &helperPlan{h: p.h, mode: mode, boot: p.boot, dir: p.dir, note: p.note, place: p.place}
+	return &helperPlan{h: p.h, mode: mode, boot: p.boot, dir: p.dir, note: p.note, place: p.place, own: p.own}
 }
 
 func newHelperPlan(c *HelperCfg, dir string) (*helperPlan, error) {
@@ -133,7 +157,7 @@ func newHelperPlan(c *HelperCfg, dir string) (*helperPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &helperPlan{h: h, mode: c.Mode, dir: dir, note: func(string) {}, place: new(atomic.Pointer[Trace])}
+	p := &helperPlan{h: h, mode: c.Mode, dir: dir, note: func(string) {}, place: new(atomic.Pointer[Trace]), own: &ownSite{done: make(chan struct{})}}
 	switch p.mode {
 	case "":
 		p.mode = helperHandshake
@@ -513,9 +537,14 @@ var movedTry = 4500 * time.Millisecond
 
 // explainNoMove adds which Cloudflare sites the two ways reach, when both are known.
 func (p *helperPlan) explainNoMove(ctx context.Context, err error) error {
-	own, oerr := lineTrace(ctx)
-	there := p.place.Load()
-	if oerr != nil || there == nil || own.Colo == "" || there.Colo == "" {
+	p.own.look(ctx)
+	select {
+	case <-p.own.done:
+	case <-ctx.Done():
+		return err
+	}
+	own, there := p.own.t, p.place.Load()
+	if own == nil || there == nil || own.Colo == "" || there.Colo == "" {
 		return err
 	}
 	return fmt.Errorf("%w (Cloudflare site: the config's %s, yours %s)", err, there.Colo, own.Colo)
@@ -677,6 +706,7 @@ wait:
 		}
 		tick.Stop()
 		logf("handoff: nothing came back on the direct socket (try %d)", try+1)
+		p.own.look(ctx) // while the next sockets are tried: nobody waits for it at the end
 	}
 	return errNoMove
 }

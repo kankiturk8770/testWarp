@@ -230,7 +230,17 @@ func newHandoffRig(t *testing.T) *handoffRig {
 	shareCert(t)
 	oldDNS, oldBudget := moveDNS, moveBudget
 	moveDNS, moveBudget = []netip.AddrPort{netip.MustParseAddrPort(farIP + ":53")}, 4*time.Second
-	t.Cleanup(func() { moveDNS, moveBudget = oldDNS, oldBudget })
+	oldLine := askOwnSite
+	// a line on which Cloudflare's own page is slow; the real one would leave this machine
+	askOwnSite = func(ctx context.Context) (*Trace, error) {
+		select {
+		case <-time.After(2500 * time.Millisecond):
+			return &Trace{Colo: "OWN"}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	t.Cleanup(func() { moveDNS, moveBudget, askOwnSite = oldDNS, oldBudget, oldLine })
 
 	// the far end of the first tunnel; the web is reachable from there too
 	first, err := NewStack([]netip.Addr{ip, netip.MustParseAddr(farIP)}, 1500, nil)

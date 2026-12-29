@@ -146,9 +146,11 @@ func TestCountryOfATeamDevice(t *testing.T) {
 		r, team := setup(t)
 		r.gw.block.Store(true)
 		s, _ := r.start(t, "handshake", func(c *Config) { team(c); c.Helper.Outer = []string{r.peer.String()} })
+		start := time.Now()
 		waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
-		if st := s.Status(); st.Code != "HANDOFF_FAILED" {
-			t.Fatalf("status %+v", st)
+		// two ways of 4.8 s: the question where the own line comes out costs nothing on top
+		if st := s.Status(); st.Code != "HANDOFF_FAILED" || !strings.Contains(st.Error, "the config's TST, yours OWN") || time.Since(start) > 12*time.Second {
+			t.Fatalf("after %v: status %+v", time.Since(start), st)
 		}
 	})
 	// the team's gateway answers only from inside a tunnel that has moved
