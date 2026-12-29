@@ -116,11 +116,13 @@ class ExitCountryTest {
             assertTrue(x.exitOn)
             // only that way out: no other protocol, Iran mode or not
             assertEquals(listOf(t), Options.chain(x.copy(iran = true), Transport.GOOL).map { it.transport })
-            assertEquals("$t $z", when {
-                t == Transport.GOOL || t == Transport.MIM || t == Transport.MASQUE_H3 && !z -> emptyList()
-                t == Transport.MASQUE_H2 && !z -> listOf(Kanki.MASQUE2)
-                else -> listOf(Kanki.MASQUE)
-            }, Kanki.exitAccounts(x))
+            // the tunnel through the config always has a device of its own (0.23.1), and so has the one around the protocol
+            val twoLayers = t == Transport.GOOL || t == Transport.MIM
+            assertEquals("$t $z", if (twoLayers) listOf(Kanki.MASQUE3) else listOf(Kanki.MASQUE2, Kanki.MASQUE3), Kanki.exitAccounts(x))
+            assertEquals("$t $z", if (twoLayers) null else Kanki.MASQUE2, Kanki.exitOuter(x))
+            // all of it through the config: nothing moves, so there is no first tunnel
+            val inTwo = t == Transport.AMNEZIA || t == Transport.WIREGUARD
+            assertEquals("$t $z", if (inTwo) listOf(Kanki.MASQUE2) else emptyList<String>(), Kanki.exitAccounts(x.copy(exitMode = ExitMode.ALL)))
             assertTrue(Kanki.exitAccounts(x.copy(exitId = "")).isEmpty())
         }
         val o = Options(transport = Transport.MASQUE_H3, exitId = "x-1")

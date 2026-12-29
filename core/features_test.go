@@ -44,6 +44,7 @@ func TestGoolThroughNAT64(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { far.Close() })
+	serveWeb(t, far, farIP)
 	fa, proto := fullAddr(netip.AddrPortFrom(behind, 443))
 	ln, err := gonet.ListenTCP(far.s, fa, proto)
 	if err != nil {
@@ -88,9 +89,63 @@ func TestGoolThroughNAT64(t *testing.T) {
 	if st := s.Status(); st.Code != "NAT64_FAILED" || !strings.Contains(st.Error, "GB") {
 		t.Fatalf("status %+v", st)
 	}
+	if l := DrainLog(); strings.Contains(l, "carries nothing") {
+		t.Fatalf("the outer tunnel was fine:\n%s", l)
+	}
 	raw, _ := jsonMarshal(Config{Transport: "gool", Accounts: dir, TunFd: -1, NAT64: "zz"})
 	if _, err := Start(raw); err == nil {
 		t.Fatal("an unknown country was taken")
+	}
+}
+
+// 0.23.0 on a phone: the NAT64 gateways got the blame four seconds after an outer tunnel came up through
+// which, it may be, nothing went at all. Such a tunnel is left for the next gateway.
+func TestNAT64OnAnOuterTunnelThatCarriesNothing(t *testing.T) {
+	oldExits, oldCheck, oldWait := nat64Exits, nat64Check, nat64Wait
+	defer func() { nat64Exits, nat64Check, nat64Wait = oldExits, oldCheck, oldWait }()
+	good := netip.MustParsePrefix("2001:db8:64::/96")
+	nat64Exits = map[string][]string{"us": {good.String()}}
+	nat64Check, nat64Wait = netip.MustParseAddrPort(farIP+":443"), time.Second
+	behind := embed64(good, netip.MustParseAddr(farIP))
+	shareCert(t)
+	empty, err := NewStack([]netip.Addr{netip.MustParseAddr(farIP)}, 1280, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { empty.Close() })
+	mute, key := h3Server(t, empty)
+	far, err := NewStack([]netip.Addr{netip.MustParseAddr(farIP), behind}, 1280, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { far.Close() })
+	fa, proto := fullAddr(netip.AddrPortFrom(behind, 443))
+	ln, err := gonet.ListenTCP(far.s, fa, proto)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	addr, _ := h3Server(t, far)
+	cpriv, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	spub := wgServerBind(t, &stackBind{st: far, v6: true}, 2408, webStack(t, "10.8.0.1"), cpriv.PublicKey().Bytes(), "10.8.0.2")
+	dir := t.TempDir()
+	masqueAccount(t, dir, "masque.json", key)
+	outer, _ := LoadAccount(filepath.Join(dir, "masque.json"))
+	outer.V6 = "2001:db8:1::2"
+	wg := &Account{Kind: "wg", ID: "test", Token: "t", PrivateKey: base64.StdEncoding.EncodeToString(cpriv.Bytes()),
+		PeerPublic: base64.StdEncoding.EncodeToString(spub), V4: "10.8.0.2", EndpointV4: farIP}
+	if outer.Save(filepath.Join(dir, "masque.json")) != nil || wg.Save(filepath.Join(dir, "wg.json")) != nil {
+		t.Fatal("cannot save the accounts")
+	}
+	raw, _ := jsonMarshal(Config{Transport: "gool", Accounts: dir, TunFd: -1, NAT64: "us", Remember: ptr(false),
+		Peers: []string{mute.String(), addr.String()}, VerifyURLs: []string{"http://10.8.0.1/cdn-cgi/trace"}})
+	s, err := Start(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Stop)
+	if st := waitReady(t, s); st.NAT64 != "US" || st.Gateway != addr.String() {
+		t.Fatalf("status %+v", st)
 	}
 }
 

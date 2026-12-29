@@ -156,10 +156,11 @@ class WarpService : VpnService() {
         for (extra in Kanki.exitAccounts(c)) {
             if (Kanki.account(this, extra) != null) continue
             Engine.update { it.copy(message = "ساخت اکانت WARP…") }
-            val why = Kanki.register(this, "masque", extra) ?: continue
-            // (a team's M-H3 can still try with its own device alone)
-            if (c.exitUnder) return Err(Err.NO_ACCOUNT, "${t.title}: the WARP account for the country was not made: $why")
-            Engine.note("own country: no personal account for the first tunnel: $why")
+            // without this one the protocol has nothing to run in; without the others the core makes do with the devices it has
+            val needed = c.exitUnder && extra == Kanki.exitOuter(c)
+            val why = Kanki.register(this, "masque", extra, timeoutS = if (needed) 120 else 25) ?: continue
+            if (needed) return Err(Err.NO_ACCOUNT, "${t.title}: the WARP account for the country was not made: $why")
+            Engine.note("own country: no $extra: $why")
         }
         val file = Kanki.outerAccountFile(this, c) ?: return Err(Err.Z_NOT_ACTIVE, "${t.title}: no Zero Trust account")
         if (Kanki.account(this, file) == null) return Err(Err.NO_ACCOUNT, "${t.title}: the account file $file could not be read")

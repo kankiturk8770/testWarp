@@ -154,7 +154,8 @@ type Session struct {
 	free   chan struct{} // closed when the ports are let go
 
 	// slept: the phone was asleep; ask: the inner hop has no answers, is the outer one alive?
-	slept, ask pulse
+	// mute: the outer hop is up and carries nothing
+	slept, ask, mute pulse
 
 	mu sync.Mutex
 	st Status
@@ -648,9 +649,9 @@ type kick struct {
 // phone wakes up, and an outer hop's whenever its inner hop gets no answers.
 func (s *Session) watch(ctx context.Context, role string, ping func(context.Context) error, end func(kick)) {
 	slept := s.slept.C()
-	var ask <-chan struct{}
+	var ask, mute <-chan struct{}
 	if role == "outer" {
-		ask = s.ask.C()
+		ask, mute = s.ask.C(), s.mute.C()
 	}
 	var tick <-chan time.Time
 	every := time.Duration(s.cfg.Health) * time.Second
@@ -672,6 +673,9 @@ func (s *Session) watch(ctx context.Context, role string, ping func(context.Cont
 			slept, why = s.slept.C(), "is silent after the phone slept"
 		case <-ask:
 			ask, why = s.ask.C(), "is silent"
+		case <-mute:
+			end(kick{why: "carries nothing"})
+			return
 		case <-quiet.look():
 			if !quiet.long() {
 				continue
@@ -860,6 +864,9 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 						break
 					}
 					continue
+				}
+				if tt.path == "direct" {
+					o.Helper.settled(tt)
 				}
 				if up != nil && !told {
 					up(true)
@@ -1353,7 +1360,9 @@ func (s *Session) twoLayers(l layers) error {
 	s.outerStack = outerStack
 	// the outer hop lives on a context of its own: whatever way this function returns (the inner
 	// hop failing included), the outer tunnel ends with it and never keeps running unseen
-	outerCtx, outerCancel := context.WithCancel(s.ctx)
+	// and it outlives the session's by a moment: an inner tunnel that ends without a goodbye stays open at
+	// the gateway, in the way of its device's next one
+	outerCtx, outerCancel := context.WithCancel(context.WithoutCancel(s.ctx))
 	defer outerCancel()
 	// the outer hop's latest state, one slot: a newer up or down replaces an older one still
 	// waiting, so the last change is never dropped
@@ -1388,14 +1397,18 @@ func (s *Session) twoLayers(l layers) error {
 		outerErr <- s.keepMasque(outerCtx, l.outerAcc, l.outer, o, outerDev, "outer", upFn)
 	}()
 	// whatever way this returns, the outer hop is stopped first and waited for
+	inside := false
 	defer func() {
+		if inside {
+			time.Sleep(goodbyeWait)
+		}
 		outerCancel()
 		select {
 		case <-outerDone:
 		case <-time.After(4 * time.Second):
 		}
 	}()
-	outerUp := false
+	outerUp, mutes := false, 0
 	for {
 		// wait for the outer tunnel
 		for !outerUp {
@@ -1408,8 +1421,16 @@ func (s *Session) twoLayers(l layers) error {
 			}
 		}
 		if s.cfg.NAT64 != "" {
-			p, cc, err := pickNAT64(s.ctx, outerStack, s.cfg.NAT64)
+			p, cc, mute, err := s.nat64Now(outerStack)
 			switch {
+			case mute && mutes < muteMost && s.ctx.Err() == nil:
+				mutes++
+				logf("nat64: no answer from anywhere: the outer tunnel carries nothing")
+				outerUp = false
+				s.mute.fire()
+				continue
+			case mute && s.ctx.Err() == nil:
+				return fmt.Errorf("no answer through the tunnel: the outer one carries nothing (%d gateways)", mutes+1)
 			case err == nil:
 				logf("nat64: the inner tunnel goes through a gateway in %s", strings.ToUpper(cc))
 			case s.ctx.Err() != nil:
@@ -1422,6 +1443,7 @@ func (s *Session) twoLayers(l layers) error {
 			s.nat64 = p
 			s.set(func(x *Status) { x.NAT64 = strings.ToUpper(cc) })
 		}
+		inside = true
 		innerCtx, cancel := context.WithCancel(s.ctx)
 		innerDone := make(chan error, 1)
 		go func() {

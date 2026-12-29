@@ -219,10 +219,12 @@ type masqueServer struct {
 var farRoutes sync.Map
 
 // serveIP moves packets between one CONNECT-IP session and the far stack.
-func serveIP(ip *connectip.Conn, far *Stack) {
+func serveIP(ip *connectip.Conn, far *Stack, dead *atomic.Bool) {
 	v, running := farRoutes.LoadOrStore(far, new(atomic.Pointer[connectip.Conn]))
 	route := v.(*atomic.Pointer[connectip.Conn])
 	route.Store(ip)
+	deadConns.Store(ip, dead)
+	defer deadConns.Delete(ip)
 	if !running {
 		go func() {
 			buf := make([]byte, 2000)
@@ -234,7 +236,11 @@ func serveIP(ip *connectip.Conn, far *Stack) {
 				if drop := farBack.Load(); drop != nil && (*drop)(buf[:n]) {
 					continue
 				}
-				_, _ = route.Load().WritePacket(buf[:n])
+				to := route.Load()
+				if d, ok := deadConns.Load(to); ok && d.(*atomic.Bool).Load() {
+					continue
+				}
+				_, _ = to.WritePacket(buf[:n])
 			}
 		}()
 	}
@@ -243,10 +249,81 @@ func serveIP(ip *connectip.Conn, far *Stack) {
 		if err != nil {
 			return
 		}
-		if drop := farDrops.Load(); drop != nil && (*drop)(p) {
+		if drop := farDrops.Load(); dead.Load() || (drop != nil && (*drop)(p)) {
 			continue
 		}
 		_ = far.WritePacket(p)
+	}
+}
+
+// deadConns: of each CONNECT-IP session, whether its device lost its way back (sharedWay).
+var deadConns sync.Map
+
+// sharedWay, when of is set, is Cloudflare's habit with a device that has two tunnels, as far as a phone
+// showed it (0.23.0): they share one way back, and the end of either takes it from the other.
+var sharedWay struct {
+	sync.Mutex
+	of map[string]map[*atomic.Bool]bool
+}
+
+// openTunnels are the tunnels the test gateways hold, by the device's public key.
+var openTunnels = struct {
+	sync.Mutex
+	n map[string]int
+}{n: map[string]int{}}
+
+// tunnelsOf is how many tunnels a device has at the test gateways.
+func tunnelsOf(t *testing.T, file string) int {
+	t.Helper()
+	acc, err := LoadAccount(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := acc.MasqueKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	openTunnels.Lock()
+	defer openTunnels.Unlock()
+	return openTunnels.n[string(pub)]
+}
+
+func shareTheWayBack(t *testing.T) {
+	sharedWay.Lock()
+	sharedWay.of = map[string]map[*atomic.Bool]bool{}
+	sharedWay.Unlock()
+	t.Cleanup(func() { sharedWay.Lock(); sharedWay.of = nil; sharedWay.Unlock() })
+}
+
+// opened counts a tunnel of a test gateway in; end counts it out.
+func opened(certs []*x509.Certificate) (dead *atomic.Bool, end func()) {
+	pub, _ := x509.MarshalPKIXPublicKey(certs[0].PublicKey)
+	k := string(pub)
+	dead = new(atomic.Bool)
+	openTunnels.Lock()
+	openTunnels.n[k]++
+	openTunnels.Unlock()
+	sharedWay.Lock()
+	if sharedWay.of != nil {
+		if sharedWay.of[k] == nil {
+			sharedWay.of[k] = map[*atomic.Bool]bool{}
+		}
+		sharedWay.of[k][dead] = true
+	}
+	sharedWay.Unlock()
+	return dead, func() {
+		openTunnels.Lock()
+		openTunnels.n[k]--
+		openTunnels.Unlock()
+		sharedWay.Lock()
+		defer sharedWay.Unlock()
+		if sharedWay.of != nil {
+			for d := range sharedWay.of[k] {
+				d.Store(true)
+			}
+			delete(sharedWay.of, k)
+		}
 	}
 }
 
@@ -343,7 +420,9 @@ func h3ServerOn(t *testing.T, udp net.PacketConn, far *Stack) (netip.AddrPort, s
 			if ip, err = p.Proxy(w, req); err != nil {
 				return
 			}
-			serveIP(ip, far)
+			dead, end := opened(r.TLS.PeerCertificates)
+			defer end()
+			serveIP(ip, far, dead)
 		}),
 	}
 	go srv.Serve(udp)
@@ -405,6 +484,8 @@ func h2ServerOn(t *testing.T, raw net.Listener, far *Stack) (string, *int) {
 					return
 				}
 				newTunnel(c.(*tls.Conn).ConnectionState().PeerCertificates, func() { _ = c.Close() })
+				dead, end := opened(c.(*tls.Conn).ConnectionState().PeerCertificates)
+				defer end()
 				w.WriteHeader(http.StatusOK)
 				w.(http.Flusher).Flush()
 				var mu sync.Mutex
@@ -416,6 +497,9 @@ func h2ServerOn(t *testing.T, raw net.Listener, far *Stack) (string, *int) {
 						n, err := far.ReadPacket(buf)
 						if err != nil {
 							return
+						}
+						if dead.Load() {
+							continue
 						}
 						payload := buf[:n]
 						capsule := quicvarint.Append(nil, 0)
@@ -449,7 +533,7 @@ func h2ServerOn(t *testing.T, raw net.Listener, far *Stack) (string, *int) {
 					if _, err := io.ReadFull(br, b); err != nil {
 						return
 					}
-					if typ == 0 && len(b) > 0 {
+					if typ == 0 && len(b) > 0 && !dead.Load() {
 						_ = far.WritePacket(b)
 					}
 				}

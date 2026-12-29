@@ -49,6 +49,29 @@ type twoWay struct {
 	first   atomic.Int64 // the first byte + 1 of the first packet on the own line
 	block   atomic.Bool  // the own line loses everything
 	max     atomic.Int64 // the own line loses larger packets than this, both ways (0: none)
+	// quiet, when set, is how many packets the first so many flows on the own line get back before they
+	// are silent for good
+	quiet atomic.Pointer[quietFlows]
+}
+
+type quietFlows struct {
+	sync.Mutex
+	flows, packets int
+	seen           map[string]int
+}
+
+func (q *quietFlows) lost(to string) bool {
+	q.Lock()
+	defer q.Unlock()
+	if _, ok := q.seen[to]; !ok && len(q.seen) < q.flows {
+		q.seen[to] = 0
+	}
+	n, ok := q.seen[to]
+	if !ok {
+		return false
+	}
+	q.seen[to]++
+	return n >= q.packets
 }
 
 func newTwoWay(in, out net.PacketConn) *twoWay {
@@ -96,6 +119,9 @@ func (w *twoWay) WriteTo(b []byte, to net.Addr) (int, error) {
 		return w.in.WriteTo(b, to)
 	}
 	if m := w.max.Load(); w.block.Load() || (m > 0 && len(b) > int(m)) {
+		return len(b), nil
+	}
+	if q := w.quiet.Load(); q != nil && q.lost(to.String()) {
 		return len(b), nil
 	}
 	return w.out.WriteTo(b, to)

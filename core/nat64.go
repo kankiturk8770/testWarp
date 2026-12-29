@@ -93,6 +93,39 @@ func pickNAT64(ctx context.Context, st *Stack, setting string) (netip.Prefix, st
 	return netip.Prefix{}, "", fmt.Errorf("%w (%s)", errNAT64, strings.ToUpper(setting))
 }
 
+// muteMost is how many outer tunnels that carry nothing are left for the next gateway before the NAT64
+// gateways get the blame.
+const muteMost = 2
+
+// nat64Now is pickNAT64 on a tunnel that has just come up. When no gateway answers it says whether the
+// tunnel is at fault (mute: nothing answers through it); when it is not, they are asked once more.
+//
+// 0.23.0 on a phone: «no gateway answered (US)» four seconds after the outer tunnel came up, and nothing
+// said which of the two it was.
+func (s *Session) nat64Now(st *Stack) (p netip.Prefix, cc string, mute bool, err error) {
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	alive := make(chan bool, 1)
+	go func() {
+		_, err := traceVia(ctx, st.DialContext, nil, nat64Wait)
+		alive <- err == nil
+	}()
+	for try := 0; ; try++ {
+		p, cc, err = pickNAT64(s.ctx, st, s.cfg.NAT64)
+		if err == nil || s.ctx.Err() != nil || try > 0 {
+			return p, cc, false, err
+		}
+		select {
+		case ok := <-alive:
+			if ok {
+				continue
+			}
+		case <-time.After(nat64Wait / 2):
+		}
+		return p, cc, true, err
+	}
+}
+
 // clampMSS lowers the segment size a TCP SYN offers so that its packets fit what is left inside two
 // tunnels and an IPv6 header. room is the largest IP packet that fits.
 func clampMSS(p []byte, room int) {

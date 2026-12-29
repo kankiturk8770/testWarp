@@ -2,7 +2,9 @@ package core
 
 import (
 	"errors"
+	"io/fs"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -27,9 +29,8 @@ const (
 // way is one way, and the helper's mode in it.
 type way struct{ name, mode string }
 
-// waysOf are the ways of a protocol, in the order they are tried. A Zero Trust device has one tunnel at
-// a time, so its «move» may not work where a personal one's does, and it has «under» behind it.
-func waysOf(transport string, h2, team bool, mode string) []way {
+// waysOf are the ways of a protocol, in the order they are tried.
+func waysOf(transport string, h2 bool, mode string) []way {
 	switch {
 	case transport == "gool" || transport == "mim":
 		return []way{{"", mode}}
@@ -37,8 +38,6 @@ func waysOf(transport string, h2, team bool, mode string) []way {
 		return []way{{wayUnder, mode}}
 	case mode == helperAll:
 		return []way{{wayWhole, mode}}
-	case !h2 && !team:
-		return []way{{wayMove, mode}} // «auto» goes over to the whole tunnel by itself
 	}
 	var out []way
 	if !h2 {
@@ -61,7 +60,7 @@ const outerMem = "country/outer"
 // the session ends.
 func (s *Session) runWays(dev Device) error {
 	base := s.helper
-	ways := waysOf(s.cfg.Transport, s.cfg.H2, s.team, base.mode)
+	ways := waysOf(s.cfg.Transport, s.cfg.H2, base.mode)
 	if last := loadMemory(s.cfg.Accounts).Last[s.memKey()]; time.Since(time.Unix(last.At, 0)) < wayFresh {
 		for i, w := range ways {
 			if i > 0 && w.name == last.Level {
@@ -70,6 +69,7 @@ func (s *Session) runWays(dev Device) error {
 			}
 		}
 	}
+	var before error
 	for i, w := range ways {
 		p, more := base.with(w.mode), i+1 < len(ways)
 		p.note = func(stage string) { s.set(func(x *Status) { x.Stage = stage }) }
@@ -79,9 +79,14 @@ func (s *Session) runWays(dev Device) error {
 		s.mu.Unlock()
 		err := s.runWay(w, dev)
 		p.Release()
+		if before != nil && errors.Is(err, fs.ErrNotExist) {
+			logf("own country: no account for the way «%s»", w.name)
+			err = before // this says why; a way that was never open does not
+		}
 		if err == nil || s.ctx.Err() != nil || !more || errors.Is(err, errHelper) {
 			return err
 		}
+		before = err
 		logf("own country: way «%s» failed (%s); now «%s»", w.name, shortErr(err), ways[i+1].name)
 	}
 	return nil
@@ -90,15 +95,7 @@ func (s *Session) runWays(dev Device) error {
 func (s *Session) runWay(w way, dev Device) error {
 	switch w.name {
 	case wayMove, wayWhole:
-		if w.name == wayMove && s.team {
-			// the first tunnel is a personal one: with the team's own device in both, the second
-			// handshake ended the first tunnel, and itself with it (0.21.1 on a phone, every time)
-			if acc, err := s.account(personalMasque); err == nil {
-				s.helper.acc = acc
-			} else {
-				logf("own country: no personal account for the first tunnel (%s)", shortErr(err))
-			}
-		}
+		s.helper.acc = s.firstAcc(s.cfg.MasqueAccount)
 		return s.mainMasque(dev, w.mode == helperAll)
 	case wayUnder:
 		l, err := s.under()
@@ -111,33 +108,55 @@ func (s *Session) runWay(w way, dev Device) error {
 	if err != nil {
 		return err
 	}
+	s.helper.acc = s.firstAcc(l.outerAcc.file, l.innerAcc.file)
 	return s.twoLayers(l)
+}
+
+// firstAcc is the account of the first tunnel: a personal device none of the session's other tunnels
+// (used) has. With one device in both, the second handshake of a team's ended the first tunnel, and itself
+// with it (0.21.1 on a phone, every time), and a personal one's went silent after the move (movedFrom).
+func (s *Session) firstAcc(used ...string) *Account {
+	for _, f := range []string{personalFirst, personalMasque2, personalMasque} {
+		if slices.Contains(used, f) {
+			continue
+		}
+		if acc, err := s.account(f); err == nil {
+			return acc
+		}
+	}
+	logf("own country: no device of its own for the first tunnel")
+	return nil
 }
 
 // the personal MASQUE accounts
 const (
 	personalMasque  = "masque.json"
 	personalMasque2 = "masque2.json"
+	personalFirst   = "masque3.json" // the first tunnel's of a country, and of nothing else
 )
 
 // under is the chosen protocol, with its own account, inside a personal HTTP/3 tunnel.
 func (s *Session) under() (l layers, err error) {
-	inner, port, outer := s.cfg.MasqueAccount, uint16(443), personalMasque
+	// the device that is seldom in use otherwise: MASQUE's first may have had a tunnel a moment ago
+	inner, port, outer := s.cfg.MasqueAccount, uint16(443), personalMasque2
 	switch {
 	case s.cfg.Transport == "wg":
 		l.kinds, inner, port = []string{"wg"}, s.cfg.WgAccount, 2408
 	default:
 		l.kinds = []string{"h2"} // for M-H3 too: QUIC does not fit in a tunnel that moved (room.go)
 	}
-	if inner == outer {
-		outer = personalMasque2 // two tunnels, two devices
-	}
 	if l.innerAcc, err = s.account(inner); err != nil {
 		return l, err
 	}
 	if l.outerAcc, err = s.account(outer); err != nil {
-		return l, err
+		if inner == personalMasque {
+			return l, err // two tunnels, two devices
+		}
+		if l.outerAcc, err = s.account(personalMasque); err != nil {
+			return l, err
+		}
 	}
+	s.helper.acc = s.firstAcc(l.outerAcc.file, l.innerAcc.file)
 	if l.outerOpt, err = s.masqueOpts(s.helper.mode == helperAll); err != nil {
 		return l, err
 	}

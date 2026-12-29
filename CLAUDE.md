@@ -43,6 +43,11 @@
 | خطای فارسی کوتاه روی صفحه | از `core/errors_fa.go` | متن انگلیسی کامل در گزارش است |
 | `kanki {… "helper":{"mode":…,"config":"***"}}` | «کشور دلخواه» روشن است | `core/handoff.go` |
 | `own country: packets go directly…` | انتقال گرفت، کانفیگ خاموش است | — |
+| `handoff: moved to your own line in N ms` بعد `handoff: the config is off` | منتقل شد، بعد ترافیک واقعی رد شد و کانفیگ خاموش شد | خط دوم نیامد ← ترافیک نداشت؛ خط `since the move` را ببین |
+| `handoff: since the move N packets came by your own line, M by the config` | بعد از انتقال جواب از کدام راه آمد | **M بزرگ** ← سرور هنوز به راه کانفیگ می‌فرستد؛ **هر دو صفر** ← جواب گم می‌شود (دستگاه مشترک؟)؛ `movedFrom` |
+| `handoff: the direct socket went silent after the first answer` | یک جواب آمد و بعد سکوت؛ سوکت بعدی | اگر همه این‌طور شدند، فرض «یک دستگاه، یک راه برگشت» غلط است |
+| `own country: no device of its own for the first tunnel` | `masque3.json` و `masque2.json` ساخته نشده | API کلادفلر؛ خط `prepare own country` |
+| `nat64: no answer from anywhere: the outer tunnel carries nothing` | تقصیر تونل بیرونی Gool است، نه دروازه‌ی کشور | طبیعی اگر بعدش وصل شد؛ `nat64Now` |
 | `ERR HANDOFF_FAILED` | خط کاربر به مرکز دیگری می‌رسد یا UDP بسته است | «خودکار»/«کل مسیر»؛ `move` در `handoff.go` |
 | `… address already in use` | فقط 0.21.x و قبل (پورت 1819 ثابت بود) | از 0.22.0 پورت تصادفی است؛ نباید بیاید |
 | `own country: way «move» failed (…); now «under»` | راه اول کشور دلخواه نگرفت، راه بعدی | طبیعی؛ `core/ways.go` |
@@ -63,6 +68,12 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-29 — نسخه‌ی 0.23.1 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.0): گزارش گوشی 0.23.0 (ترکیه، وای‌فای).
+  **روی گوشی تأیید شد:** بی کشور AWG، WG، M-H3، M-H2 (هر چهار با و بی Z) و MiM؛ با سوئد M-H2، M-H2·Z، M-H3·Z. **نگرفت:** AWG (با و بی Z)، WG·Z، Gool و M-H3 با سوئد (۷ از ۱۰ تونل منتقل‌شده بعد از یک جواب کوچک ساکت)، و Gool با NAT64 US.
+  **علت محتمل (اثبات نشده):** یک دستگاه WARP در دو تونل هم‌زمان، یا تونلی که بی خداحافظی مانده؛ سندی از کلادفلر پیدا نشد. **علت 0.22.1 (اندازه‌ی بسته) رد شد:** پینگ ۱۲۸۰ بایتی از سه تونل منتقل‌شده کامل برگشت؛ خرابی WG آن نسخه به احتمال زیاد ضریب ۱۶ بود.
+  Go: `firstAcc`/`personalFirst` (`masque3.json`)، `under` با `masque2.json`، `waysOf` بی `team`، `movedFrom` (`leave`/`close`/`settled`/`watch`)، `moveHold`/`moveSilent`، `nat64Now`/`Session.mute`، تونل‌ها با `context.WithoutCancel` تا `Close` زنده‌اند. Kotlin: `Kanki.MASQUE3`، `exitOuter`/`exitAccounts`، `prepareAll`.
+  **قانون:** هیچ دو تونل یک اتصال با یک دستگاه؛ هر تونل خداحافظی می‌کند، داخلی قبل از بیرونی (`TestEveryTunnelSaysGoodbye`). مدل سرور تست: `shareTheWayBack` در `e2e_test.go`.
+  کلید امضا: صاحب پروژه گفت بعداً تصمیم می‌گیرد؛ تا خودش نگفته دست نزن. **روی گوشی هنوز نه.**
 - 2026-12-29 — نسخه‌ی 0.23.0 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.22.1): بازسازی کامل ظاهر طبق متن صاحب پروژه («Obsidian Tactical Glass»، فقط UI). `core/` و کد `cafe.kankipro.warp.core` دست نخورد.
   تازه: `Kit.kt`، `Sheet.kt` (`SheetHost`/`SheetLayer`/`KSheet`)، `LogScreen.kt`، `Aura`، `Status` با ارتفاع ثابت، `Stepper`، `ExitSheet`، `PoolSheet`، `SettingsPage`/`searchPage`، `antiDefaults`، `exitSummary`.
   **جایگزین قانون‌های قدیمی:** `PORTAL` ۱۸۸، `SHEET_HEIGHT` ۰.۶۸، `glass()`/`GlassCard`/`Ambient`/`SettingsFolds` دیگر نیست. ارقام UI همچنان انگلیسی.

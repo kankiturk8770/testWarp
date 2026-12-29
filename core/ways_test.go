@@ -180,20 +180,18 @@ func TestCountryOfATeamDevice(t *testing.T) {
 func TestWaysOf(t *testing.T) {
 	for _, c := range []struct {
 		transport string
-		h2, team  bool
+		h2        bool
 		mode      string
 		want      string
 	}{
-		{"masque", false, false, "handshake", "[{move handshake}]"},
-		{"masque", false, false, "auto", "[{move auto}]"},
-		{"masque", false, true, "handshake", "[{move handshake} {under handshake}]"},
-		{"masque", false, true, "auto", "[{move handshake} {under handshake} {whole all}]"},
-		{"masque", true, false, "auto", "[{under handshake} {whole all}]"},
-		{"masque", true, true, "all", "[{whole all}]"},
-		{"wg", false, true, "auto", "[{under auto}]"},
-		{"gool", false, false, "all", "[{ all}]"},
+		{"masque", false, "handshake", "[{move handshake} {under handshake}]"},
+		{"masque", false, "auto", "[{move handshake} {under handshake} {whole all}]"},
+		{"masque", true, "auto", "[{under handshake} {whole all}]"},
+		{"masque", true, "all", "[{whole all}]"},
+		{"wg", false, "auto", "[{under auto}]"},
+		{"gool", false, "all", "[{ all}]"},
 	} {
-		if got := fmt.Sprint(waysOf(c.transport, c.h2, c.team, c.mode)); got != c.want {
+		if got := fmt.Sprint(waysOf(c.transport, c.h2, c.mode)); got != c.want {
 			t.Errorf("%+v: %s", c, got)
 		}
 	}

@@ -84,6 +84,8 @@ type masqueTunnel struct {
 	cut func()
 	// ping asks the gateway itself (nothing behind it) for a sign of life
 	ping func(ctx context.Context) error
+	// moved, until the check of the way it moved to is over, is the way it came by (handoff.go)
+	moved *movedFrom
 	// room, when set, is the largest IP packet that comes through; TCP inside is told so
 	room atomic.Int32
 	// sizes, when set, is asking how large that is (room.go)
@@ -101,6 +103,10 @@ func (t *masqueTunnel) Close() {
 func (t *masqueTunnel) closeNow() {
 	if t.cut != nil {
 		defer time.AfterFunc(closeGrace, t.cut).Stop()
+	}
+	if t.moved != nil {
+		t.moved.leave()
+		defer t.moved.close()
 	}
 	// the request ends first: closing its body would wait for the writes before it
 	if t.end != nil {

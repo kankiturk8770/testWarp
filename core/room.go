@@ -15,6 +15,9 @@ import (
 // that sees its client on a new path starts again with 1200-byte packets (RFC 9000, 14.1), so what it
 // wraps in a DATAGRAM is about 1150 bytes until it learns better, if it ever does. TCP inside is told
 // (by its segment size, or by the network's own «too big»); UDP is just lost.
+//
+// 0.23.0 on a phone: whole 1280-byte packets did come back through three moved tunnels, so this is a
+// safeguard and not what stopped the others (movedFrom); WireGuard's trouble was most likely insideWG.
 
 const (
 	// wholeRoom is what a tunnel carries in one piece when nothing is wrong

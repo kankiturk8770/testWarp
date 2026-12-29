@@ -19,13 +19,15 @@ import java.io.File
  * HTTP/2, WireGuard and Amnezia, Gool and MASQUE-in-MASQUE. It takes the phone's TUN itself
  * and serves a SOCKS5 port for the probe, so no hev and no log text to read: its state is JSON.
  *
- * Accounts are JSON files in files/kanki: wg.json, masque.json, masque2.json (MIM's inner hop)
- * and team-<team>.json (Zero Trust).
+ * Accounts are JSON files in files/kanki: wg.json, masque.json, masque2.json (MIM's inner hop, and the M-H3
+ * tunnel a country is taken with), masque3.json (the tunnel through a country's config) and team-<team>.json
+ * (Zero Trust).
  */
 object Kanki {
     const val WG = "wg.json"
     const val MASQUE = "masque.json"
     const val MASQUE2 = "masque2.json"
+    const val MASQUE3 = "masque3.json"
 
     fun available(): Boolean = Native.kankiEnsure()
 
@@ -368,17 +370,20 @@ object Kanki {
         return b.joinToString("") { "%02x".format(it) }.also { socksPass = it }
     }
 
-    /** The accounts a country needs beside the protocol's own: the personal M-H3 device the country is taken with. */
-    fun exitAccounts(o: Options): List<String> = when {
-        !o.exitOn -> emptyList()
-        o.transport == Transport.MASQUE_H2 && !o.zRoute -> listOf(MASQUE2) // its own tunnel is MASQUE's first device
-        o.exitUnder || o.zRoute -> listOf(MASQUE)
-        else -> emptyList()
-    }
+    /** The personal M-H3 device a country is taken with, for a protocol that cannot go over itself (M-H3: when it did not). */
+    fun exitOuter(o: Options): String? =
+        if (o.exitOn && (o.exitUnder || o.transport == Transport.MASQUE_H3 && o.exitMode != ExitMode.ALL)) MASQUE2 else null
+
+    /**
+     * The accounts a country needs beside the protocol's own: [exitOuter], and one that only the tunnel through the
+     * config has. With one device in two of a session's tunnels the answers got lost (0.23.0 on a phone).
+     */
+    fun exitAccounts(o: Options): List<String> =
+        if (!o.exitOn) emptyList() else listOfNotNull(exitOuter(o), MASQUE3.takeIf { o.exitMode != ExitMode.ALL }) // all of it through the config: one tunnel there
 
     /** The gateways of that M-H3 tunnel, once it goes on on the user's own line. */
     private fun outerPeers(ctx: Context, o: Options): List<String> {
-        val file = exitAccounts(o).firstOrNull() ?: return emptyList()
+        val file = exitOuter(o) ?: return emptyList()
         return exitPeers(Category.H3, null, remembered(ctx, Category.H3), EndpointStore.of(ctx).list(Category.H3, NetKind.of(ctx)), account(ctx, file)?.endpoint)
     }
 
@@ -387,7 +392,7 @@ object Kanki {
      * when no new one could be made. Null on success, else the reason.
      */
     suspend fun renew(ctx: Context, file: String): String? {
-        if (file != MASQUE && file != MASQUE2) return "not a personal MASQUE account: $file"
+        if (file != MASQUE && file != MASQUE2 && file != MASQUE3) return "not a personal MASQUE account: $file"
         val f = File(dir(ctx), file)
         val old = File(dir(ctx), "$file.old")
         if (!f.renameTo(old)) return "$file could not be moved away"

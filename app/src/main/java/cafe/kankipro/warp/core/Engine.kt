@@ -200,7 +200,9 @@ object Engine {
         announceCore(ctx)
         if (!Kanki.available()) return
         val missing = PREPARE.filter { !hasIdentity(ctx, it) }
-        if (missing.isEmpty()) return
+        // the device of the tunnel through a country's config, once there is a config
+        val forCountry = Kanki.account(ctx, Kanki.MASQUE3) == null && ExitConfigs.store(ctx).all().isNotEmpty()
+        if (missing.isEmpty() && !forCountry) return
         if (!_accountBusy.compareAndSet(false, true)) return
         try {
             val failed = ArrayList<String>()
@@ -213,6 +215,12 @@ object Engine {
                 val err = register(ctx, t, 120_000)
                 note("prepare ${t.title}: ${err ?: "ok"}")
                 if (err != null) failed += t.title
+            }
+            if (forCountry && state.value.phase in listOf(Phase.IDLE, Phase.ERROR, Phase.RUNNING)) {
+                _account.value = "ساخت اکانت کشور دلخواه…"
+                val err = Kanki.register(ctx, "masque", Kanki.MASQUE3)
+                note("prepare own country: ${err ?: "ok"}")
+                if (err != null) failed += "کشور دلخواه"
             }
             _account.value = if (failed.isEmpty()) "اکانت‌ها آماده ✓"
             else "ساخته نشد: ${failed.joinToString("، ")}"
