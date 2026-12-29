@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -44,11 +45,10 @@ class ShotsTest {
 
     private fun shot(name: String, state: ConnState, tab: Tab = Tab.HOME, options: Options = Options(), act: () -> Unit = {}) {
         Engine.update { state }
-        SettingsFolds.reset()
         rule.mainClock.autoAdvance = false
         rule.setContent {
             KankiTheme {
-                Box(Modifier.fillMaxSize().background(K.night)) {
+                Box(Modifier.fillMaxSize().background(K.canvas)) {
                     App(options, {}, {}, {}, initialTab = tab)
                 }
             }
@@ -71,7 +71,7 @@ class ShotsTest {
         rule.setContent {
             KankiTheme {
                 androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl) {
-                    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(K.wine).padding(16.dp)) { body() }
+                    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(K.elevated).padding(16.dp)) { body() }
                 }
             }
         }
@@ -90,7 +90,7 @@ class ShotsTest {
         val st = cafe.kankipro.warp.core.IpTest.State(running = true, job = cafe.kankipro.warp.core.ScanJob.of(c, false),
             stage = 2, done = 150, total = 360, tested = 1778, answered = 412, healthy = 63, openPorts = listOf(443, 500, 1701, 4500, 4443, 8443, 8095),
             resultFor = c, plan = plan, progress = cafe.kankipro.warp.core.ScanEta.progress(plan, 2, 150, 360), etaS = 100)
-        part("9a-scan-progress") { ScanProgress(st, K.z, c) }
+        part("9a-scan-progress") { ScanProgress(st, K.zText, c) }
         rule.onNodeWithText("مرحله 2: پایداری").assertExists()
         rule.onNodeWithText("01:40", substring = true).assertExists()
         rule.onNodeWithText("63 سالم پیدا شد").assertExists()
@@ -168,9 +168,9 @@ class ShotsTest {
     @Test fun pingRunning() {
         val c = cafe.kankipro.warp.core.Category.WG
         part("7f-ping-running") {
-            PingButton(cafe.kankipro.warp.core.LivePing.State(running = true, category = c, done = 12, total = 50), c, K.gold) {}
+            PingButton(cafe.kankipro.warp.core.LivePing.State(running = true, category = c, done = 12, total = 50), c, K.link) {}
             androidx.compose.foundation.layout.Spacer(Modifier.padding(6.dp))
-            PingButton(cafe.kankipro.warp.core.LivePing.State(), c, K.gold) {}
+            PingButton(cafe.kankipro.warp.core.LivePing.State(), c, K.link) {}
         }
         rule.onNodeWithText("12/50").assertExists()
         rule.onNodeWithText("تست پینگ").assertExists()
@@ -205,7 +205,7 @@ class ShotsTest {
         st.clearCategory(c, n)
         val pool = hits.first().endpoint.substringBeforeLast('.')
         val port = hits.first().endpoint.substringAfterLast(':')
-        val alive = (100..140).map { cafe.kankipro.warp.core.ReserveHit("$pool.$it:$port", 90 + it % 37, "") }
+        val alive = (60..250).map { cafe.kankipro.warp.core.ReserveHit("$pool.$it:$port", 90 + it % 37, "") }
         st.save(c, n, hits.toList(), alive)
         kotlinx.coroutines.runBlocking { cafe.kankipro.warp.core.IpTest.reload(ctx) }
     }
@@ -243,14 +243,14 @@ class ShotsTest {
     }
 
     @Test fun addCustom() {
-        part("7c-add-custom") { AddCustom(K.gold, true) {} }
+        part("7c-add-custom") { AddCustom(K.link, true) {} }
         rule.onNodeWithText("IP").assertExists()
         rule.onNodeWithText("Port").assertExists()
     }
 
     @Test fun rangeSheet() {
         val c = cafe.kankipro.warp.core.Category.WG
-        part("7d-ranges") { RangeBody(c, emptyList(), K.gold, true) {} }
+        part("7d-ranges") { RangeBody(c, emptyList(), K.link, true) {} }
         rule.onNodeWithText("162.159.192.0/24", substring = true).assertExists()
         rule.onNodeWithText("8.47.69.0/24", substring = true).assertExists()
     }
@@ -270,12 +270,39 @@ class ShotsTest {
     @Test fun ipTest() {
         wgSample()
         shot("8-iptest-awg", ConnState(), Tab.IPTEST, Options(transport = Transport.AMNEZIA))
+        for (k in listOf("اسکن سریع", "اسکن کامل", "مدیریت مخزن", "اتصال از مخزن", "50 برتر · 148 مخزن")) rule.onNodeWithText(k).assertExists()
+    }
+
+    /** «مدیریت مخزن» (0.23.0): everything that was a key on the screen, in three groups. */
+    @Test fun poolSheet() {
+        wgSample()
+        shot("8d-pool-sheet", ConnState(), Tab.IPTEST, Options(transport = Transport.AMNEZIA)) { rule.onNodeWithText("مدیریت مخزن").performClick() }
+        for (k in listOf("ورود و منابع", "پشتیبان", "عملیات حساس")) rule.onNodeWithText(k).assertExists()
         for (k in listOf("ورود", "ZIP", "کانفیگ", "رنج‌ها", "خروجی " + ltr(".txt"), "بازگردانی", "حذف")) rule.onNodeWithText(k).assertExists()
     }
 
     @Test fun ipTestH3() {
         h3Sample()
         shot("8c-iptest-h3", ConnState(), Tab.IPTEST, Options(transport = Transport.MASQUE_H3))
+    }
+
+    /** The server the tunnel is on now: its emerald row on top, with «اتصال واقعی». */
+    @Test fun ipTestConnected() {
+        wgSample()
+        shot("8e-iptest-connected", ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.AMNEZIA, gateway = "188.114.97.3:4500", startedAt = 0), Tab.IPTEST, Options(transport = Transport.AMNEZIA))
+        rule.onNodeWithText("اتصال واقعی").assertExists()
+    }
+
+    /** A quick scan under way: its key fills, the panel tells the stage. */
+    @Test fun ipTestScanning() {
+        wgSample()
+        val c = cafe.kankipro.warp.core.Category.WG
+        part("8f-iptest-scanning") {
+            ServerList(cafe.kankipro.warp.core.IpTest.State(running = true, job = cafe.kankipro.warp.core.ScanJob.of(c, true), stage = 1, tested = 120, answered = 31, resultFor = c, progress = 0.34f, etaS = 42),
+                c, emptyList(), emptyList(), null, null, K.link, false) {}
+        }
+        rule.onNodeWithText("مرحله 1: کشف").assertExists()
+        rule.onNodeWithText("34%").assertExists()
     }
 
     @Test fun masqueConfigSheet() {
@@ -335,7 +362,28 @@ class ShotsTest {
     @Test fun settingsAntiFilter() = shot("5c-settings-filter", ConnState(), Tab.SETTINGS, Options(fragment = true, frag = cafe.kankipro.warp.core.Frag.TINY)) {
         rule.onNodeWithText("ضد فیلترینگ (پیشرفته)").performClick()
         rule.mainClock.advanceTimeBy(600)
-        rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.9f, endY = top, durationMillis = 300) }
+        rule.onNodeWithText("AWG Junk").assertExists()
+    }
+
+    @Test fun settingsAntiFilterEnd() = shot("5h-settings-filter-end", ConnState(), Tab.SETTINGS) {
+        rule.onNodeWithText("ضد فیلترینگ (پیشرفته)").performClick()
+        rule.mainClock.advanceTimeBy(600)
+        repeat(3) { rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.9f, endY = bottom * 0.2f, durationMillis = 200) }; rule.mainClock.advanceTimeBy(900) }
+        rule.onNodeWithText("بازگشت به پیش‌فرض").assertExists()
+    }
+
+    /** The search names what it finds under its page. */
+    @Test fun settingsSearch() {
+        shot("5i-settings-search", ConnState(), Tab.SETTINGS) { rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("mtu") }
+        rule.onNodeWithText("اتصال و حافظه").assertExists()
+        rule.onAllNodesWithText("DNS و شبکه").assertCountEquals(0)
+    }
+
+    /** Joined to a team (an invented one): its address, its two devices, and «حذف». */
+    @Test fun settingsTeam() {
+        part("5j-settings-team") { ZeroTrustView(cafe.kankipro.warp.core.ZeroTrust.State(cafe.kankipro.warp.core.ZeroTrust.Step.ON, "acme", masque = true)) }
+        rule.onNodeWithText("acme.cloudflareaccess.com").assertExists()
+        rule.onNodeWithText("حذف").assertExists()
     }
 
     @Test fun settingsConnect() = shot("5b-settings-connect", ConnState(), Tab.SETTINGS) {
@@ -350,11 +398,16 @@ class ShotsTest {
     @Test fun log() {
         Engine.clearLog()
         listOf("try 1/3: MASQUE · HTTP/2", "17:20:01 [+] loaded existing masque identity",
-            "17:20:03 [+] using cloudflare edge 162.159.198.2:443", "verified via MASQUE · HTTP/2: 104.28.212.71 FRA warp=on")
+            "17:20:03 [+] using cloudflare edge 162.159.198.2:443", "kanki {\"transport\":\"h2\",\"peers\":[\"162.159.198.2:443\"],\"mtu\":1280,\"ech\":false}",
+            "gateway 162.159.198.9:443 is silent; again", "ERR HANDSHAKE_TIMEOUT: no answer", "verified via MASQUE · HTTP/2: 203.0.113.9 FRA warp=on")
             .forEach { Engine.note(it) }
         shot("6-log", ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H2, gateway = "162.159.198.2:443", startedAt = 0), Tab.LOG)
-        rule.onNodeWithText("فایل " + ltr(".txt")).assertExists()
-        rule.onNodeWithText("کپی").assertExists()
+        for (k in listOf("کپی", "فایل", "پاک", "همه", "خطا و هشدار")) rule.onNodeWithText(k).assertExists()
+        // «خطا و هشدار»: only the lines that say something went wrong
+        rule.onNodeWithText("خطا و هشدار").performClick()
+        rule.mainClock.advanceTimeBy(300)
+        rule.onNodeWithText("HANDSHAKE_TIMEOUT", substring = true).assertExists()
+        rule.onAllNodesWithText("loaded existing", substring = true).assertCountEquals(0)
     }
 
     private fun exits() = cafe.kankipro.warp.core.ExitConfigs.State(listOf(
@@ -394,10 +447,9 @@ class ShotsTest {
     }
 
     @Test fun exitSettings() {
-        shot("9s-exit-settings", ConnState(), Tab.SETTINGS) { rule.onNodeWithText("کشور دلخواه").performClick() }
+        shot("9s-exit-settings", ConnState(), Tab.SETTINGS) { rule.onNodeWithText("کشور دلخواه و Gool").performClick() }
         rule.onNodeWithText("فقط دست‌دادن").assertExists()
         rule.onNodeWithText("افزودن کانفیگ").assertExists()
-        SettingsFolds.reset()
     }
 
     /** «مسیر سایت‌ها» (0.22.0). */
@@ -412,8 +464,8 @@ class ShotsTest {
 
     @Test fun routesInSettings() {
         shot("9v-routes-settings", ConnState(), Tab.SETTINGS) { rule.onNodeWithText("مسیر سایت‌ها").performClick() }
-        rule.onNodeWithText("همه از تونل").assertExists()
-        SettingsFolds.reset()
+        rule.onNodeWithText("مستقیم (خودت بنویس)").assertExists()
+        rule.onAllNodesWithText("همه از تونل", substring = true).assertCountEquals(2) // the row, and its page over it
     }
 
     @Test fun exitError() {

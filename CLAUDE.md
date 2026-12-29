@@ -13,6 +13,10 @@
 - «وصل» فقط بعد از جواب واقعی `Probe.trace`. عددهای ترافیک روی flow جدا (`Engine.traffic`) تا کل صفحه هر ثانیه دوباره کشیده نشود.
 - متن‌ها فارسی؛ `T.*` جهت راست‌به‌چپ دارد، آی‌پی و آدرس با `TextDirection.Ltr`.
 
+- **ظاهر (از 0.23.0، متن خود صاحب پروژه):** رنگ، فونت و حرکت فقط از `ui/Theme.kt` (`K`، `T`، `Motion`)؛ دکمه، کلید، کارت و فیلد فقط از `ui/Kit.kt`؛ هر شیت فقط با `KSheet` (`ui/Sheet.kt`، روی نوار پایین).
+  صفحه‌ی اتصال بین حالت‌ها نباید یک پیکسل جابه‌جا شود (`SteadyTest`). «کشور دلخواه» یک شیت است (`ExitSheet`). کار بی‌برگشت با `ConfirmDialog`. تنظیم تازه ← زیر یک `SettingsPage` و در `holds` آن (برای جستجو).
+  پاراگراف‌ها خودشان راست‌به‌چپ‌اند؛ `rtl(...)` را داخل متن فارسی نگذار (ترتیب کلمه‌ها به هم می‌ریزد)، فقط تکه‌ی لاتین با `ltr(...)`.
+
 ## تست
 - هسته: `cd core && go test ./...` (سرتاسری با سرورهای محلی WireGuard و MASQUE).
 - `gradle :app:testDebugUnitTest` (تست‌های `core` و عکس صفحه‌ها `ShotsTest` در `app/build/shots`، Robolectric).
@@ -59,6 +63,11 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-29 — نسخه‌ی 0.23.0 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.22.1): بازسازی کامل ظاهر طبق متن صاحب پروژه («Obsidian Tactical Glass»، فقط UI). `core/` و کد `cafe.kankipro.warp.core` دست نخورد.
+  تازه: `Kit.kt`، `Sheet.kt` (`SheetHost`/`SheetLayer`/`KSheet`)، `LogScreen.kt`، `Aura`، `Status` با ارتفاع ثابت، `Stepper`، `ExitSheet`، `PoolSheet`، `SettingsPage`/`searchPage`، `antiDefaults`، `exitSummary`.
+  **جایگزین قانون‌های قدیمی:** `PORTAL` ۱۸۸، `SHEET_HEIGHT` ۰.۶۸، `glass()`/`GlassCard`/`Ambient`/`SettingsFolds` دیگر نیست. ارقام UI همچنان انگلیسی.
+  تست: `SteadyTest` (جای هر چیز در شش حالت و پنج اندازه یکی است؛ جز با فونت بزرگ، هیچ متنی بریده نیست)، `UiRulesTest`. **دانستنی:** `TextLayoutResult.hasVisualOverflow` در Robolectric همیشه درست نیست؛ `whole()` را ببین.
+  **روی گوشی هنوز نه.**
 - 2026-12-29 — نسخه‌ی 0.22.1 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.22.0): گزارش گوشی 0.22.0 (ترکیه، وای‌فای).
   **روی گوشی تأیید شد:** M-H3 + سوئد (۱۰۹ms)، M-H2 + سوئد داخل M-H3 (۱۴۰ms)، M-H2 Z-Core + سوئد و هلند (hysteria2)، و همه‌ی پروتکل‌ها بی کشور (MiM و Gool+NAT64 هم).
   **نگرفت:** AWG/WG + کشور (دست می‌داد، ترافیک نه)، MiM + کشور (QUIC داخلی بی‌جواب)، کانفیگ WireGuard ترکیه (TCP 4443/8095 رد، 443/8443 گواهی خودش).

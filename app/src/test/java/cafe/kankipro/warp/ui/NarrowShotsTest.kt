@@ -37,7 +37,7 @@ class NarrowShotsTest {
         Engine.update { state }
         rule.mainClock.autoAdvance = false
         rule.setContent {
-            KankiTheme { Box(Modifier.fillMaxSize().background(K.night)) { App(options, {}, {}, {}, initialTab = tab) } }
+            KankiTheme { Box(Modifier.fillMaxSize().background(K.canvas)) { App(options, {}, {}, {}, initialTab = tab) } }
         }
         rule.mainClock.advanceTimeBy(900)
         rule.waitForIdle()
@@ -70,5 +70,5 @@ class NarrowShotsTest {
     }
 
     /** «کشور دلخواه» on 320dp. */
-    @Test fun exitCountry() = shot("9g-narrow-exit", Tab.SETTINGS, Options()) { SettingsFolds.reset(); rule.onNodeWithText("کشور دلخواه").performClick() }
+    @Test fun exitCountry() = shot("9g-narrow-exit", Tab.SETTINGS, Options()) { rule.onNodeWithText("کشور دلخواه و Gool").performClick() }
 }

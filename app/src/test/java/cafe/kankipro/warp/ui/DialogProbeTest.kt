@@ -3,13 +3,14 @@ package cafe.kankipro.warp.ui
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performSemanticsAction
 import cafe.kankipro.warp.core.Category
@@ -96,62 +97,95 @@ class DialogProbeTest {
         rule.onNodeWithText("1.1.1.1, 1.0.0.1", substring = true).assertExists()
     }
 
-    /** The settings cards start closed, and one opened stays open across tabs (the state lives with the app). */
-    @Test fun settingsCardsKeepTheirState() {
-        SettingsFolds.reset()
-        assertEquals(null, SettingsFolds.active)
-        var tab by mutableStateOf(Tab.SETTINGS)
+    private fun tapText(text: String) {
+        // a row may be under the edge of the test's small screen: the click action itself
+        rule.onNodeWithText(text).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        rule.waitForIdle()
+    }
+
+    private fun close() {
+        rule.onNodeWithContentDescription("بستن").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        rule.waitForIdle()
+    }
+
+    private fun settings(change: (cafe.kankipro.warp.core.Options) -> Unit = {}) = rule.setContent {
+        var o by androidx.compose.runtime.remember { mutableStateOf(cafe.kankipro.warp.core.Options()) }
+        KankiTheme { SettingsScreen(o, { o = it; change(it) }, {}) }
+    }
+
+    /** 0.23.0: every page of the settings opens on its own and closes; nothing of it shows before. */
+    @Test fun settingsPagesOpenOneAtATime() {
+        settings()
+        rule.onNodeWithText("نوع آی‌پی").assertDoesNotExist()
+        tapText("DNS و شبکه")
+        rule.onNodeWithText("نوع آی‌پی").assertExists()
+        close()
+        rule.onNodeWithText("نوع آی‌پی").assertDoesNotExist()
+        tapText("اتصال و حافظه")
+        rule.onNodeWithText("حالت ایران").assertExists()
+        rule.onNodeWithText("نوع آی‌پی").assertDoesNotExist()
+    }
+
+    /** Every setting there was in 0.22.1 is still there, each under the page that names it. */
+    @Test fun noSettingIsLost() {
+        settings()
+        val pages = mapOf(
+            "اکانت و Z-Core" to listOf("اکانت WARP", "ساخت اکانت تازه", "جزئیات فنی", "Z-Core · Zero Trust", "کد فعال‌سازی", "فعال‌سازی", "گزینه‌های مدیر تیم"),
+            "کشور دلخواه و Gool" to listOf("روش", "فقط دست‌دادن", "خاموش · اتصال معمولی", "افزودن کانفیگ"),
+            "DNS و شبکه" to listOf("Cloudflare", "شکن حرفه‌ای", "مسیر DNS:", "خروج DNS از تونل", "نوع آی‌پی", "IPv4", "IPv6", "DoH", rtl("DNS دلخواه")),
+            "مسیر سایت‌ها" to cafe.kankipro.warp.core.RouteSet.entries.map { it.title } + listOf("مستقیم (خودت بنویس)", "بسته (اصلاً باز نشود)"),
+            "اتصال و حافظه" to listOf("حالت ایران", "پروتکل جایگزین", "MTU", "خودکار هوشمند", "مخزن", "بکاپ", "پاک کردن مخزن", "پاک کردن بکاپ"),
+            "ضد فیلترینگ (پیشرفته)" to listOf("AWG Junk", "Fragment", "اندازه", "روش", "Noise", "SNI", "ECH", rtl("شروع " + ltr("UDP") + " (" + ltr("M-H3") + ")"), "QUIC v2",
+                "TLS Fingerprint", "پوشش API", "فیلتر خروج (کشور / colo)", "پروکسی بالادستی", "بازگشت به پیش‌فرض"),
+        )
+        assertEquals(SettingsPage.entries.map { it.title }, pages.keys.toList())
+        for ((page, settings) in pages) {
+            tapText(page)
+            for (t in settings) assertTrue("$t is not on $page", rule.onAllNodesWithText(t).fetchSemanticsNodes().isNotEmpty())
+            close()
+        }
+    }
+
+    /** The search finds a setting by its name, and what it opens can be used. */
+    @Test fun settingsSearchOpensThePage() {
+        var last = cafe.kankipro.warp.core.Options()
+        settings { last = it }
+        rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("ECH")
+        rule.waitForIdle()
+        rule.onNodeWithText("DNS و شبکه").assertDoesNotExist()
+        tapText("ضد فیلترینگ (پیشرفته)")
+        rule.onNode(androidx.compose.ui.test.isToggleable() and androidx.compose.ui.test.hasText("ECH")).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        rule.waitForIdle()
+        assertTrue(last.ech)
+    }
+
+    /** «بازگشت به پیش‌فرض» asks first; only the yes does it. */
+    @Test fun defaultsAreAskedFirst() {
+        var last = cafe.kankipro.warp.core.Options(ech = true)
+        rule.setContent { KankiTheme { SettingsScreen(last, { last = it }, {}) } }
+        tapText("ضد فیلترینگ (پیشرفته)")
+        tapText("بازگشت به پیش‌فرض")
+        assertTrue(last.ech)
+        tapText("برگردان")
+        assertEquals(false, last.ech)
+    }
+
+    /** «مدیریت مخزن»: every key does its own thing, and «حذف» only after a yes. */
+    @Test fun poolKeys() {
+        val done = mutableListOf<String>()
         rule.setContent {
             KankiTheme {
-                androidx.compose.runtime.key(tab) {
-                    if (tab == Tab.SETTINGS) SettingsScreen(cafe.kankipro.warp.core.Options(), {}, {}) else androidx.compose.material3.Text("log")
-                }
+                PoolSheet(Category.WG, 7, 41, enabled = true, hasBackup = true, hasChosen = true, rangesOn = 0, onClose = {}, onImport = { done += "in" }, onZip = { done += "zip" },
+                    onConfig = { done += "conf" }, onRanges = { done += "ranges" }, onTxt = { done += "txt" }, onRestore = { done += "back" }, onClear = { done += "clear" })
             }
         }
-        rule.onNodeWithText("نوع آی‌پی").assertDoesNotExist()
-        rule.onNodeWithText("DNS و شبکه").performClick()
+        for (k in listOf("ورود", "ZIP", "کانفیگ", "رنج‌ها", "خروجی " + ltr(".txt"), "بازگردانی")) tapText(k)
+        assertEquals(listOf("in", "zip", "conf", "ranges", "txt", "back"), done)
+        tapText("حذف")
+        assertEquals(6, done.size)
+        rule.onNodeWithText("حذف لیست و مخزن؟").assertExists()
+        rule.onAllNodesWithText("حذف")[1].performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
         rule.waitForIdle()
-        rule.onNodeWithText("نوع آی‌پی").assertExists()
-        tab = Tab.LOG
-        rule.waitForIdle()
-        tab = Tab.SETTINGS
-        rule.waitForIdle()
-        rule.onNodeWithText("نوع آی‌پی").assertExists()
-        assertTrue(SettingsFolds.isOpen(SettingsFolds.CARD_DNS))
-        SettingsFolds.reset()
-    }
-
-    /** 0.20.0: the settings are an accordion: one card open at a time, a second tap closes it. */
-    @Test fun settingsOpenOneCardAtATime() {
-        SettingsFolds.reset()
-        rule.setContent { KankiTheme { SettingsScreen(cafe.kankipro.warp.core.Options(), {}, {}) } }
-        rule.onNodeWithText("DNS و شبکه").performScrollTo().performClick()
-        rule.waitForIdle()
-        rule.onNodeWithText("نوع آی‌پی").assertExists()
-        rule.onNodeWithText("اتصال و حافظه").performScrollTo().performClick()
-        rule.waitForIdle()
-        assertEquals(SettingsFolds.CARD_CONNECT, SettingsFolds.active)
-        rule.onNodeWithText("نوع آی‌پی").assertDoesNotExist()
-        rule.onNodeWithText("حالت ایران").assertExists()
-        rule.onNodeWithText("اتصال و حافظه").performScrollTo().performClick()
-        rule.waitForIdle()
-        assertEquals(null, SettingsFolds.active)
-        rule.onNodeWithText("حالت ایران").assertDoesNotExist()
-        // every setting is still somewhere: AWG Junk moved under anti-filtering
-        rule.onNodeWithText("ضد فیلترینگ (پیشرفته)").performScrollTo().performClick()
-        rule.waitForIdle()
-        rule.onNodeWithText("AWG Junk").assertExists()
-        SettingsFolds.reset()
-    }
-
-    @Test fun anAccordionHasOneOpenCard() {
-        SettingsFolds.reset()
-        assertEquals(null, SettingsFolds.active)
-        SettingsFolds.toggle(SettingsFolds.CARD_DNS)
-        SettingsFolds.toggle(SettingsFolds.CARD_ANTI)
-        assertTrue(SettingsFolds.isOpen(SettingsFolds.CARD_ANTI) && !SettingsFolds.isOpen(SettingsFolds.CARD_DNS))
-        SettingsFolds.toggle(SettingsFolds.CARD_ANTI)
-        assertEquals(null, SettingsFolds.active)
-        assertEquals(SettingsFolds.CARD_ACCOUNT, SettingsFolds.CARD_ZCORE)
+        assertEquals("clear", done.last())
     }
 }

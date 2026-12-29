@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             KankiTheme {
                 // the screens keep clear of the bars themselves (App), so the background reaches the edges
-                Box(Modifier.fillMaxSize().background(K.night)) {
+                Box(Modifier.fillMaxSize().background(K.canvas)) {
                     App(
                         options = options,
                         onOptions = {

@@ -2,11 +2,11 @@ package cafe.kankipro.warp.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,40 +17,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cafe.kankipro.warp.core.DnsStore
@@ -61,9 +49,9 @@ import cafe.kankipro.warp.core.ExitConfigs
 import cafe.kankipro.warp.core.ExitStore
 import cafe.kankipro.warp.core.Frag
 import cafe.kankipro.warp.core.FragMode
-import cafe.kankipro.warp.core.Junk
 import cafe.kankipro.warp.core.IpFamily
 import cafe.kankipro.warp.core.IpTest
+import cafe.kankipro.warp.core.Junk
 import cafe.kankipro.warp.core.Kanki
 import cafe.kankipro.warp.core.Nat64
 import cafe.kankipro.warp.core.Noize
@@ -73,110 +61,131 @@ import cafe.kankipro.warp.core.Phase
 import cafe.kankipro.warp.core.SharedPrefsKv
 import cafe.kankipro.warp.core.Sni
 import cafe.kankipro.warp.core.TlsPrint
+import cafe.kankipro.warp.core.ZeroTrust
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** The pages of «تنظیمات»; [holds] are the settings inside, for the search. */
+internal enum class SettingsPage(val title: String, val icon: ImageVector, val color: Color, val holds: List<String>) {
+    ACCOUNT("اکانت و Z-Core", Ic.person, K.zText, listOf("اکانت WARP", "ساخت اکانت تازه", "جزئیات فنی", "Zero Trust", "کد فعال‌سازی", "گواهی Masque", "ساخت کد دعوت (KZ1)", "ورود با توکن")),
+    EXIT("کشور دلخواه و Gool", Ic.globe, K.okText, listOf("روش", "افزودن کانفیگ", "Handoff", "NAT64", "vless · vmess · trojan · hysteria2 · WireGuard")),
+    DNS("DNS و شبکه", Ic.wifi, K.link, listOf("DNS دلخواه", "خروج DNS از تونل", "Split", "DoH", "نوع آی‌پی", "IPv4 · IPv6", "شکن · الکترو", "Cloudflare · AdGuard")),
+    ROUTES("مسیر سایت‌ها", Ic.fork, K.cyan, listOf("شبکه‌ی خانه", "سایت‌ها و بانک‌های ایران", "سایت‌ها و بانک‌های ترکیه", "مستقیم", "بسته")),
+    CONNECT("اتصال و حافظه", Ic.bolt, K.warn, listOf("حالت ایران", "پروتکل جایگزین", "Fallback", "MTU", "پاک کردن مخزن", "پاک کردن بکاپ")),
+    ANTI("ضد فیلترینگ (پیشرفته)", Ic.lock, K.badText, listOf("Noise", "AWG Junk", "Fragment", "SNI", "ECH", "QUIC v2", "پوشش API", "شروع UDP (M-H3)", "STUN", "TLS Fingerprint",
+        "فیلتر خروج (کشور / colo)", "پروکسی بالادستی", "بازگشت به پیش‌فرض")),
+}
+
+/** Persian text as it is compared: one ی and one ک, no half spaces, no case. */
+private fun plain(s: String) = s.lowercase().replace('ي', 'ی').replace('ك', 'ک').replace("\u200c", "").replace(" ", "")
 
 /**
- * «تنظیمات» (0.20.0): folding glass cards, one open at a time (an accordion; all closed at the
- * start, and the open one stays open across tabs): اکانت و Z-Core، کشور دلخواه (0.21.0)، DNS و شبکه،
- * مسیر سایت‌ها (0.22.0)، اتصال و حافظه، ضد فیلترینگ (پیشرفته). Every setting of 0.19.0 is still here, only grouped anew.
+ * What [query] finds of page [p] (pure, tested): null, nothing; empty, the page itself; else the
+ * settings inside it whose names match.
+ */
+internal fun searchPage(p: SettingsPage, query: String): List<String>? {
+    val q = plain(query)
+    if (q.isEmpty() || q in plain(p.title)) return emptyList()
+    return p.holds.filter { q in plain(it) }.ifEmpty { null }
+}
+
+/**
+ * «تنظیمات» (0.23.0): six rows, each with what is set in it now; a tap opens its page over the whole
+ * screen. The search names the settings it finds under their page. «کشور دلخواه» is the very sheet of
+ * the connect screen: one place for it.
  */
 @Composable
-internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onForget: () -> Unit) {
+internal fun SettingsScreen(options: Options, onOptions: (Options) -> Unit, onForget: () -> Unit, onConnectNow: () -> Unit = {}) {
     val s by Engine.state.collectAsState()
     val ctx = LocalContext.current
     val locked = s.phase == Phase.CONNECTING || s.phase == Phase.RUNNING
     val on = !locked
-    val active = SettingsFolds.active
+    var open by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
     val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId) }
-    val zt by cafe.kankipro.warp.core.ZeroTrust.state.collectAsState()
+    val zt by ZeroTrust.state.collectAsState()
     val exits by ExitConfigs.state.collectAsState()
     LaunchedEffect(Unit) { ExitConfigs.load(ctx) }
     val account by Engine.account.collectAsState()
     val warp = remember(account) { Engine.accountInfo(ctx).device.isNotBlank() }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("تنظیمات", style = T.title, color = K.champagne, modifier = Modifier.weight(1f))
-            if (locked) Badge("قفل · متصل", K.warn)
+    val lists by IpTest.state.collectAsState()
+    val store = remember { EndpointStore.of(ctx) }
+    // every list of every network is read and parsed: off the main thread
+    val sizes by produceState(0 to 0, lists) {
+        value = withContext(Dispatchers.IO) { store.reserveCount() to (store.backupBytes() + 1023) / 1024 }
+    }
+    fun summary(p: SettingsPage): String = when (p) {
+        SettingsPage.ACCOUNT -> ltr((if (warp) "WARP ✓" else "WARP —") + " · " + if (zt.step == ZeroTrust.Step.ON) "Z-Core ✓" else "Z-Core —")
+        SettingsPage.EXIT -> exitSummary(options, exits.list)
+        SettingsPage.DNS -> dns.name + " · " + ltr(options.ip.title) + (if (options.dnsBypass) " · Split" else "") + (if (options.doh) " · DoH" else "")
+        SettingsPage.ROUTES -> routeSummary(options)
+        SettingsPage.CONNECT -> listOfNotNull("مخزن ${sizes.first}", "MTU " + mtuTitle(options.mtu), if (options.iran) "Iran" else null, if (options.autoFallback) "Fallback" else null).joinToString(" · ")
+        SettingsPage.ANTI -> antiSummary(options)
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("تنظیمات", style = T.title, color = K.text, modifier = Modifier.weight(1f))
+            if (locked) LockedBadge()
+        }
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            Entry(query, "جستجو در تنظیمات...", KeyboardType.Text, label = "جستجو در تنظیمات", persian = true, icon = Ic.search) { query = it }
+            if (query.isNotEmpty()) IconKey(Ic.close, "پاک کردن جستجو", bare = true) { query = "" }
         }
         Spacer(Modifier.height(14.dp))
-
-        Fold("اکانت و Z-Core", Ic.lockOpen, K.z,
-            listOf(if (warp) "WARP ✓" else "WARP —",
-                if (zt.step == cafe.kankipro.warp.core.ZeroTrust.Step.ON) "Z-Core ✓" else "Z-Core —").joinToString(" · "),
-            active == SettingsFolds.CARD_ACCOUNT, { SettingsFolds.toggle(SettingsFolds.CARD_ACCOUNT) }) {
-            AccountPart(locked, onForget)
-            Divider()
-            // the team gone: Z-Core off too, or the next connect asks for a route that is no longer there
-            ZeroTrustCard(locked) { if (options.z) onOptions(options.copy(z = false)) }
-        }
-
-        Fold("کشور دلخواه", Ic.share, K.ok, exitSummary(options, exits.list),
-            active == SettingsFolds.CARD_EXIT, { SettingsFolds.toggle(SettingsFolds.CARD_EXIT) }) {
-            ExitPart(options, onOptions, { onOptions(options.copy(exitId = it)) }, on)
-        }
-
-        Fold("DNS و شبکه", Ic.globe, K.gold,
-            dns.name + " · " + ltr(options.ip.title) + (if (options.dnsBypass) " · Split" else "") + (if (options.doh) " · DoH" else ""),
-            active == SettingsFolds.CARD_DNS, { SettingsFolds.toggle(SettingsFolds.CARD_DNS) }) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("مسیر DNS:", style = T.small, color = K.rose)
-                Spacer(Modifier.width(6.dp))
-                Badge(if (options.dnsBypass) "مستقیم (Split)" else "داخل تونل", if (options.dnsBypass) K.warn else K.ok)
-            }
+        val found = SettingsPage.entries.mapNotNull { p -> searchPage(p, query)?.let { p to it } }
+        if (found.isEmpty()) Text("چیزی پیدا نشد", style = T.small, color = K.dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp))
+        found.forEach { (p, names) ->
+            PageRow(p, summary(p), names) { open = p }
             Spacer(Modifier.height(10.dp))
-            DnsCard(options.dnsId, options.dnsBypass, on) { onOptions(options.copy(dnsId = it)) }
-            Spacer(Modifier.height(10.dp))
-            Toggle("خروج DNS از تونل", options.dnsBypass, on) { onOptions(options.copy(dnsBypass = it)) }
-            Section("نوع آی‌پی") { Choice(IpFamily.entries, options.ip, { it.title }, on) { onOptions(options.copy(ip = it)) } }
-            Toggle("DoH", options.doh, on) { onOptions(options.copy(doh = it)) }
         }
-
-        Fold("مسیر سایت‌ها", Ic.fork, K.zLight, routeSummary(options),
-            active == SettingsFolds.CARD_ROUTES, { SettingsFolds.toggle(SettingsFolds.CARD_ROUTES) }) {
-            RoutesPart(options, onOptions, on)
-        }
-
-        MemoryFold(options, onOptions, on, active == SettingsFolds.CARD_CONNECT)
-
-        Fold("ضد فیلترینگ (پیشرفته)", Ic.lock, K.ember, antiSummary(options),
-            active == SettingsFolds.CARD_ANTI, { SettingsFolds.toggle(SettingsFolds.CARD_ANTI) }) {
-            Section("AWG Junk") { Choice(Junk.entries, options.junk, { it.title }, on) { onOptions(options.copy(junk = it)) } }
-            Toggle("Fragment", options.fragment || options.iran, on && !options.iran) { onOptions(options.copy(fragment = it)) }
-            if (options.fragment || options.iran) {
-                Section("اندازه") { Choice(Frag.entries, options.frag, { it.title }, on) { onOptions(options.copy(frag = it)) } }
-                Section("روش") { Choice(FragMode.entries, options.fragMode, { it.title }, on) { onOptions(options.copy(fragMode = it)) } }
+        Spacer(Modifier.height(10.dp))
+    }
+    val close = { open = null }
+    val badge: (@Composable () -> Unit)? = if (locked) ({ LockedBadge() }) else null
+    when (val p = open) {
+        null -> Unit
+        SettingsPage.EXIT -> ExitSheet(options, onOptions, onConnectNow, close)
+        else -> KSheet(p.title, close, subtitle = summary(p), tall = true, badge = badge) {
+            when (p) {
+                SettingsPage.ACCOUNT -> {
+                    AccountPart(locked, onForget)
+                    Spacer(Modifier.height(12.dp))
+                    // the team gone: Z-Core off too, or the next connect asks for a route that is no longer there
+                    ZeroTrustCard(locked) { if (options.z) onOptions(options.copy(z = false)) }
+                }
+                SettingsPage.DNS -> DnsPart(options, onOptions, on)
+                SettingsPage.ROUTES -> RoutesPart(options, onOptions, on)
+                SettingsPage.CONNECT -> ConnectPart(options, onOptions, on, sizes.first, sizes.second, store)
+                else -> AntiPart(options, onOptions, on)
             }
-            Section("Noise") { Choice(Noize.entries, options.noize, { it.title }, on) { onOptions(options.copy(noize = it)) } }
-            Section("SNI") { Choice(Sni.entries, options.sni, { it.title }, on) { onOptions(options.copy(sni = it)) } }
-            Toggle("ECH", options.ech, on) { onOptions(options.copy(ech = it)) }
-            Section(rtl("شروع " + ltr("UDP") + " (" + ltr("M-H3") + ")")) { Choice(Opener.entries, options.opener, { it.title }, on) { onOptions(options.copy(opener = it)) } }
-            Toggle("QUIC v2", options.quicV2, on) { onOptions(options.copy(quicV2 = it)) }
-            Section("TLS Fingerprint") { Choice(TlsPrint.entries, options.tlsPrint, { it.title }, on) { onOptions(options.copy(tlsPrint = it)) } }
-            Toggle("پوشش API", options.apiShield, on) { onOptions(options.copy(apiShield = it)) }
-            TextOption("فیلتر خروج (کشور / colo)", options.exitAllow, "DE, TR, FRA", on) { onOptions(options.copy(exitAllow = it)) }
-            TextOption("پروکسی بالادستی", options.proxy, "socks5://127.0.0.1:1080", on) { onOptions(options.copy(proxy = it)) }
-            Spacer(Modifier.height(6.dp))
-            SmallButton("بازگشت به پیش‌فرض", K.ember, on) { onOptions(antiDefaults(options)) }
         }
     }
 }
 
-/** Which settings card is open, for the whole app run: one at a time, none at the start. */
-internal object SettingsFolds {
-    const val CARD_ACCOUNT = 1
-    const val CARD_DNS = 2
-    const val CARD_CONNECT = 3
-    const val CARD_ANTI = 4
-    const val CARD_EXIT = 5
-    const val CARD_ROUTES = 6
-    /** Z-Core lives in the account card. */
-    const val CARD_ZCORE = CARD_ACCOUNT
-    var active by mutableStateOf<Int?>(null)
-        private set
-    /** Opens [card] and closes the one that was open; the open one again closes it. */
-    fun toggle(card: Int) { active = if (active == card) null else card }
-    fun isOpen(card: Int) = active == card
-    /** For tests: back to the start. */
-    fun reset() { active = null }
+@Composable
+private fun LockedBadge() = Badge("قفل · متصل", K.warn)
+
+/** One row of «تنظیمات»: its sign, name, what is set now (or what the search found in it), and the way in. */
+@Composable
+private fun PageRow(p: SettingsPage, summary: String, found: List<String>, onOpen: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().tap(shape = CardShape, onClick = onOpen).panel().heightIn(min = 72.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(42.dp).clip(InnerShape).background(p.color.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
+            Icon(p.icon, null, tint = p.color, modifier = Modifier.size(21.dp))
+        }
+        Spacer(Modifier.width(13.dp))
+        Column(Modifier.weight(1f)) {
+            Text(p.title, style = T.strong, color = K.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(1.dp))
+            Text(if (found.isEmpty()) summary else found.joinToString(" · "), style = T.tiny,
+                color = if (found.isEmpty()) K.dim else K.link, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth())
+        }
+        Spacer(Modifier.width(8.dp))
+        Icon(Ic.next, null, tint = K.muted, modifier = Modifier.size(22.dp))
+    }
 }
 
 internal fun mtuTitle(m: Int): String = if (m == 0) "خودکار هوشمند" else fa(m)
@@ -213,13 +222,6 @@ internal fun exitSummary(o: Options, list: List<ExitConfig>): String {
     ).joinToString(" · ")
 }
 
-@Composable
-private fun Divider() {
-    Spacer(Modifier.height(12.dp))
-    Box(Modifier.fillMaxWidth().height(1.dp).background(K.wineLine))
-    Spacer(Modifier.height(12.dp))
-}
-
 /** The WARP account: its state and «ساخت اکانت تازه»; the device's details under «جزئیات فنی». */
 @Composable
 private fun AccountPart(locked: Boolean, onForget: () -> Unit) {
@@ -230,193 +232,147 @@ private fun AccountPart(locked: Boolean, onForget: () -> Unit) {
     val endpoint = remember(account) { Kanki.account(ctx, Kanki.WG)?.endpoint.orEmpty() }
     var details by remember { mutableStateOf(false) }
     var ask by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("اکانت WARP", style = T.strong, color = K.champagne, modifier = Modifier.weight(1f))
-        Badge(if (info.device.isNotBlank()) "فعال" else "ساخته نشده", if (info.device.isNotBlank()) K.ok else K.rose)
-    }
-    Spacer(Modifier.height(8.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        SmallButton(if (busy) "…" else "ساخت اکانت تازه", if (busy) K.rose else K.ember, !locked && !busy) { ask = true }
-        Spacer(Modifier.weight(1f))
-        Row(Modifier.clip(RowShape).clickable { details = !details }.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("جزئیات فنی", style = T.small.copy(fontSize = 12.sp), color = K.gold)
-            Icon(if (details) Ic.up else Ic.down, null, tint = K.gold, modifier = Modifier.size(16.dp))
+    Panel {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("اکانت WARP", style = T.strong, color = K.text, modifier = Modifier.weight(1f))
+            Badge(if (info.device.isNotBlank()) "فعال" else "ساخته نشده", if (info.device.isNotBlank()) K.okText else K.dim)
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SmallButton(if (busy) "…" else "ساخت اکانت تازه", K.badText, !locked && !busy) { ask = true }
+            Spacer(Modifier.weight(1f))
+            FoldLink("جزئیات فنی", details, K.link) { details = !details }
+        }
+        account?.let {
+            Spacer(Modifier.height(8.dp))
+            Note(it, if (it.startsWith("ساخته نشد")) K.badText else K.okText)
+        }
+        AnimatedVisibility(details) {
+            Column(Modifier.fillMaxWidth().padding(top = 10.dp).clip(InnerShape).background(K.inset).padding(horizontal = 12.dp, vertical = 6.dp)) {
+                KeyLine("Device", info.device.take(8).ifBlank { "—" } + if (info.device.length > 8) "…" else "")
+                KeyLine("IPv4", info.ipv4.ifBlank { "—" })
+                KeyLine("Endpoint", endpoint.ifBlank { "—" })
+                KeyLine("WG / AWG", if (info.wireguard) "✓" else "—")
+                KeyLine("MASQUE", if (info.masque) "✓" else "—")
+            }
         }
     }
-    account?.let {
-        Spacer(Modifier.height(6.dp))
-        Text(it, style = T.small.copy(textDirection = TextDirection.Content), color = if (it.startsWith("ساخته نشد")) K.ember else K.ok)
+    if (ask) ConfirmDialog("اکانت تازه؟", "اکانت فعلی حذف می‌شود.", "بساز", onClose = { ask = false }, onYes = onForget)
+}
+
+/** A quiet word that opens and closes what is under it. */
+@Composable
+internal fun FoldLink(text: String, open: Boolean, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(modifier.clip(InnerShape).clickable(onClick = onClick).heightIn(min = 40.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = T.small, color = color)
+        Spacer(Modifier.width(4.dp))
+        Icon(if (open) Ic.up else Ic.down, null, tint = color, modifier = Modifier.size(17.dp))
     }
-    AnimatedVisibility(details) {
-        Column(Modifier.fillMaxWidth().padding(top = 8.dp).glass(RowShape, fill = K.night).padding(10.dp)) {
-            KeyLine("Device", info.device.take(8).ifBlank { "—" } + if (info.device.length > 8) "…" else "")
-            KeyLine("IPv4", info.ipv4.ifBlank { "—" })
-            KeyLine("Endpoint", endpoint.ifBlank { "—" })
-            KeyLine("WG / AWG", if (info.wireguard) "✓" else "—")
-            KeyLine("MASQUE", if (info.masque) "✓" else "—")
+}
+
+/** «DNS و شبکه»: which DNS, by which way it goes, and the kind of address. */
+@Composable
+private fun DnsPart(options: Options, onOptions: (Options) -> Unit, on: Boolean) {
+    DnsCard(options.dnsId, options.dnsBypass, on) { onOptions(options.copy(dnsId = it)) }
+    Spacer(Modifier.height(14.dp))
+    Panel(padding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(Modifier.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("مسیر DNS:", style = T.small, color = K.dim, modifier = Modifier.weight(1f))
+            Badge(if (options.dnsBypass) "مستقیم (Split)" else "داخل تونل", if (options.dnsBypass) K.warn else K.okText)
         }
+        Toggle("خروج DNS از تونل", options.dnsBypass, on) { onOptions(options.copy(dnsBypass = it)) }
+        Toggle("DoH", options.doh, on) { onOptions(options.copy(doh = it)) }
     }
-    if (ask) Confirm(Ask.ACCOUNT, { ask = false }) { onForget() }
+    Spacer(Modifier.height(16.dp))
+    Section("نوع آی‌پی") { Segmented(IpFamily.entries, options.ip, { it.title }, enabled = on) { onOptions(options.copy(ip = it)) } }
 }
 
 /** «اتصال و حافظه»: Iran mode, the fallback protocol, MTU, then the reserve and the backups and their clearing. */
 @Composable
-private fun MemoryFold(options: Options, onOptions: (Options) -> Unit, on: Boolean, expanded: Boolean) {
+private fun ConnectPart(options: Options, onOptions: (Options) -> Unit, on: Boolean, reserve: Int, backupKb: Int, store: EndpointStore) {
     val ctx = LocalContext.current
-    val lists by IpTest.state.collectAsState()
-    val store = remember { EndpointStore.of(ctx) }
-    // every list of every network is read and parsed: off the main thread
-    val sizes by produceState(0 to 0, lists) {
-        value = withContext(Dispatchers.IO) { store.reserveCount() to (store.backupBytes() + 1023) / 1024 }
-    }
-    val (reserve, backupKb) = sizes
-    var ask by remember { mutableStateOf<Ask?>(null) }
     val scope = rememberCoroutineScope()
-    Fold("اتصال و حافظه", Ic.bolt, K.ok,
-        listOfNotNull(if (options.iran) "Iran" else null, if (options.autoFallback) "Fallback" else null, rtl("MTU " + mtuTitle(options.mtu)),
-            ltr("$reserve") + " مخزن").joinToString(" · "),
-        expanded, { SettingsFolds.toggle(SettingsFolds.CARD_CONNECT) }) {
+    var ask by remember { mutableStateOf<Ask?>(null) }
+    Panel(padding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
         Toggle("حالت ایران", options.iran, on) { onOptions(options.copy(iran = it)) }
         Toggle("پروتکل جایگزین", options.autoFallback, on && !options.iran) { onOptions(options.copy(autoFallback = it)) }
-        Section("MTU") {
-            Choice(Options.MTU_CHOICES, options.mtu.takeIf { it in Options.MTU_CHOICES } ?: 0, { mtuTitle(it) }, on) { onOptions(options.copy(mtu = it)) }
+    }
+    Spacer(Modifier.height(16.dp))
+    Section("MTU") {
+        Segmented(Options.MTU_CHOICES, options.mtu.takeIf { it in Options.MTU_CHOICES } ?: 0, { mtuTitle(it) }, enabled = on, weights = Options.MTU_CHOICES.map { if (it == 0) 1.9f else 1f }) {
+            onOptions(options.copy(mtu = it))
         }
-        Divider()
-        Text("حافظه و پشتیبان", style = T.strong.copy(fontSize = 14.sp), color = K.champagne)
-        Spacer(Modifier.height(6.dp))
-        KeyLine("مخزن", "$reserve")
-        KeyLine("بکاپ", "$backupKb KB")
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallButton("پاک کردن مخزن", K.ember, reserve > 0) { ask = Ask.RESERVE }
-            SmallButton("پاک کردن بکاپ", K.ember, backupKb > 0) { ask = Ask.BACKUP }
+    }
+    Panel(title = "حافظه و پشتیبان") {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Amount(Modifier.weight(1f), "مخزن", "$reserve")
+            Amount(Modifier.weight(1f), "بکاپ", "$backupKb KB")
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("پاک کردن مخزن", K.badText, reserve > 0, Modifier.weight(1f), height = 42.dp) { ask = Ask.RESERVE }
+            SmallButton("پاک کردن بکاپ", K.badText, backupKb > 0, Modifier.weight(1f), height = 42.dp) { ask = Ask.BACKUP }
         }
     }
     ask?.let { a ->
-        Confirm(a, { ask = null }) {
+        ConfirmDialog(a.title, a.body, "پاک کن", onClose = { ask = null }) {
             when (a) {
                 Ask.RESERVE -> scope.launch(Dispatchers.IO) { store.clearAllReserves(); IpTest.load(ctx) }
                 Ask.BACKUP -> scope.launch(Dispatchers.IO) { store.clearAllBackups(); IpTest.load(ctx) }
-                Ask.ACCOUNT -> Unit
             }
         }
     }
 }
 
 @Composable
-private fun Confirm(a: Ask, onClose: () -> Unit, onYes: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onClose,
-        containerColor = K.wine,
-        title = { Text(a.title, style = T.strong, color = K.champagne) },
-        text = { Text(a.body, style = T.body, color = K.rose) },
-        confirmButton = { TextButton({ onClose(); onYes() }) { Text(a.yes, style = T.strong, color = K.ember) } },
-        dismissButton = { TextButton(onClose) { Text("نه", style = T.strong, color = K.champagne) } },
-    )
+private fun Amount(modifier: Modifier, label: String, value: String) {
+    Column(modifier.clip(InnerShape).background(K.inset).padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, style = T.num.copy(fontSize = 17.sp), color = K.text)
+        Text(label, style = T.tiny, color = K.dim)
+    }
 }
 
-private enum class Ask(val title: String, val body: String, val yes: String) {
-    ACCOUNT("اکانت تازه؟", "اکانت فعلی حذف می‌شود.", "بساز"),
-    RESERVE("پاک کردن مخزن؟", "همه‌ی دسته‌ها و شبکه‌ها؛ 50 برتر می‌ماند.", "پاک کن"),
-    BACKUP("پاک کردن بکاپ؟", "بکاپ اسکن‌های قبلی برنمی‌گردد.", "پاک کن"),
+private enum class Ask(val title: String, val body: String) {
+    RESERVE("پاک کردن مخزن؟", "همه‌ی دسته‌ها و شبکه‌ها؛ 50 برتر می‌ماند."),
+    BACKUP("پاک کردن بکاپ؟", "بکاپ اسکن‌های قبلی برنمی‌گردد."),
 }
 
-/** A folding card: icon, title and a one-line summary of what is set; tapping the head opens or closes it. */
+/** «ضد فیلترینگ»: the profile (noise, junk, fragments), then SNI and TLS, then where the traffic may leave. */
 @Composable
-private fun Fold(title: String, icon: ImageVector, color: Color, summary: String, expanded: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().padding(bottom = 12.dp)
-            .glass(CardShape, edge = if (expanded) Brush.verticalGradient(listOf(color.copy(alpha = 0.6f), color.copy(alpha = 0.12f))) else K.edge),
-    ) {
-        Row(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(34.dp).clip(CircleShape).background(color.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = T.strong, color = K.champagne)
-                Text(summary, style = T.small.copy(fontSize = 11.sp, textDirection = TextDirection.Content), color = K.rose,
-                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            }
-            Icon(if (expanded) Ic.up else Ic.down, null, tint = K.rose, modifier = Modifier.size(20.dp))
-        }
-        AnimatedVisibility(expanded) {
-            Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) { content() }
+private fun AntiPart(options: Options, onOptions: (Options) -> Unit, on: Boolean) {
+    var ask by remember { mutableStateOf(false) }
+    Panel(title = "پروفایل کلی", padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)) {
+        Section("Noise") { Choice(Noize.entries, options.noize, { it.title }, on) { onOptions(options.copy(noize = it)) } }
+        Section("AWG Junk") { Segmented(Junk.entries, options.junk, { it.title }, enabled = on) { onOptions(options.copy(junk = it)) } }
+        Toggle("Fragment", options.fragment || options.iran, on && !options.iran) { onOptions(options.copy(fragment = it)) }
+        if (options.fragment || options.iran) {
+            Section("اندازه") { Segmented(Frag.entries, options.frag, { it.title }, enabled = on, weights = listOf(1.3f, 1f, 1f, 1f)) { onOptions(options.copy(frag = it)) } }
+            Section("روش") { Segmented(FragMode.entries, options.fragMode, { it.title }, enabled = on) { onOptions(options.copy(fragMode = it)) } }
         }
     }
-}
-
-
-
-@Composable
-private fun KeyLine(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = T.small, color = K.rose, modifier = Modifier.weight(1f))
-        Spacer(Modifier.width(8.dp))
-        Text(value, style = T.mono.copy(fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = K.champagne, maxLines = 1)
+    Spacer(Modifier.height(12.dp))
+    Panel(title = "SNI & TLS", padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)) {
+        Section("SNI") { Choice(Sni.entries, options.sni, { it.title }, on, code = { '.' in it.title }) { onOptions(options.copy(sni = it)) } }
+        Toggle("ECH", options.ech, on) { onOptions(options.copy(ech = it)) }
+        Toggle("QUIC v2", options.quicV2, on) { onOptions(options.copy(quicV2 = it)) }
+        Toggle("پوشش API", options.apiShield, on) { onOptions(options.copy(apiShield = it)) }
+        Spacer(Modifier.height(8.dp))
+        Section(rtl("شروع " + ltr("UDP") + " (" + ltr("M-H3") + ")")) { Segmented(Opener.entries, options.opener, { it.title }, enabled = on) { onOptions(options.copy(opener = it)) } }
+        Section("TLS Fingerprint") { Choice(TlsPrint.entries, options.tlsPrint, { it.title }, on) { onOptions(options.copy(tlsPrint = it)) } }
     }
-}
-
-@Composable
-internal fun Section(title: String, content: @Composable () -> Unit) {
-    Text(title, style = T.small, color = K.rose)
-    Spacer(Modifier.height(6.dp))
-    content()
-    Spacer(Modifier.height(6.dp))
-}
-
-/**
- * Chips that wrap onto the next line when they do not fit (never cut with «…»); the chosen one is
- * filled. No frame around them: the card is the only frame.
- */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-@Composable
-internal fun <E> Choice(items: List<E>, selected: E, name: (E) -> String, enabled: Boolean, onPick: (E) -> Unit) {
-    androidx.compose.foundation.layout.FlowRow(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        items.forEach { e ->
-            val sel = e == selected
-            Box(
-                Modifier.heightIn(min = 34.dp).glass(RowShape, fill = if (sel) K.gold else K.night)
-                    .clickable(enabled = enabled) { onPick(e) }.padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) { Text(name(e), style = T.small.copy(fontSize = 12.sp, textDirection = TextDirection.Content), color = if (sel) K.night else K.champagne, maxLines = 1, softWrap = false) }
-        }
+    Spacer(Modifier.height(12.dp))
+    Panel(title = "مسیریابی پیشرفته", padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp)) {
+        TextOption("فیلتر خروج (کشور / colo)", options.exitAllow, "DE, TR, FRA", on) { onOptions(options.copy(exitAllow = it)) }
+        TextOption("پروکسی بالادستی", options.proxy, "socks5://127.0.0.1:1080", on) { onOptions(options.copy(proxy = it)) }
     }
-}
-
-@Composable
-internal fun Toggle(title: String, value: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = T.body, color = K.champagne, modifier = Modifier.weight(1f))
-        Switch(
-            value, onChange, enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = K.night, checkedTrackColor = K.gold,
-                uncheckedThumbColor = K.rose, uncheckedTrackColor = K.night, uncheckedBorderColor = K.wineLine,
-            ),
-        )
-    }
+    Spacer(Modifier.height(16.dp))
+    SmallButton("بازگشت به پیش‌فرض", K.badText, on, Modifier.fillMaxWidth(), Ic.restore, 46.dp) { ask = true }
+    if (ask) ConfirmDialog("بازگشت به پیش‌فرض؟", "تنظیمات ضد فیلترینگ مثل روز اول می‌شود.", "برگردان", onClose = { ask = false }) { onOptions(antiDefaults(options)) }
 }
 
 /** One line of text kept left-to-right (codes and addresses), saved as it is typed. */
 @Composable
 private fun TextOption(label: String, value: String, hint: String, enabled: Boolean, onSave: (String) -> Unit) {
     var text by remember(value) { mutableStateOf(value) }
-    Section(label) {
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            OutlinedTextField(
-                text, { text = it; onSave(it) }, singleLine = true, enabled = enabled,
-                placeholder = { Text(hint, color = K.rose.copy(alpha = 0.6f)) },
-                textStyle = T.strong.copy(textDirection = TextDirection.Ltr, color = K.champagne),
-                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = K.gold, unfocusedBorderColor = K.wineLine, cursorColor = K.gold,
-                    focusedContainerColor = K.night, unfocusedContainerColor = K.night),
-                shape = RowShape,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
+    Section(label) { Entry(text, hint, KeyboardType.Uri, label = label, enabled = enabled) { text = it; onSave(it) } }
 }

@@ -55,12 +55,15 @@
 | تأیید واقعی تونل | `core/Probe.kt` |
 | پروتکل‌ها و تنظیمات | `core/Options.kt`، `core/Prefs.kt` |
 | پل C (بارگذاری `libkanki.so`، گزارش) | `app/src/main/cpp/bridge.c` |
-| صفحه‌ی اتصال (پنج دکمه، نوار آمار، کشورها، شیت سرورها) | `ui/Home.kt`، `ui/Screens.kt` (`StatsBar`)، `ui/ServerSheet.kt` |
+| صفحه‌ی اتصال (پنج دکمه، نوار آمار، کشورها، شیت سرورها) | `ui/Home.kt` (`StatsBar`)، `ui/Screens.kt` (`Status`، `Stepper`)، `ui/ServerSheet.kt` |
 | اسکن دروازه‌ها (پروب‌ها فقط در هسته‌ی Go) | `core/Scanner.kt`، `core/EndpointPools.kt`، `core/WgScan.kt` |
 | تست پینگ زنده | `core/LivePing.kt` |
 | صفحه‌ی «تست آی‌پی» (اسکن، ۵۰ برتر و مخزن، رنج‌ها) | `core/IpTest.kt`، `ui/IpTestScreen.kt` |
 | شهر و کشور دیتاسنترها | `core/Colos.kt` |
-| ظاهر (Kanki Glass: `GlassCard`، `glass()`، `Ambient`) | `ui/Theme.kt`، `ui/Icons.kt`، `ui/Portal.kt` (دکمه‌ی اتصال)، `ui/Screens.kt` |
+| سیستم طراحی: رنگ‌ها و فونت، قطعه‌ها (دکمه، کلید، کارت، فیلد)، شیت مودال | `ui/Theme.kt`، `ui/Kit.kt`، `ui/Sheet.kt`، `ui/Icons.kt` |
+| دکمه‌ی اتصال و نور پس‌زمینه | `ui/Portal.kt` (`Portal`، `Aura`) |
+| صفحه‌ی تنظیمات (شش بخش و جستجو) | `ui/SettingsScreen.kt` (`SettingsPage`)، `ui/DnsCard.kt`، `ui/ZeroTrustCard.kt` |
+| صفحه‌ی گزارش | `ui/LogScreen.kt` |
 | ساخت (هسته‌ی کانکی، APK، تلگرام) | `.github/workflows/build.yml` |
 
 ## ساخت

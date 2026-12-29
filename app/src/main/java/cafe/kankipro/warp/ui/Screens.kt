@@ -5,54 +5,44 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.SystemClock
 import android.widget.Toast
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,37 +51,39 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cafe.kankipro.warp.core.Category
 import cafe.kankipro.warp.core.Colos
 import cafe.kankipro.warp.core.ConnState
-import cafe.kankipro.warp.core.Category
 import cafe.kankipro.warp.core.Engine
 import cafe.kankipro.warp.core.Err
+import cafe.kankipro.warp.core.ErrScope
 import cafe.kankipro.warp.core.ExitConfigs
 import cafe.kankipro.warp.core.ExitStore
 import cafe.kankipro.warp.core.IpTest
 import cafe.kankipro.warp.core.Options
 import cafe.kankipro.warp.core.Phase
-import cafe.kankipro.warp.core.Stage
-import cafe.kankipro.warp.core.WgScan
 import cafe.kankipro.warp.core.ScanJob
-import cafe.kankipro.warp.core.DnsStore
-import cafe.kankipro.warp.core.SharedPrefsKv
+import cafe.kankipro.warp.core.Stage
+import cafe.kankipro.warp.core.Transport
+import cafe.kankipro.warp.core.WgScan
 import kotlinx.coroutines.delay
 
 enum class Tab(val title: String) { HOME("اتصال"), IPTEST("تست آی‌پی"), SETTINGS("تنظیمات"), LOG("گزارش") }
@@ -116,121 +108,161 @@ fun App(
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     LaunchedEffect(settingsAsked) { if (settingsAsked > 0) tab = Tab.SETTINGS }
     val s by Engine.state.collectAsState()
-    val accent = if (options.zRoute) K.z else K.gold
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        Box(Modifier.fillMaxSize().background(K.night)) {
-            // the halo sits under the status bar too (edge to edge): emerald connected, purple on Z-Core, blue idle
-            Ambient(when { s.phase == Phase.RUNNING -> K.ok; options.zRoute -> K.z; else -> K.gold }, Modifier.fillMaxWidth().height(360.dp))
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    when (tab) {
-                        Tab.HOME -> Home(options, onOptions, onToggle, onReserve, onConnectNow) { tab = Tab.IPTEST }
-                        Tab.IPTEST -> IpTestScreen(options, onOptions, onScan, onReserve, onConnectNow)
-                        Tab.SETTINGS -> SettingsScreen(options, onOptions, onForget)
-                        Tab.LOG -> LogScreen(options)
+    val sheets = remember { SheetHost() }
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl, LocalSheets provides sheets) {
+        Box(Modifier.fillMaxSize().background(K.canvas)) {
+            // behind everything, the status bar too (edge to edge); an error counts only on the screen it belongs to
+            val phase = if (s.phase == Phase.ERROR && s.errorFor(ErrScope.of(options)) == null) Phase.IDLE else s.phase
+            val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val strength by animateFloatAsState(if (tab == Tab.HOME) 1f else 0.4f, Motion.fade(Motion.AURA), label = "aura strength")
+            Aura(phase, if (phase == Phase.IDLE || phase == Phase.ERROR) options.zRoute else s.z, top + 170.dp, strength, Modifier.fillMaxSize())
+            Column(Modifier.fillMaxSize().imePadding()) {
+                AnimatedContent(tab, Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+                    transitionSpec = { fadeIn(Motion.fade(180)) togetherWith fadeOut(Motion.fade(90)) }, label = "tab") { t ->
+                    Box(Modifier.fillMaxSize()) {
+                        when (t) {
+                            Tab.HOME -> Home(options, onOptions, onToggle, onReserve, onConnectNow) { tab = Tab.IPTEST }
+                            Tab.IPTEST -> IpTestScreen(options, onOptions, onScan, onReserve, onConnectNow)
+                            Tab.SETTINGS -> SettingsScreen(options, onOptions, onForget, onConnectNow)
+                            Tab.LOG -> LogScreen(options)
+                        }
                     }
                 }
+                // while typing the keyboard has the bar's place
+                val ime = WindowInsets.ime
+                val density = LocalDensity.current
+                val typing by remember(ime, density) { derivedStateOf { ime.getBottom(density) > 0 } }
                 // an error belongs to the screen it happened on: another tab clears it
-                NavBar(tab, accent) { if (it != tab) Engine.clearError(); tab = it }
+                if (!typing) NavBar(tab, if (options.zRoute) K.zText else K.link) { if (it != tab) Engine.clearError(); tab = it }
             }
+            SheetLayer(sheets)
         }
     }
 }
 
-/** Four tabs, an icon and a title each; the open one sits in a capsule of the accent. */
+/** The docked bar of the four tabs: a hairline of light on top, the open one on a pill of the accent. */
 @Composable
 private fun NavBar(tab: Tab, accent: Color, onTab: (Tab) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
-            .glass(RoundedCornerShape(18.dp), fill = K.wine.copy(alpha = 0.92f)).padding(horizontal = 4.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceAround,
-    ) {
-        Tab.entries.forEach { t ->
-            val on = t == tab
-            val bg by androidx.compose.animation.animateColorAsState(if (on) accent.copy(alpha = 0.14f) else Color.Transparent, label = "tab")
-            Column(
-                Modifier.weight(1f).height(58.dp).clip(RoundedCornerShape(14.dp)).background(bg).clickable { onTab(t) }
-                    .semantics { contentDescription = t.title },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Icon(t.icon, null, tint = if (on) accent else K.rose, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.height(3.dp))
-                Text(t.title, style = T.small.copy(fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium),
-                    color = if (on) accent else K.rose, maxLines = 1)
+    Column(Modifier.fillMaxWidth().background(K.surface).clickable(remember { MutableInteractionSource() }, indication = null) {}) {
+        Hairline()
+        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceAround) {
+            Tab.entries.forEach { t ->
+                val on = t == tab
+                val fill by animateColorAsState(if (on) accent.copy(alpha = 0.18f) else Color.Transparent, Motion.fade(), label = "tab")
+                val ink by animateColorAsState(if (on) accent else K.dim, Motion.fade(), label = "tab ink")
+                Column(
+                    Modifier.weight(1f).heightIn(min = 64.dp).tap { onTab(t) }.semantics { contentDescription = t.title },
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(Modifier.size(width = 56.dp, height = 28.dp).clip(PillShape).background(fill), contentAlignment = Alignment.Center) {
+                        Icon(t.icon, null, tint = ink, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(t.title, style = T.tiny.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Medium), color = ink, maxLines = 1)
+                }
             }
         }
     }
 }
 
+/** The status under the orb is this high in every state (more only for a larger system font). */
+@Composable
+private fun statusHeight(): Dp = 106.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
+
 /**
- * Under the button. Idle: «آماده» and a capsule with where connect goes («AWG · خودکار», «🇩🇪 فرانکفورت ·
- * 92 ms»). Connected: one row, a green «متصل», the timer and a short tag («AWG · Full», «M-H3 · Z-Core»);
- * the city and the ping are in the cards under it, not here again.
+ * Under the orb, one height for every state. Idle: «آماده» and where connect goes. Connecting: the four
+ * steps and one line of what is being done. Connected: «متصل», the time, and what carries it with its
+ * country. Failed: the short code, the step it stopped at and one hint.
  */
 @Composable
 internal fun Status(s: ConnState, options: Options, lists: IpTest.State) {
-    when (s.phase) {
-        Phase.RUNNING -> {
-            var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-            LaunchedEffect(s.startedAt) { while (true) { now = SystemClock.elapsedRealtime(); delay(1000) } }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                Badge("متصل", K.ok, big = true)
-                Spacer(Modifier.width(10.dp))
-                Text(clock(((now - s.startedAt) / 1000).coerceAtLeast(0)), style = T.mono.copy(fontSize = 18.sp), color = K.champagne)
-                Spacer(Modifier.width(10.dp))
-                Capsule(shortTag(s), if (s.z) K.z else K.gold)
-                // where the traffic leaves, compact: the flag (or the colo when the country is unknown)
-                s.egress?.colo?.takeIf { it.isNotBlank() }?.let { c ->
-                    Spacer(Modifier.width(6.dp))
-                    Text(flag(Colos.country(c.uppercase())) ?: c.uppercase(), style = T.strong.copy(fontSize = 15.sp, textDirection = TextDirection.Ltr),
-                        color = K.champagne, maxLines = 1)
+    AnimatedContent(s, Modifier.fillMaxWidth().height(statusHeight()), contentKey = { it.phase }, contentAlignment = Alignment.Center,
+        transitionSpec = { fadeIn(Motion.fade(260)) togetherWith fadeOut(Motion.fade(120)) }, label = "status") { st ->
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            when (st.phase) {
+                Phase.RUNNING -> Connected(st)
+                Phase.CONNECTING, Phase.STOPPING -> {
+                    Text(if (st.phase == Phase.STOPPING) "در حال قطع" else "در حال اتصال", style = T.big.copy(fontSize = 19.sp), color = K.text)
+                    Spacer(Modifier.height(5.dp))
+                    if (st.phase == Phase.CONNECTING) Stepper(st)
+                    Text(st.message, style = T.tiny.copy(textDirection = TextDirection.Content), color = K.dim, textAlign = TextAlign.Center,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                }
+                Phase.ERROR -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("وصل نشد", style = T.big.copy(fontSize = 17.sp), color = K.badText)
+                        Spacer(Modifier.width(9.dp))
+                        Badge(st.error.orEmpty(), K.badText, code = true)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Stepper(st)
+                    Err.hint(st.errCode)?.let {
+                        Text(it, style = T.tiny.copy(lineHeight = 15.sp), color = K.dim, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+                    }
+                }
+                Phase.IDLE -> {
+                    Text("آماده", style = T.big, color = K.text)
+                    Spacer(Modifier.height(7.dp))
+                    Destination(options, lists)
                 }
             }
-            // «کشور دلخواه»: whether the config is off now (green) or still carries the traffic (amber)
-            s.exit?.takeIf { it.how.isNotBlank() }?.let { e ->
-                Spacer(Modifier.height(6.dp))
-                Text(e.how, style = T.small.copy(fontSize = 11.sp), color = if (e.path == "direct") K.ok else K.warn,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
         }
-        Phase.CONNECTING, Phase.STOPPING -> {
-            Text(if (s.phase == Phase.STOPPING) "در حال قطع" else "در حال اتصال", style = T.big.copy(fontSize = 22.sp), color = K.champagne)
-            if (s.message.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(s.message, style = T.small.copy(textDirection = TextDirection.Content), color = K.rose, textAlign = TextAlign.Center,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** «متصل», the timer and «🇩🇪 AWG · Lite» on one row; with a country's config, under it, how the packets go. */
+@Composable
+private fun Connected(s: ConnState) {
+    var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(s.startedAt) { while (true) { now = SystemClock.elapsedRealtime(); delay(1000) } }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        Badge("متصل", K.okText, big = true)
+        Spacer(Modifier.width(10.dp))
+        Text(clock(((now - s.startedAt) / 1000).coerceAtLeast(0)), style = T.num.copy(fontSize = 18.sp), color = K.text, maxLines = 1, softWrap = false)
+        Spacer(Modifier.width(10.dp))
+        // where the traffic leaves (the flag, or the data centre when its country is unknown), then the protocol
+        Row(Modifier.clip(PillShape).background(if (s.z) K.z.copy(alpha = 0.18f) else K.pill).padding(horizontal = 11.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            s.egress?.colo?.takeIf { it.isNotBlank() }?.let { c ->
+                Text(flag(Colos.country(c.uppercase())) ?: c.uppercase(), style = T.strong.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr), color = K.text, maxLines = 1)
+                Spacer(Modifier.width(6.dp))
             }
+            // on the narrowest phones the violet and the badge on top say «Z-Core»
+            val tag = if (LocalConfiguration.current.screenWidthDp < 350) shortTag(s).removeSuffix(" · Z-Core") else shortTag(s)
+            Text(tag, style = T.small.copy(fontWeight = FontWeight.Bold, textDirection = TextDirection.Ltr), color = if (s.z) K.zText else K.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Phase.ERROR -> {
-            Text("وصل نشد", style = T.big.copy(fontSize = 22.sp), color = K.ember)
-            Text(s.error.orEmpty(), style = T.strong.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr), color = K.ember,
-                textAlign = TextAlign.Center, maxLines = 1)
-            Err.hint(s.errCode)?.let {
-                Spacer(Modifier.height(2.dp))
-                Text(it, style = T.small.copy(fontSize = 11.sp), color = K.rose, textAlign = TextAlign.Center, maxLines = 2)
-            }
-        }
-        Phase.IDLE -> {
-            Text("آماده", style = T.big.copy(fontSize = 22.sp), color = K.champagne)
-            Spacer(Modifier.height(6.dp))
-            val cat = Category.of(options)
-            val ep = lists.chosen(cat)
-            val top = lists.of(cat).firstOrNull { it.endpoint == ep }
-            val custom = lists.customOf(cat).firstOrNull { it.endpoint == ep }
-            val exits by ExitConfigs.state.collectAsState()
-            val exit = exits.list.firstOrNull { it.id == options.exitId }?.takeIf { options.exitOn }
-            val line = when {
-                exit != null -> ltr(options.transport.short + if (options.zRoute) " · Z-Core" else "") + " · از " +
-                    listOfNotNull(flag(exit.cc), ExitStore.labels(exits.list)[exit.id]).joinToString(" ")
-                options.iran && !options.zRoute -> ltr("Iran · M-H2 → AWG → Gool")
-                custom != null -> custom.name.ifBlank { ltr(custom.endpoint) } + "  ·  " + ltr(custom.endpoint)
-                lists.selected[cat] != null && top != null -> destination(top.colo, top.pingMs.takeIf { !top.unmeasured })
-                lists.selected[cat] != null -> ltr(ep.orEmpty())
-                else -> ltr(options.transport.short + if (options.zRoute) " · Z-Core" else "") + " · خودکار"
-            }
-            Capsule(line, if (options.zRoute) K.z else K.gold)
-        }
+    }
+    // «کشور دلخواه»: whether the config is off now (green) or still carries the traffic (amber)
+    s.exit?.takeIf { it.how.isNotBlank() }?.let { e ->
+        Spacer(Modifier.height(8.dp))
+        Text(e.how, style = T.tiny, color = if (e.path == "direct") K.okText else K.warn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Where connect goes: the country's config, the chosen server's city, or «خودکار» with the best server's. */
+@Composable
+private fun Destination(options: Options, lists: IpTest.State) {
+    val cat = Category.of(options)
+    val ep = lists.chosen(cat)
+    val top = lists.of(cat).firstOrNull { it.endpoint == ep }
+    val custom = lists.customOf(cat).firstOrNull { it.endpoint == ep }
+    val picked = lists.selected[cat] != null
+    val exits by ExitConfigs.state.collectAsState()
+    val exit = exits.list.firstOrNull { it.id == options.exitId }?.takeIf { options.exitOn }
+    val proto = ltr(options.transport.short + if (options.zRoute) " · Z-Core" else "")
+    val place = top?.takeIf { it.colo.isNotBlank() }?.let { destination(it.colo, it.pingMs.takeIf { _ -> !it.unmeasured }) }
+    val line = when {
+        exit != null -> "$proto · از " + listOfNotNull(flag(exit.cc), ExitStore.labels(exits.list)[exit.id]).joinToString(" ")
+        options.iran && !options.zRoute -> ltr("Iran · M-H2 → AWG → Gool")
+        custom != null -> custom.name.ifBlank { null }
+        picked -> place
+        else -> if (place != null) "خودکار  ·  $place" else "$proto · خودکار"
+    }
+    // the bare address only where nothing better is known, or beside the name the user gave it
+    val address = ep?.takeIf { exit == null && picked && (custom != null || place == null) && !(options.iran && !options.zRoute) }
+    Row(Modifier.clip(PillShape).background(if (options.zRoute) K.z.copy(alpha = 0.16f) else K.pill).padding(horizontal = 15.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        line?.let { Text(it, style = T.small.copy(textDirection = TextDirection.Content), color = K.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (line != null && address != null) Spacer(Modifier.width(9.dp))
+        address?.let { Text(it, style = T.code, color = K.dim, maxLines = 1) }
     }
 }
 
@@ -240,23 +272,11 @@ internal fun shortTag(s: ConnState): String {
     val base = when {
         "AWG · Full" in a -> "AWG · Full"
         "AWG · Lite" in a -> "AWG · Lite"
-        "Gool" in a || s.transport == cafe.kankipro.warp.core.Transport.GOOL -> "Gool"
-        "MiM" in a || s.transport == cafe.kankipro.warp.core.Transport.MIM -> "MiM"
+        "Gool" in a || s.transport == Transport.GOOL -> "Gool"
+        "MiM" in a || s.transport == Transport.MIM -> "MiM"
         else -> s.transport?.short ?: "—"
     }
     return base + if (s.z) " · Z-Core" else ""
-}
-
-/** A glass capsule with one line in it (Persian and Latin each kept in one piece). */
-@Composable
-internal fun Capsule(text: String, color: Color) {
-    Box(
-        Modifier.glass(RoundedCornerShape(50), fill = color.copy(alpha = 0.10f)).padding(horizontal = 14.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, style = T.small.copy(fontSize = 12.sp, textDirection = TextDirection.Content), color = K.champagne,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-    }
 }
 
 /** «🇩🇪 فرانکفورت · 82 ms», or what part of it is known. */
@@ -267,87 +287,32 @@ internal fun destination(colo: String?, ping: Int?): String {
     return listOfNotNull(listOfNotNull(flag, city).joinToString(" ").ifBlank { null }, ping?.let { ltr("$it ms") }).joinToString("  ·  ")
 }
 
-/** The four stages as one line: lit when proven, the current one blinks, a failed one is red. */
+/** The four steps in one capsule: a line that lights as they are proven, the current one glowing, a failed one crimson. */
 @Composable
-internal fun Pipeline(s: ConnState) {
-    val blink by rememberInfiniteTransition(label = "blink")
-        .animateFloat(0.3f, 1f, infiniteRepeatable(tween(650), RepeatMode.Reverse), label = "a")
-    val accent = when { s.phase == Phase.RUNNING -> K.ok; s.z -> K.z; else -> K.gold }
+internal fun Stepper(s: ConnState) {
+    val accent = if (s.z) K.z else K.cyan
+    val glow = breathing(s.phase == Phase.CONNECTING, 650)
     val stages = Stage.entries
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 34.dp), verticalAlignment = Alignment.CenterVertically) {
-            stages.forEachIndexed { i, _ ->
-                val proven = i < s.proven
-                val current = s.phase == Phase.CONNECTING && i == s.proven
-                val failed = s.phase == Phase.ERROR && i == s.proven
-                Box(
-                    Modifier.size(8.dp).alpha(if (current) blink else 1f).clip(CircleShape)
-                        .background(when { proven -> accent; failed -> K.ember; current -> K.champagne; else -> K.wineLine })
-                )
-                if (i < stages.size - 1) {
-                    Box(Modifier.weight(1f).height(1.5.dp).background(if (i + 1 <= s.proven) accent else K.wineLine))
-                }
-            }
-        }
-        Spacer(Modifier.height(5.dp))
-        Row(Modifier.fillMaxWidth()) {
-            stages.forEachIndexed { i, st ->
-                Text(
-                    st.title, style = T.small.copy(fontSize = 11.sp),
-                    color = when {
-                        i < s.proven -> accent
-                        s.phase == Phase.ERROR && i == s.proven -> K.ember
-                        s.phase == Phase.CONNECTING && i == s.proven -> K.champagne
-                        else -> K.rose.copy(alpha = 0.7f)
-                    },
-                    textAlign = TextAlign.Center, modifier = Modifier.weight(1f), maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-/**
- * The slim stats bar under the protocol keys (0.20.1), the same in every state so the screen never
- * jumps: three equal columns with fine dividers: the ping (a dot in its colour and the number, kept up to
- * date by the core's own health check through the tunnel), the download (emerald ↓) and upload (blue ↑)
- * rates. Not connected: «— ms» and «— KB/s».
- */
-@Composable
-internal fun StatsBar(s: ConnState) {
-    val t by Engine.traffic.collectAsState()
-    val on = s.phase == Phase.RUNNING
-    val ping = s.egress?.pingMs?.toInt()?.takeIf { on && it > 0 }
-    GlassCard(Modifier.fillMaxWidth().height(60.dp).semantics { contentDescription = "آمار" }, padding = PaddingValues(vertical = 8.dp)) {
-        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            Stat(Modifier.weight(1f), "پینگ", {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(if (ping != null) pingColor(ping) else K.rose.copy(alpha = 0.5f)))
-                Spacer(Modifier.width(6.dp))
-            }, if (ping != null) "$ping ms" else "— ms", if (ping != null) pingColor(ping) else K.rose)
-            Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 6.dp).background(K.wineLine))
-            Stat(Modifier.weight(1f), "دانلود", { Arrow("↓", K.ok) }, if (on) "${bytes(t.downRate)}/s" else "— KB/s", if (on) K.champagne else K.rose)
-            Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = 6.dp).background(K.wineLine))
-            Stat(Modifier.weight(1f), "آپلود", { Arrow("↑", K.gold) }, if (on) "${bytes(t.upRate)}/s" else "— KB/s", if (on) K.champagne else K.rose)
-        }
-    }
-}
-
-@Composable
-private fun Arrow(arrow: String, color: Color) {
-    Text(arrow, style = T.strong.copy(fontSize = 14.sp, textDirection = TextDirection.Ltr), color = color)
-    Spacer(Modifier.width(4.dp))
-}
-
-/** One column of [StatsBar]: its caption, then the sign and the value on one left-to-right line. */
-@Composable
-private fun Stat(modifier: Modifier, caption: String, sign: @Composable () -> Unit, value: String, color: Color) {
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(caption, style = T.small.copy(fontSize = 10.sp), color = K.rose, maxLines = 1)
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                sign()
-                Text(value, style = T.mono.copy(fontSize = 13.sp, textDirection = TextDirection.Ltr), color = color, maxLines = 1,
-                    overflow = TextOverflow.Clip)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Row(Modifier.fillMaxWidth().clip(InnerShape).background(K.pill.copy(alpha = 0.72f)).padding(vertical = 7.dp)) {
+        stages.forEachIndexed { i, st ->
+            val proven = i < s.proven
+            val current = s.phase == Phase.CONNECTING && i == s.proven
+            val failed = s.phase == Phase.ERROR && i == s.proven
+            val color = when { proven -> accent; failed -> K.bad; current -> accent; else -> K.muted }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.fillMaxWidth().height(9.dp).drawBehind {
+                    fun x(v: Float) = if (rtl) size.width - v else v
+                    val gap = 8.dp.toPx()
+                    val wide = 1.5.dp.toPx()
+                    val mid = size.width / 2
+                    if (i > 0) drawLine(if (i <= s.proven) accent else K.muted.copy(alpha = 0.45f), Offset(x(0f), center.y), Offset(x(mid - gap), center.y), wide)
+                    if (i < stages.size - 1) drawLine(if (i < s.proven) accent else K.muted.copy(alpha = 0.45f), Offset(x(mid + gap), center.y), Offset(x(size.width), center.y), wide)
+                    if (current) drawCircle(Brush.radialGradient(listOf(color.copy(alpha = 0.7f * glow.value), Color.Transparent), center, 10.dp.toPx()), 10.dp.toPx())
+                    drawCircle(if (current) color.copy(alpha = 0.55f + 0.45f * glow.value) else color, if (current || proven || failed) 3.5.dp.toPx() else 2.5.dp.toPx())
+                })
+                Text(st.title, style = T.tiny.copy(fontSize = 10.5.sp, fontWeight = if (current || failed) FontWeight.Bold else FontWeight.Medium),
+                    color = when { failed -> K.badText; current -> K.text; proven -> if (s.z) K.zText else K.cyan; else -> K.dim }, maxLines = 1)
             }
         }
     }
@@ -359,32 +324,6 @@ internal fun copy(ctx: Context, text: String) {
     Toast.makeText(ctx, "کپی شد", Toast.LENGTH_SHORT).show()
 }
 
-internal fun pingColor(ms: Int?) = when {
-    ms == null -> K.champagne
-    ms < 100 -> K.ok
-    ms <= 180 -> K.warn
-    else -> K.ember
-}
-
-@Composable
-internal fun Badge(text: String, color: Color, big: Boolean = false) {
-    Box(
-        Modifier.clip(RoundedCornerShape(50)).background(color.copy(alpha = 0.14f)).border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(50))
-            .padding(horizontal = if (big) 12.dp else 7.dp, vertical = if (big) 3.dp else 1.dp)
-    ) { Text(text, style = T.small.copy(textDirection = TextDirection.Content, fontSize = if (big) 13.sp else 11.sp, fontWeight = FontWeight.Bold), color = color, maxLines = 1) }
-}
-
-/** A glass key: the colour shows on its edge and text while it can be pressed. */
-@Composable
-internal fun SmallButton(text: String, color: Color, enabled: Boolean, height: Dp = 34.dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Box(
-        modifier.glass(RowShape, fill = if (enabled) color.copy(alpha = 0.10f) else K.wine,
-            edge = if (enabled) Brush.verticalGradient(listOf(color.copy(alpha = 0.55f), color.copy(alpha = 0.20f))) else K.edge)
-            .clickable(enabled = enabled, onClick = onClick).heightIn(min = height).padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) { Text(text, style = T.small.copy(textDirection = TextDirection.Content), color = if (enabled) color else K.rose, maxLines = 1) }
-}
-
 /** «Loss 0% · 8ms» for a measured row; a gateway known only from a real connection says so instead. */
 internal fun lossLine(h: WgScan.Hit): String = when {
     h.unmeasured -> "بدون سنجش"
@@ -392,159 +331,6 @@ internal fun lossLine(h: WgScan.Hit): String = when {
     h.verified -> "اتصال واقعی"
     else -> "زنده"
 }
-
-/** The round trip, coloured, at least 64dp wide and centred; a row not measured shows «—», never a number. */
-@Composable
-internal fun PingChip(ms: Int) {
-    val known = ms < cafe.kankipro.warp.core.EndpointStore.UNMEASURED_RTT
-    val c = if (known) pingColor(ms) else K.rose
-    Box(
-        Modifier.widthIn(min = 64.dp).clip(RowShape).background(c.copy(alpha = 0.14f)).border(1.dp, c.copy(alpha = 0.30f), RowShape)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(if (known) "$ms ms" else "—", style = T.mono.copy(fontSize = 12.sp), color = c, maxLines = 1, textAlign = TextAlign.Center)
-    }
-}
-
-// ----------------------------------------------------------------- log
-
-/**
- * The log, under one compact engineering strip: whether our core loaded (green), the version, the
- * mode and protocol, the gateway now, the reserve pool's size and the DNS in use; copy and clear.
- */
-@Composable
-private fun LogScreen(options: Options) {
-    val lines by Engine.log.collectAsState()
-    val s by Engine.state.collectAsState()
-    val ctx = LocalContext.current
-    val list = rememberLazyListState()
-    LaunchedEffect(Unit) {
-        while (true) { Engine.pumpLog(); delay(700) }
-    }
-    LaunchedEffect(lines.size) { if (lines.isNotEmpty()) list.scrollToItem(lines.size - 1) }
-    // asked of the bridge itself: the line that said so may have scrolled out of the last 500
-    val loaded = remember { cafe.kankipro.warp.core.Kanki.available() }
-    val dns = remember(options.dnsId) { DnsStore(SharedPrefsKv.of(ctx)).byId(options.dnsId) }
-    // the reserve of the list connect uses now (this protocol and route on this network), not all lists together
-    val active = Category.of(options)
-    val lists by cafe.kankipro.warp.core.IpTest.state.collectAsState()
-    val reserve = lists.reserveOf(active).size
-    val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("گزارش", style = T.title, color = K.champagne)
-            Spacer(Modifier.weight(1f))
-            SmallButton("فایل " + ltr(".txt"), K.gold, lines.isNotEmpty(), height = 36.dp) {
-                val at = java.time.LocalDateTime.now()
-                val header = cafe.kankipro.warp.core.LogFile.Header(
-                    version = cafe.kankipro.warp.BuildConfig.VERSION_NAME,
-                    mode = if (options.zRoute) "Z-Core" else "personal",
-                    protocol = (s.transport ?: options.transport).name,
-                    gateway = s.gateway,
-                    dns = "${dns.id} (${dns.servers.joinToString(", ")})",
-                    network = cafe.kankipro.warp.core.NetKind.of(ctx).key,
-                )
-                val text = cafe.kankipro.warp.core.LogFile.text(header, lines, at)
-                scope.launch { saveLog(ctx, cafe.kankipro.warp.core.LogFile.fileName(at), text) }
-            }
-            Spacer(Modifier.width(6.dp))
-            SmallButton("کپی", K.gold, lines.isNotEmpty(), height = 36.dp) { copy(ctx, lines.joinToString("\n")) }
-            Spacer(Modifier.width(6.dp))
-            SmallButton("پاک", K.ember, lines.isNotEmpty(), height = 36.dp) { Engine.clearLog() }
-        }
-        Spacer(Modifier.height(10.dp))
-        Column(
-            Modifier.fillMaxWidth().glass().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Badge(if (loaded) "kanki core loaded" else "kanki core NOT loaded", if (loaded) K.ok else K.warn)
-                Badge("v" + cafe.kankipro.warp.BuildConfig.VERSION_NAME, K.gold)
-                if (options.zRoute) Badge("Z-Core", K.z)
-                Spacer(Modifier.weight(1f))
-            }
-            EngLine("پروتکل", (s.transport ?: options.transport).short + if (options.zRoute) " · Z-Core" else "", ltr = true)
-            EngLine("دروازه", s.gateway.ifBlank { "—" }, ltr = true)
-            EngLine("مخزن", ltr("$reserve") + " · " + listName(active))
-            EngLine("DNS", dns.name + " · " + ltr(dns.servers.joinToString(" ")), ltr = false)
-        }
-        Spacer(Modifier.height(10.dp))
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            LazyColumn(
-                Modifier.fillMaxSize().glass(fill = Color(0xFF04070D)).padding(12.dp),
-                state = list,
-            ) {
-                if (lines.isEmpty()) item {
-                    Text("—", style = T.body, color = K.rose)
-                }
-                items(lines) { l ->
-                    // every line left to right (the time first); a Persian message sits in its own isolate (highlight)
-                    Text(highlight(l), style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp,
-                        textDirection = TextDirection.Ltr), modifier = Modifier.fillMaxWidth())
-                }
-            }
-        }
-    }
-}
-
-/** «ارسال فایل گزارش»: Downloads/KankiWarp/[name], then Android's share sheet. */
-private suspend fun saveLog(ctx: Context, name: String, body: String) {
-    val r = withContext(Dispatchers.IO) {
-        runCatching { cafe.kankipro.warp.core.ConfExport.save(ctx, name, body.toByteArray(Charsets.UTF_8), cafe.kankipro.warp.core.LogFile.MIME) }
-    }
-    r.onSuccess {
-        Engine.note("log saved: ${it.shown}")
-        Toast.makeText(ctx, "ذخیره شد: ${it.shown}", Toast.LENGTH_SHORT).show()
-        runCatching { cafe.kankipro.warp.core.ConfExport.share(ctx, it, cafe.kankipro.warp.core.LogFile.MIME) }
-    }.onFailure { Toast.makeText(ctx, "ذخیره نشد: ${it.message}", Toast.LENGTH_LONG).show() }
-}
-
-@Composable
-private fun EngLine(label: String, value: String, ltr: Boolean = false) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = T.small.copy(fontSize = 11.sp), color = K.rose, modifier = Modifier.width(78.dp), maxLines = 1)
-        // an address or version left to right; a Persian value by its own first letter, never reversed
-        Text(value, style = T.small.copy(fontSize = 11.sp, textDirection = if (ltr) TextDirection.Ltr else TextDirection.Content), color = K.champagne,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-    }
-}
-
-private val TIME = Regex("""^·?\s*\d\d:\d\d:\d\d""")
-private val ADDR = Regex("""\[?[0-9a-fA-F]*[.:][0-9a-fA-F.:]+]?:\d{2,5}|\b\d{1,3}(?:\.\d{1,3}){3}\b""")
-private val GOOD = Regex("""\[\+]|validated|verified|still works|ready|passed|✓""", RegexOption.IGNORE_CASE)
-private val BAD = Regex("""\[-]|error|failed|refused|timed out|no usable|did not|not usable""", RegexOption.IGNORE_CASE)
-
-/** Terminal colours: time grey, addresses accent, success green, errors red, the rest light. */
-fun highlight(line: String): AnnotatedString = buildAnnotatedString {
-    val base = when {
-        BAD.containsMatchIn(line) -> K.ember
-        GOOD.containsMatchIn(line) -> K.ok
-        else -> K.champagne.copy(alpha = 0.85f)
-    }
-    val time = TIME.find(line)
-    var from = 0
-    if (time != null) {
-        withStyle(SpanStyle(color = K.ash)) { append(time.value) }
-        from = time.range.last + 1
-    }
-    // the rest of the line in one isolate (FSI … PDI): the time stays on the left of a left-to-right line, and
-    // a Persian message inside keeps its own right-to-left order instead of being turned around (0.20.1)
-    val rtlText = RTL_CHAR.containsMatchIn(line.substring(from))
-    if (rtlText) append(FSI)
-    var i = from
-    for (m in ADDR.findAll(line, from)) {
-        withStyle(SpanStyle(color = base)) { append(line.substring(i, m.range.first)) }
-        withStyle(SpanStyle(color = K.gold)) { append(if (rtlText) ltr(m.value) else m.value) }
-        i = m.range.last + 1
-    }
-    withStyle(SpanStyle(color = base)) { append(line.substring(i)) }
-    if (rtlText) append(PDI)
-}
-
-private const val FSI = "\u2068"
-private const val PDI = "\u2069"
-private val RTL_CHAR = Regex("[\\u0600-\\u06FF]")
 
 // ----------------------------------------------------------------- text
 
