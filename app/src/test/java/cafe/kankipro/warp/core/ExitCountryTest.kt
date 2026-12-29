@@ -212,6 +212,7 @@ class ExitCountryTest {
         assertEquals("انتقال به خط خودت…", ExitLine("TR", stage = st.stage).doing)
         assertTrue("ترکیه" in ExitLine("TR", stage = "helper").doing)
         assertTrue("خاموش" in ExitLine("TR", path = "direct").how)
+        assertTrue(ExitLine("TR", path = "both").how.let { "بخشی" in it && "خاموش" !in it && "کل مسیر" !in it })
         assertEquals("", ExitLine("TR").how)
         val under = Kanki.status(JSONObject("""{"state":"ready","path":"direct","way":"under","outer":"162.159.198.2:443","socks":"127.0.0.1:41000","bad_account":"masque.json"}"""))
         assertEquals(listOf("under", "162.159.198.2:443", "127.0.0.1:41000", "masque.json"), listOf(under.way, under.outer, under.socks, under.badAccount))

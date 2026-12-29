@@ -8,3 +8,4 @@ local.properties
 # built in CI, never committed
 app/src/main/jniLibs/
 .kotlin/
+core/quichegate/target/

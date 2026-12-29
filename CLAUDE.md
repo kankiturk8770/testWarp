@@ -19,6 +19,7 @@
 
 ## تست
 - هسته: `cd core && go test ./...` (سرتاسری با سرورهای محلی WireGuard و MASQUE).
+- انتقال «کشور دلخواه» با کتابخانه‌ی QUIC خود کلادفلر (در CI نیست): `cd core/quichegate && cargo build --release`، بعد `cd core && KANKI_QGATE=<مسیر کامل quichegate/target/release/quichegate> go test -run Quiche .` (نسخه‌ی دیگر quiche ← `Cargo.toml`). هر تغییر در `move.go` باید این را هم سبز نگه دارد.
 - `gradle :app:testDebugUnitTest` (تست‌های `core` و عکس صفحه‌ها `ShotsTest` در `app/build/shots`، Robolectric).
 - ساخت کامل با هسته فقط در CI.
 - هر تغییر: `versionCode`/`versionName` در `app/build.gradle.kts` بالا برود و یک بخش بالای `CHANGES.md`.
@@ -42,10 +43,14 @@
 | `scan: … (kanki)` | شهرسنجی اسکن گیمر با `kanki_probe` | `core/scan.go` `ProbeThrough` |
 | خطای فارسی کوتاه روی صفحه | از `core/errors_fa.go` | متن انگلیسی کامل در گزارش است |
 | `kanki {… "helper":{"mode":…,"config":"***"}}` | «کشور دلخواه» روشن است | `core/handoff.go` |
-| `own country: packets go directly…` | انتقال گرفت، کانفیگ خاموش است | — |
-| `handoff: moved to your own line in N ms` بعد `handoff: the config is off` | منتقل شد، بعد ترافیک واقعی رد شد و کانفیگ خاموش شد | خط دوم نیامد ← ترافیک نداشت؛ خط `since the move` را ببین |
-| `handoff: since the move N packets came by your own line, M by the config` | بعد از انتقال جواب از کدام راه آمد | **M بزرگ** ← سرور هنوز به راه کانفیگ می‌فرستد؛ **هر دو صفر** ← جواب گم می‌شود (دستگاه مشترک؟)؛ `movedFrom` |
-| `handoff: the direct socket went silent after the first answer` | یک جواب آمد و بعد سکوت؛ سوکت بعدی | اگر همه این‌طور شدند، فرض «یک دستگاه، یک راه برگشت» غلط است |
+| `own country: packets go directly…` / `… on the own line, and part of the answers come through the config` | انتقال گرفت / گرفت ولی نصفه (`both`) | نصفه زیاد بود ← `linger` و `half` در `move.go` |
+| `handoff: moved to your own line in N ms (<روش>); so far A by it, B by the config` | منتقل شد؛ روش: `asked first` (با پرسیدن)، `against its wish` (دروازه منع کرده بود)، `swapped, …` (عوض کردن سوکت و دلیلش) | اگر همیشه `swapped` بود، دروازه‌ی واقعی به پرسیدن جواب نمی‌دهد: از 0.23.1 فقط «خواندن هر دو راه» می‌ماند |
+| `handoff: N s after the move: A packets (a large) by your own line, B packets (b large) by the config` | شمارش دو راه، ۵ و ۳۰ ثانیه بعد، و موقع شکست | **b بزرگ** ← دروازه هنوز از کانفیگ می‌فرستد؛ **هر دو صفر** ← جواب گم می‌شود |
+| `handoff: the config is off` | ثابت شد دروازه فقط از خط گوشی می‌فرستد (حداقل ۱۲ ثانیه بعد از انتقال) | طبیعی |
+| `handoff: the gateway still sends by the config, which stays on` | کانفیگ باید روشن بماند | اگر همیشه این بود: کلادفلر اتصال را کامل منتقل نمی‌کند |
+| `handoff: nothing came back on the direct socket` / `… went silent after the first answer` | این سوکت نگرفت؛ بعدی | هر دو سوکت و همه‌ی اتصال‌ها ← خط کاربر UDP را بسته (`nothing came back by it`) |
+| `udp through this tunnel: the answer to a small question …, to a large question …; a large answer …` | UDP بزرگ داخل تونل بیرونی در کدام جهت گم می‌شود | `never came` فقط برای بزرگ‌ها ← اندازه‌ی WireGuard باید کوچک شود (`wgReady`) |
+| `inner wireguard: packets of up to N bytes come through` / `nothing came back in 1.8 s; with packets of up to N bytes now` | WireGuard داخلی اندازه‌اش را پیدا کرد | N کوچک (۴۲۰) ← سرعت کم؛ مسیر `h2` برای آن پروتکل بهتر است |
 | `own country: no device of its own for the first tunnel` | `masque3.json` و `masque2.json` ساخته نشده | API کلادفلر؛ خط `prepare own country` |
 | `nat64: no answer from anywhere: the outer tunnel carries nothing` | تقصیر تونل بیرونی Gool است، نه دروازه‌ی کشور | طبیعی اگر بعدش وصل شد؛ `nat64Now` |
 | `ERR HANDOFF_FAILED` | خط کاربر به مرکز دیگری می‌رسد یا UDP بسته است | «خودکار»/«کل مسیر»؛ `move` در `handoff.go` |
@@ -68,9 +73,14 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-29 — نسخه‌ی 0.23.2 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.1): گزارش گوشی 0.23.1 (ترکیه، وای‌فای)، «همه‌چیز را اعلا درست کن».
+  **رد شد:** علت 0.23.1 («یک دستگاه در دو تونل»). از ~۲۸ انتقال ۱۱ خوب، ۹ شکست با ۲۶ تا ۶۱ بسته از خط گوشی و ۱۰ بسته (یک پنجره‌ی ازدحام) از کانفیگ: دروازه ACK را از راه تازه و داده را از راه قبلی می‌فرستد. رفتار دقیق سرور معلوم نیست؛ quiche ساده (۰.۲۲، ۰.۲۴.۶، ۰.۳۰.۲) این را خودش نمی‌کند.
+  Go: `move.go` (`ownLine`، `switchConn` با `readToo`، `movedFrom.take`، `unlock`، `moveProof`، `linger`/`burst`)، `room.go` (`wgReady`، `largeUDP`)، `errLineMute`، `autoMoves`/`moveHalves`، تونل اول تازه برای هر تلاش. Kotlin: `path = "both"`.
+  **هنوز نامعلوم:** چرا داخل تونل منتقل‌شده هیچ UDP بزرگ جواب نمی‌گیرد (Gool و MiM بی انتقال سالم‌اند)؛ خط `udp through this tunnel` در گزارش بعدی می‌گوید.
+  **قانون:** `unlock` با reflect یک فیلد داخلی `quic-go` را عوض می‌کند؛ با هر نسخه‌ی تازه‌ی `quic-go` اول `TestUnlock`. راه قبلی فقط بعد از اثبات (`burst`) بسته شود، نه با ساکت بودن. **روی گوشی هنوز نه.**
 - 2026-12-29 — نسخه‌ی 0.23.1 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.0): گزارش گوشی 0.23.0 (ترکیه، وای‌فای).
   **روی گوشی تأیید شد:** بی کشور AWG، WG، M-H3، M-H2 (هر چهار با و بی Z) و MiM؛ با سوئد M-H2، M-H2·Z، M-H3·Z. **نگرفت:** AWG (با و بی Z)، WG·Z، Gool و M-H3 با سوئد (۷ از ۱۰ تونل منتقل‌شده بعد از یک جواب کوچک ساکت)، و Gool با NAT64 US.
-  **علت محتمل (اثبات نشده):** یک دستگاه WARP در دو تونل هم‌زمان، یا تونلی که بی خداحافظی مانده؛ سندی از کلادفلر پیدا نشد. **علت 0.22.1 (اندازه‌ی بسته) رد شد:** پینگ ۱۲۸۰ بایتی از سه تونل منتقل‌شده کامل برگشت؛ خرابی WG آن نسخه به احتمال زیاد ضریب ۱۶ بود.
+  **علت محتمل (در 0.23.2 رد شد):** یک دستگاه WARP در دو تونل هم‌زمان، یا تونلی که بی خداحافظی مانده؛ سندی از کلادفلر پیدا نشد. **علت 0.22.1 (اندازه‌ی بسته) رد شد:** پینگ ۱۲۸۰ بایتی از سه تونل منتقل‌شده کامل برگشت؛ خرابی WG آن نسخه به احتمال زیاد ضریب ۱۶ بود.
   Go: `firstAcc`/`personalFirst` (`masque3.json`)، `under` با `masque2.json`، `waysOf` بی `team`، `movedFrom` (`leave`/`close`/`settled`/`watch`)، `moveHold`/`moveSilent`، `nat64Now`/`Session.mute`، تونل‌ها با `context.WithoutCancel` تا `Close` زنده‌اند. Kotlin: `Kanki.MASQUE3`، `exitOuter`/`exitAccounts`، `prepareAll`.
   **قانون:** هیچ دو تونل یک اتصال با یک دستگاه؛ هر تونل خداحافظی می‌کند، داخلی قبل از بیرونی (`TestEveryTunnelSaysGoodbye`). مدل سرور تست: `shareTheWayBack` در `e2e_test.go`.
   کلید امضا: صاحب پروژه گفت بعداً تصمیم می‌گیرد؛ تا خودش نگفته دست نزن. **روی گوشی هنوز نه.**

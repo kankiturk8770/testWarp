@@ -18,9 +18,12 @@ Diniboy1123 — https://github.com/Diniboy1123/usque (MIT). No code of Aether or
 The ideas of 0.21.0 (a first handshake through another country, NAT64 for Gool, a STUN opener,
 several SNI names) come from the release notes and design of Aether 2.5.0 by CluvexStudio —
 https://github.com/CluvexStudio/Aether (AGPL-3.0); so do the routing rules, the watch for a silent
-tunnel and the replacing of a refused account of 0.22.0. The code is our own. The proxy protocols a
+tunnel and the replacing of a refused account of 0.22.0, and the reading of both ways while a
+connection moves of 0.23.2. The code is our own. The proxy protocols a
 country's config may use (VLESS, VMess, Trojan, Shadowsocks, Hysteria 2) are written from their
 public descriptions, with no code of Xray or sing-box.
+A test tool that is not part of the app (core/quichegate) is built on quiche by Cloudflare —
+https://github.com/cloudflare/quiche (BSD-2-Clause).
 
 The connection flow (stages, transport fallback, the real-traffic check) follows the design of
 RIX-AETHER by REZA-RIX — https://github.com/RIX-REZA/RIX-AETHER (AGPL-3.0). The code here is our own.

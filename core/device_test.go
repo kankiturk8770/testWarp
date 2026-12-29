@@ -8,8 +8,8 @@ import (
 )
 
 // 0.23.0 on a phone: a tunnel that had just moved answered one small question and then nothing, not even a
-// ping, on seven of ten tries; it went well when the first tunnel (the one through the config) belonged to
-// another device, or the device had been quiet for minutes. Two tunnels of a session never share one now.
+// ping, on seven of ten tries. A device with two tunnels was suspected, and 0.23.1 gave each its own; that
+// was not it (move.go), but a team's device does allow one tunnel only, and nothing here may need two.
 func TestCountryWithADeviceForEachTunnel(t *testing.T) {
 	for _, c := range []struct {
 		name, ip string

@@ -84,8 +84,11 @@ type masqueTunnel struct {
 	cut func()
 	// ping asks the gateway itself (nothing behind it) for a sign of life
 	ping func(ctx context.Context) error
-	// moved, until the check of the way it moved to is over, is the way it came by (handoff.go)
+	// moved is, on a tunnel that moved to the own line, the way it came by; early a packet that came while
+	// the move was checked (move.go)
 	moved *movedFrom
+	early chan []byte
+	quic  *quic.Conn
 	// room, when set, is the largest IP packet that comes through; TCP inside is told so
 	room atomic.Int32
 	// sizes, when set, is asking how large that is (room.go)
@@ -248,7 +251,7 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 			tlsConf.EncryptedClientHelloConfigList = list
 		}
 	}
-	t := &masqueTunnel{maxPkt: 1280, stop: make(chan struct{})}
+	t := &masqueTunnel{maxPkt: 1280, stop: make(chan struct{}), early: make(chan []byte, 1)}
 	t.close = append(t.close, func() { close(t.stop) })
 	var pc net.PacketConn
 	if o.Conn != nil {
@@ -337,6 +340,7 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		}
 		return nil, explainTLS(err)
 	}
+	t.quic = qconn
 	t.close = append(t.close, func() { _ = qconn.CloseWithError(0, "") })
 	h3 := &http3.Transport{
 		EnableDatagrams:    true,

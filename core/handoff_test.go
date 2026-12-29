@@ -233,7 +233,8 @@ type handoffRig struct {
 	gw     *twoWay
 	helper *socksHelper
 	far    *Stack
-	first  *Stack // the far end of the first tunnel
+	first  *Stack       // the far end of the first tunnel
+	pings  []netip.Addr // what else answers pings inside the inner tunnel of layersOn
 }
 
 // webOnFirst puts Gool's inner gateway behind the first tunnel (for a config that carries it all).
@@ -254,8 +255,9 @@ func newHandoffRig(t *testing.T) *handoffRig {
 	t.Helper()
 	ip := hostIP(t)
 	shareCert(t)
-	oldDNS, oldBudget := moveDNS, moveBudget
+	oldDNS, oldBudget, oldStays, oldQuiet := moveDNS, moveBudget, oldWayStays, oldWayQuiet
 	moveDNS, moveBudget = []netip.AddrPort{netip.MustParseAddrPort(farIP + ":53")}, 4*time.Second
+	oldWayStays, oldWayQuiet = 1500*time.Millisecond, 500*time.Millisecond
 	oldLine := askOwnSite
 	// a line on which Cloudflare's own page is slow; the real one would leave this machine
 	askOwnSite = func(ctx context.Context) (*Trace, error) {
@@ -266,7 +268,9 @@ func newHandoffRig(t *testing.T) *handoffRig {
 			return nil, ctx.Err()
 		}
 	}
-	t.Cleanup(func() { moveDNS, moveBudget, askOwnSite = oldDNS, oldBudget, oldLine })
+	t.Cleanup(func() {
+		moveDNS, moveBudget, oldWayStays, oldWayQuiet, askOwnSite = oldDNS, oldBudget, oldStays, oldQuiet, oldLine
+	})
 
 	// the far end of the first tunnel; the web is reachable from there too
 	first, err := NewStack([]netip.Addr{ip, netip.MustParseAddr(farIP)}, 1500, nil)

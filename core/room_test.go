@@ -61,6 +61,70 @@ func TestInsideATunnelThatMoved(t *testing.T) {
 	}
 }
 
+// 0.23.1 on a phone: inside a moved tunnel WireGuard shook hands and opened connections, and nothing
+// larger came at any size tried, while TCP and pings were fine: large UDP packets alone are lost. It
+// has to find out what fits by itself.
+func TestWireGuardFindsItsSize(t *testing.T) {
+	long := strings.Repeat("x", 6000)
+	for _, c := range []struct {
+		name     string
+		most     int
+		up, down bool
+		pings    bool // are answered in there
+		fits     string
+	}{
+		{"1100 up", 1100, true, false, true, "packets of up to 1000 bytes come through"},
+		{"900 both ways", 900, true, true, true, "packets of up to 800 bytes come through"},
+		{"600 down", 600, false, true, true, "packets of up to 420 bytes come through"},
+		{"900 both ways without pings", 900, true, true, false, "with packets of up to 800 bytes now"},
+		{"600 both ways without pings", 600, true, true, false, "with packets of up to 420 bytes now"},
+		{"nothing is lost", 1500, true, true, true, "udp through this tunnel: the answer to a small question came, to a large question came"},
+	} {
+		for _, tr := range []string{"wg", "gool"} {
+			t.Run(c.name+", "+tr, func(t *testing.T) {
+				r := newHandoffRig(t)
+				if c.pings {
+					r.pings = []netip.Addr{netip.MustParseAddr(farIP)}
+				}
+				gool := layersOn(t, r, "gool")
+				drop := func(p []byte) bool { return r.gw.fromOut.Load() > 0 && len(p) > c.most && p[9] == 17 }
+				if c.up {
+					farDrops.Store(&drop)
+				}
+				if c.down {
+					farBack.Store(&drop)
+				}
+				t.Cleanup(func() { farDrops.Store(nil); farBack.Store(nil) })
+				start := time.Now()
+				s, socks := r.start(t, "handshake", func(x *Config) {
+					gool(x)
+					if tr == "wg" {
+						x.Transport, x.Peers, x.InnerPeers, x.Helper.Outer = "wg", x.InnerPeers, nil, []string{r.peer.String()}
+					}
+				})
+				st := waitReady(t, s)
+				took := time.Since(start)
+				if st.Path != "direct" || took > 6*time.Second {
+					t.Fatalf("%v: %+v\n%s", took, st, DrainLog())
+				}
+				t.Logf("ready after %d ms", took.Milliseconds())
+				if got := getFrom(t, socks, innerWeb, long); got != "hello /"+long {
+					t.Fatalf("got %d bytes", len(got))
+				}
+				log := ""
+				for end := time.Now().Add(4 * time.Second); !strings.Contains(log, c.fits) || !strings.Contains(log, "udp through this tunnel"); time.Sleep(20 * time.Millisecond) {
+					if log += DrainLog(); time.Now().After(end) {
+						t.Fatalf("log:\n%s", log)
+					}
+				}
+				if c.most == 1500 && strings.Contains(log, "inner wireguard: packets of up to") {
+					t.Fatalf("smaller for nothing:\n%s", log)
+				}
+			})
+		}
+	}
+}
+
 // The largest packet that is asked about and comes back whole is what counts.
 func TestMeasure(t *testing.T) {
 	addr, key := h3Server(t, farStack(t))

@@ -1,0 +1,11 @@
+[package]
+name = "quichegate"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+quiche = { version = "=0.30.2", features = ["boringssl-boring-crate"] }
+mio = { version = "1", features = ["net", "os-poll"] }
+env_logger = { version = "0.11", default-features = false }
+log = "0.4"

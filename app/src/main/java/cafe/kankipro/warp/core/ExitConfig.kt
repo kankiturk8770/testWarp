@@ -305,7 +305,10 @@ data class ExitLine(
     val cc: String,
     /** helper, handshake, moving while it connects */
     val stage: String = "",
-    /** direct: the config is off, packets go on the user's own line; helper: the config carries them */
+    /**
+     * direct: the config is off, packets go on the user's own line; helper: the config carries them;
+     * both: they go on the user's own line, and the gateway still answers through the config
+     */
     val path: String = "",
     /** under: the protocol runs inside the M-H3 tunnel that took the country */
     val way: String = "",
@@ -323,6 +326,7 @@ data class ExitLine(
     val how: String get() = when (path) {
         "direct" -> if (way == "under") "${place()} · کانفیگ خاموش · داخل \u2066M-H3\u2069 روی خط خودت"
             else "دست‌دادن از ${place()} · کانفیگ خاموش · خط خودت"
+        "both" -> "ارسال از خط خودت · بخشی از جواب‌ها از کانفیگ ${place()}"
         "helper" -> "کل مسیر از کانفیگ ${place()}"
         else -> ""
     }

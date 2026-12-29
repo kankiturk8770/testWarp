@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,6 +54,9 @@ var (
 	errHelper = errors.New("helper failed")
 	// errNoMove: the handshake went well, but the connection did not live on the user's own line
 	errNoMove = errors.New("handoff: the connection did not move to your own line")
+	// errLineMute is the errNoMove of a line on which nothing came back at all, not even a packet of QUIC's
+	// own: it is closed to the gateway, and the next connection there would find the same
+	errLineMute = fmt.Errorf("%w: nothing came back by it", errNoMove)
 	// errBootLost: the first tunnel was gone before the handshake inside it was done
 	errBootLost = errors.New("the first tunnel dropped during the handshake")
 )
@@ -76,18 +78,17 @@ var (
 	bootBudget = 16 * time.Second
 	// the next gateway of the first tunnel starts this long after the last one
 	bootStagger = 900 * time.Millisecond
-	// how long the move may take, and one socket of it
-	moveBudget = 10 * time.Second
-	moveTry    = 1600 * time.Millisecond
-	moveProbe  = 450 * time.Millisecond
-	moveSettle = 2500 * time.Millisecond
-	// a socket is good when a question asked this long after its first answer is answered too, and is given
-	// up when that takes moveSilent longer
-	moveHold   = 300 * time.Millisecond
-	moveSilent = 2200 * time.Millisecond
-	// who answers the DNS questions that prove the move
-	moveDNS = []netip.AddrPort{netip.MustParseAddrPort("1.1.1.1:53"), netip.MustParseAddrPort("1.0.0.1:53")}
 )
+
+// moveShake is how long one gateway has for the handshake through the first tunnel.
+const moveShake = 6 * time.Second
+
+// moveHalves is how many connections of a session are left because the gateway answered the own line by the
+// config; the next one is used as it is.
+const moveHalves = 1
+
+// autoMoves is how many connections mode «auto» tries to move before the config carries it all.
+const autoMoves = 2
 
 // handoffPacket is the QUIC packet size of a handed-over tunnel: a whole 1280-byte packet fits, and
 // so does its own 1378-byte IP packet in the first tunnel (HTTP/2 has no packet size).
@@ -119,8 +120,13 @@ type helperPlan struct {
 	dir  string           // where memory.json is
 	// note tells the session's status what is being done (helper, handshake, moving)
 	note func(stage string)
-	// acc is the account of the first tunnel. nil: the tunnel's own, which seldom goes well: see movedFrom
+	// acc is the account of the first tunnel. nil: the tunnel's own (a team's allows no second one: firstAcc)
 	acc *Account
+	// path tells the status that the way of a moved tunnel is another one after all («direct», «both»)
+	path func(string)
+
+	halves  int  // connections that moved with one direction only
+	noProbe bool // the gateway does not answer probes: the next connection does not wait for that
 
 	mu    sync.Mutex
 	cur   *bootTunnel
@@ -156,7 +162,7 @@ func (s *ownSite) look(ctx context.Context) {
 
 // with is the same helper for one way of a session.
 func (p *helperPlan) with(mode string) *helperPlan {
-	return &helperPlan{h: p.h, mode: mode, boot: p.boot, dir: p.dir, note: p.note, place: p.place, own: p.own}
+	return &helperPlan{h: p.h, mode: mode, boot: p.boot, dir: p.dir, note: p.note, path: p.path, place: p.place, own: p.own}
 }
 
 func newHelperPlan(c *HelperCfg, dir string) (*helperPlan, error) {
@@ -164,7 +170,7 @@ func newHelperPlan(c *HelperCfg, dir string) (*helperPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &helperPlan{h: h, mode: c.Mode, dir: dir, note: func(string) {}, place: new(atomic.Pointer[Trace]), own: &ownSite{done: make(chan struct{})}}
+	p := &helperPlan{h: h, mode: c.Mode, dir: dir, note: func(string) {}, path: func(string) {}, place: new(atomic.Pointer[Trace]), own: &ownSite{done: make(chan struct{})}}
 	switch p.mode {
 	case "":
 		p.mode = helperHandshake
@@ -366,15 +372,10 @@ func (p *helperPlan) openH2(ctx context.Context, acc *Account, o MasqueOpts, fir
 // rememberBoot is off in tests that share a memory file.
 var rememberBoot = ptr(true)
 
-// bootstrap returns the first tunnel, open and running; one that is still up is used again (the next
-// gateway of the same search).
+// bootstrap returns a first tunnel, open and running. It is always a new one: on a phone (0.23.1) every
+// first handshake through one went well, and half of those after a gateway that had failed were never
+// answered.
 func (p *helperPlan) bootstrap(ctx context.Context, acc *Account, o MasqueOpts, first netip.AddrPort) (*bootTunnel, error) {
-	p.mu.Lock()
-	cur := p.cur
-	p.mu.Unlock()
-	if cur != nil && cur.alive() {
-		return cur, nil
-	}
 	p.Release()
 	p.note("helper")
 	addrs, err := accountAddrs(acc)
@@ -464,6 +465,10 @@ func (p *helperPlan) dial(ctx context.Context, acc *Account, peer netip.AddrPort
 		return p.dialWhole(ctx, acc, peer, o)
 	}
 	t, err := p.dialAndMove(ctx, acc, peer, o, wait)
+	for i := 1; i < autoMoves && errors.Is(err, errNoMove) && !errors.Is(err, errLineMute) && p.mode == helperAuto && ctx.Err() == nil; i++ {
+		logf("handoff: %s; once more", shortErr(err))
+		t, err = p.dialAndMove(ctx, acc, peer, o, wait)
+	}
 	if err != nil && errors.Is(err, errNoMove) && p.mode == helperAuto && ctx.Err() == nil {
 		logf("handoff: %s; the config carries the whole tunnel instead", shortErr(err))
 		p.whole = true
@@ -506,12 +511,12 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 		return nil, err
 	}
 	sc := newSwitchConn(peer, u)
-	from := &movedFrom{sc: sc, u: u} // the way through the helper, until the connection has left it for good
+	from := &movedFrom{sc: sc} // the way through the helper, until the connection has left it for good
 	oo := o
 	oo.Helper, oo.ECH, oo.QUICv2, oo.Noize, oo.Frag = nil, false, false, "off", nil
 	oo.PacketSize, oo.Conn = handoffPacket, sc
-	// through the helper every step takes longer, but a gateway that is silent so long stays silent
-	// (and one whose way there is gone cannot answer at all)
+	// through the helper every step takes longer, but a gateway that is silent so long stays silent (on
+	// phones the handshake took two seconds at most, or never came)
 	hctx, hcancel := context.WithCancel(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, func() { from.leave(); hcancel() }) // the goodbye goes by a way that works
 	made := make(chan struct{})
@@ -522,7 +527,7 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 		case <-made:
 		}
 	}()
-	t, err := dialMasqueOnce(hctx, acc, peer, oo, min(wait+3*time.Second, 8*time.Second))
+	t, err := dialMasqueOnce(hctx, acc, peer, oo, min(wait+3*time.Second, moveShake))
 	close(made)
 	if err != nil {
 		stop()
@@ -536,9 +541,9 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 			p.Release()
 			return nil, fmt.Errorf("helper %s: %w (%s)", p.h.Label(), errBootLost, shortErr(err))
 		}
+		p.Release()
 		if b.t == nil && ctx.Err() == nil {
 			logf("helper: no gateway answered UDP through it either: %s", shortErr(err))
-			p.Release()
 			return nil, p.why // the server's own fault: another gateway changes nothing
 		}
 		return nil, err
@@ -547,8 +552,9 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 	t.moved = from
 	p.note("moving")
 	start := time.Now()
-	if err := p.move(ctx, acc, peer, o, t, sc); err != nil {
+	if err := p.move(ctx, acc, peer, o, t); err != nil {
 		t.Close()
+		p.Release()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -557,102 +563,15 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 		}
 		return nil, err
 	}
-	logf("handoff: moved to your own line in %d ms", time.Since(start).Milliseconds())
-	t.path = "direct"
-	if bacc.PrivateKey == acc.PrivateKey {
-		p.settled(t) // one device in both tunnels: they stand in each other's way
-	} else {
-		from.watch()
-	}
-	return t, nil
-}
-
-// movedFrom is the way through the helper that a moved connection still has while the new one is checked.
-//
-// 0.23.0 on a phone: seven of ten moved tunnels answered one small question and then nothing, not even a
-// ping; twice more the gateways took no new handshake for half a minute after that. It went well when the
-// first tunnel belonged to another device than the one that moved, or the device had been quiet for
-// minutes. So, as far as that shows, Cloudflare has one way back to a device: its second tunnel, and one
-// that ended without a goodbye, take the answers away. Hence a device of its own for the first tunnel
-// (Session.firstAcc), which is not let go before whole pages come by the new way, and a goodbye by the old
-// way when they do not.
-type movedFrom struct {
-	sc   *switchConn
-	u    net.PacketConn
-	late atomic.Int64 // packets the gateway sent to the old way after the move
-
-	mu    sync.Mutex
-	state int
-}
-
-const (
-	moveChecked = iota // not yet known to be good
-	moveGood           // the old way is let go
-	moveBack           // gone back to the old way, to say goodbye
-	moveOver
-)
-
-// goodbyeWait is how long the last packet of a tunnel gets to leave through the tunnel under it.
-const goodbyeWait = 80 * time.Millisecond
-
-// watch counts what still comes by the old way.
-func (m *movedFrom) watch() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.state != moveChecked {
-		return
-	}
-	_ = m.u.SetDeadline(time.Time{})
-	go func() {
-		b := make([]byte, 2048)
-		for {
-			if _, _, err := m.u.ReadFrom(b); err != nil {
-				return
-			}
-			m.late.Add(1)
-		}
-	}()
-}
-
-// leave is for a tunnel that ends before its new way was found good: it goes back to the old one, for its
-// goodbye.
-func (m *movedFrom) leave() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.state == moveChecked {
-		m.state = moveBack
-		m.sc.back(m.u)
-	}
-}
-
-// close lets the old way go once a goodbye is through it.
-func (m *movedFrom) close() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.state == moveBack {
-		time.Sleep(goodbyeWait)
-		_ = m.u.Close()
-	}
-	m.state = moveOver
-}
-
-// settled is told that a moved tunnel lives on its new way: nothing of the helper is needed any more.
-func (p *helperPlan) settled(t *masqueTunnel) {
-	m := t.moved
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	first := m.state == moveChecked
-	if first {
-		m.state = moveGood
-		_ = m.u.Close()
-	}
-	m.mu.Unlock()
-	if first {
+	logf("handoff: moved to your own line in %d ms (%s); so far %s by it, %s by the config", time.Since(start).Milliseconds(), from.how, from.own(), &sc.got)
+	if from.half && p.halves < moveHalves {
+		p.halves++
+		t.Close()
 		p.Release()
-		logf("handoff: the config is off")
+		return nil, fmt.Errorf("%w: the gateway goes on by the config", errNoMove)
 	}
+	t.path = "direct"
+	return t, nil
 }
 
 // movedReady checks a tunnel that has just moved to the user's own line with a real request (whole
@@ -722,7 +641,7 @@ func (s *Session) movedReady(ctx context.Context, role string, acc *Account, p *
 		return nil, fmt.Errorf("no answer through the tunnel, before the move or after it: %s", shortErr(err))
 	case err != nil:
 		if t.moved != nil {
-			logf("handoff: since the move %d packets came by your own line, %d by the config", t.moved.sc.got.Load(), t.moved.late.Load())
+			logf("handoff: %s", t.moved.tell())
 		}
 		return nil, p.explainNoMove(ctx, fmt.Errorf("%w: it answers there but carries no traffic (%s)", errNoMove, shortErr(err)))
 	case role == "outer":
@@ -738,7 +657,10 @@ var movedTry = 3500 * time.Millisecond
 
 // fit finds how large a packet the moved tunnel carries and tells everybody inside it.
 func (s *Session) fit(ctx context.Context, role string, t *masqueTunnel, src netip.Addr) int {
-	n := t.measure(ctx, src, moveDNS[0].Addr())
+	n := wholeRoom
+	if t.moved == nil || t.moved.fits < wholeRoom { // the move may have seen it
+		n = t.measure(ctx, src, moveDNS[0].Addr())
+	}
 	switch {
 	case ctx.Err() != nil:
 	case n == 0:
@@ -779,187 +701,6 @@ func lineTrace(ctx context.Context) (*Trace, error) {
 		}
 		return dialTCP(ctx, []netip.AddrPort{ap})
 	}, nil, 3*time.Second)
-}
-
-// move takes the QUIC connection of t from the helper's way to the user's own line. DNS questions
-// go through the tunnel all the while: one answered over a direct socket proves packets pass both
-// ways on it. A socket nothing comes back to is left for another one (another local port: another
-// flow to the filter, and maybe another of Cloudflare's machines).
-func (p *helperPlan) move(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts, t *masqueTunnel, sc *switchConn) error {
-	src, ok := accountV4(acc)
-	if !ok {
-		return errors.New("handoff: the account has no IPv4 address")
-	}
-	// one reader for the whole move; it stops when the move is over, so the tunnel's packets after that are
-	// the pump's
-	var mu sync.Mutex
-	want, over := byte(0), false
-	var first time.Time      // the first answer over the socket being tried
-	var asked [256]time.Time // when each question went out, by its number
-	ended := make(chan error, 1)
-	settled, seen, moved := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
-	tell := func(c chan struct{}) {
-		select {
-		case c <- struct{}{}:
-		default:
-		}
-	}
-	go func() {
-		for {
-			pkt, err := t.ip.ReadPacketZeroCopy(true)
-			if err != nil {
-				ended <- err
-				return
-			}
-			round, n, ok := dnsAnswer(pkt)
-			mu.Lock()
-			switch {
-			case over:
-				mu.Unlock()
-				return
-			case !ok || round != want && round > 0:
-			case round == 0:
-				tell(settled)
-			case first.IsZero():
-				first = time.Now()
-				tell(seen)
-			case asked[n].Sub(first) >= moveHold:
-				over = true
-				mu.Unlock()
-				close(moved)
-				return
-			}
-			mu.Unlock()
-		}
-	}()
-	defer func() { mu.Lock(); over = true; mu.Unlock() }()
-	seq := 0
-	// written beside this loop: a write waits when many packets wait already, and the time must not
-	out := make(chan []byte, 2)
-	defer close(out)
-	go func() {
-		for b := range out {
-			_, _ = t.ip.WritePacket(b)
-		}
-	}()
-	ask := func(round byte, padded bool) {
-		select {
-		case out <- dnsQuestion(src, moveDNS[seq%len(moveDNS)], round, byte(seq), padded):
-			mu.Lock()
-			asked[byte(seq)] = time.Now()
-			mu.Unlock()
-		default:
-		}
-		seq++
-	}
-	// the tunnel works on the helper's way first: the handshake is confirmed, the gateway settled
-	ask(0, false)
-	settle := time.NewTimer(moveSettle)
-	defer settle.Stop()
-	again := time.NewTicker(moveProbe * 2)
-	defer again.Stop()
-wait:
-	for {
-		select {
-		case <-settled:
-			t.carried = true
-			break wait
-		case <-again.C:
-			ask(0, false)
-		case <-settle.C:
-			break wait // no answer to a DNS question is no proof the move would fail
-		case err := <-ended:
-			return fmt.Errorf("handoff: the tunnel closed before the move: %w", explainTLS(err))
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	deadline := time.Now().Add(moveBudget)
-	for try := 0; time.Now().Before(deadline) && try < 200; try++ {
-		mu.Lock()
-		if over {
-			mu.Unlock()
-			return nil
-		}
-		want, first = byte(try+1), time.Time{}
-		select {
-		case <-seen:
-		default:
-		}
-		mu.Unlock()
-		pc, err := listenDirect(false, openerOn(o.Opener, try))
-		if err != nil {
-			return err
-		}
-		junk := NoizeOf(o.Noize)
-		if o.Noize == "auto" && try%2 == 1 {
-			junk = NoizeOf("balanced")
-		}
-		if !junk.before(ctx, pc, net.UDPAddrFromAddrPort(peer), true) {
-			_ = pc.Close()
-			return ctx.Err()
-		}
-		sc.swap(pc)
-		// a large packet first: the gateway may answer an address it does not know with three times
-		// what it got, and its own check of the new address is a full-size packet
-		ask(want, true)
-		end := time.NewTimer(moveTry)
-		tick := time.NewTicker(moveProbe)
-		n, heard := 0, false
-	round:
-		for {
-			select {
-			case <-moved:
-				end.Stop()
-				tick.Stop()
-				return nil
-			case <-seen:
-				// one answer proves little (0.23.0 on a phone): it has to go on
-				heard = true
-				tick.Reset(moveHold / 3)
-				end.Reset(moveHold + moveSilent)
-			case <-tick.C:
-				n++
-				ask(want, n%2 == 0)
-			case <-end.C:
-				if heard {
-					break round
-				}
-				// the gateway talks to this address: the connection is here. That no DNS answer
-				// comes may be a team's rule; the real request made next says what it is worth
-				if n := sc.got.Load(); n >= 3 {
-					tick.Stop()
-					logf("handoff: the gateway answers on the direct socket (%d packets), DNS does not", n)
-					return nil
-				} else if n > 0 && time.Now().Before(deadline) {
-					end.Reset(min(moveTry, time.Until(deadline)))
-					continue
-				}
-				break round
-			case err := <-ended:
-				end.Stop()
-				tick.Stop()
-				return fmt.Errorf("%w: the gateway closed it (%s)", errNoMove, shortErr(err))
-			case <-ctx.Done():
-				end.Stop()
-				tick.Stop()
-				return ctx.Err()
-			}
-		}
-		tick.Stop()
-		if heard {
-			logf("handoff: the direct socket went silent after the first answer (try %d)", try+1)
-		} else {
-			logf("handoff: nothing came back on the direct socket (try %d)", try+1)
-		}
-		p.own.look(ctx) // while the next sockets are tried: nobody waits for it at the end
-	}
-	select {
-	case <-moved: // at the very last moment
-		return nil
-	default:
-		return errNoMove
-	}
 }
 
 // The questions carry their round and number in the DNS id and leave from a port of the stack's
@@ -1025,150 +766,3 @@ func ipv4UDP(src, dst netip.AddrPort, data []byte) []byte {
 	binary.BigEndian.PutUint16(b[26:], c)
 	return b
 }
-
-// switchConn is the socket a handed-over QUIC connection thinks it has: always the same gateway at
-// the other end, while the way there changes from the helper's tunnel to the user's own line. It is
-// deliberately no more than a net.PacketConn, so quic-go asks nothing of a socket underneath.
-type switchConn struct {
-	peer netip.AddrPort
-	addr *net.UDPAddr
-
-	mu       sync.Mutex
-	cur      net.PacketConn
-	own      bool // cur is ours to close (a direct socket)
-	closed   bool
-	deadline time.Time
-
-	got atomic.Uint64 // packets read since the last swap
-}
-
-func newSwitchConn(peer netip.AddrPort, first net.PacketConn) *switchConn {
-	return &switchConn{peer: peer, addr: net.UDPAddrFromAddrPort(peer), cur: first}
-}
-
-func (s *switchConn) now() (net.PacketConn, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cur, s.closed
-}
-
-// swap makes pc the socket from now on. A socket of ours before it is closed; the helper's way is
-// only left (its owner closes it), and the reader blocked on it is woken.
-func (s *switchConn) swap(pc net.PacketConn) {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		_ = pc.Close()
-		return
-	}
-	old, own := s.cur, s.own
-	s.cur, s.own = pc, true
-	if !s.deadline.IsZero() {
-		_ = pc.SetReadDeadline(s.deadline)
-	}
-	s.got.Store(0)
-	s.mu.Unlock()
-	if own {
-		_ = old.Close()
-	} else {
-		_ = old.SetDeadline(time.Unix(1, 0)) // a write that waits there goes on here
-	}
-}
-
-// back makes the helper's way the socket again.
-func (s *switchConn) back(u net.PacketConn) {
-	_ = u.SetDeadline(time.Time{})
-	s.mu.Lock()
-	old, own := s.cur, s.own
-	if s.closed || !own {
-		s.mu.Unlock()
-		return
-	}
-	s.cur, s.own = u, false
-	s.mu.Unlock()
-	_ = old.Close()
-}
-
-func (s *switchConn) ReadFrom(b []byte) (int, net.Addr, error) {
-	for {
-		c, closed := s.now()
-		if closed {
-			return 0, nil, net.ErrClosed
-		}
-		n, from, err := c.ReadFrom(b)
-		if err != nil {
-			if cur, closed := s.now(); !closed && cur != c {
-				continue // moved while waiting on the old one
-			}
-			return 0, nil, err
-		}
-		if u, ok := from.(*net.UDPAddr); !ok || u.Port != int(s.peer.Port()) || !u.IP.Equal(s.addr.IP) {
-			continue
-		}
-		s.mu.Lock()
-		if s.cur == c {
-			s.got.Add(1)
-		}
-		s.mu.Unlock()
-		return n, s.addr, nil
-	}
-}
-
-func (s *switchConn) WriteTo(b []byte, _ net.Addr) (int, error) {
-	for {
-		c, closed := s.now()
-		if closed {
-			return 0, net.ErrClosed
-		}
-		n, err := c.WriteTo(b, s.addr)
-		if err == nil {
-			return n, nil
-		}
-		if cur, closed := s.now(); !closed && cur != c {
-			continue
-		}
-		if errors.Is(err, net.ErrClosed) || errors.Is(err, os.ErrDeadlineExceeded) {
-			return 0, err
-		}
-		// a full buffer or a network that is away for a moment is a lost packet, which QUIC sends
-		// again; an error here would end the whole connection
-		return len(b), nil
-	}
-}
-
-func (s *switchConn) Close() error {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return nil
-	}
-	s.closed = true
-	c, own := s.cur, s.own
-	s.mu.Unlock()
-	if own {
-		return c.Close()
-	}
-	return c.SetDeadline(time.Unix(1, 0))
-}
-
-func (s *switchConn) LocalAddr() net.Addr {
-	c, _ := s.now()
-	return c.LocalAddr()
-}
-
-func (s *switchConn) SetReadDeadline(t time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.deadline = t
-	return s.cur.SetReadDeadline(t)
-}
-
-func (s *switchConn) SetDeadline(t time.Time) error { return s.SetReadDeadline(t) }
-func (s *switchConn) SetWriteDeadline(t time.Time) error {
-	c, _ := s.now()
-	return c.SetWriteDeadline(t)
-}
-
-// quic-go asks for large buffers and logs a warning where it cannot; the sockets have ours.
-func (s *switchConn) SetReadBuffer(int) error  { return nil }
-func (s *switchConn) SetWriteBuffer(int) error { return nil }

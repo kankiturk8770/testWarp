@@ -757,9 +757,9 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 	failRounds := 0
 	shortMoves, movedWell := 0, false // of tunnels handed over to the own line
 	shortLives := 0                   // in a row, of tunnels that dropped soon after they came up
-	enough := 2                       // connections that did not follow to the own line
+	enough := 4                       // connections that did not follow to the own line
 	if s.more {
-		enough = 1 // another way waits
+		enough = 2 // another way waits
 	}
 	wait := time.Duration(s.cfg.PeerWait) * time.Second
 	for ctx.Err() == nil {
@@ -772,8 +772,12 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 		var stop error // an error no other gateway changes
 		noMoves := 0
 		mem := loadMemory(s.cfg.Accounts)
+		tries := len(peers)
+		if o.Helper != nil && o.Helper.mode != helperAll {
+			tries = max(tries, enough) // the same gateway may do better on the next connection
+		}
 	search:
-		for i := 0; i < len(peers) && ctx.Err() == nil; i++ {
+		for i := 0; i < tries && ctx.Err() == nil; i++ {
 			peer = peers[(start+i)%len(peers)]
 			steps := ladder
 			if lv, ok := mem.Levels[levelKey("masque/"+kind, peer.String())]; ok && len(ladder) > 1 {
@@ -804,7 +808,13 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 					}
 					if errors.Is(err, errNoMove) || errors.Is(err, errBootLost) {
 						stop = err
-						if noMoves++; noMoves >= enough {
+						if noMoves++; errors.Is(err, errLineMute) {
+							noMoves++ // one more gateway at most, and never the same again
+							if i+1 >= len(peers) {
+								break search
+							}
+						}
+						if noMoves >= enough {
 							break search
 						}
 					}
@@ -850,7 +860,7 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 					if errors.Is(err, errNoMove) {
 						noMoves++
 						stop = err
-						if o.Helper.mode == helperAuto {
+						if o.Helper.mode == helperAuto && noMoves >= autoMoves {
 							logf("handoff: the config carries the whole tunnel instead")
 							o.Helper.whole = true
 							i-- // the same gateway again, that way
@@ -924,6 +934,9 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 		if o.Helper != nil {
 			s.set(func(x *Status) {
 				x.Path, x.Stage = t.path, ""
+				if t.moved != nil && t.moved.half {
+					x.Path = "both" // until its old way is quiet (linger)
+				}
 				if s.way.name == wayUnder {
 					x.Stage = "inner"
 				}
@@ -1036,6 +1049,15 @@ func pumpMasque(ctx context.Context, dev Device, t *masqueTunnel) error {
 	// a write waits while the network takes nothing: the tunnel ends with ctx, and the write with it
 	defer context.AfterFunc(ctx, t.Close)()
 	errc := make(chan error, 1)
+	if t.early != nil {
+		go func() {
+			select {
+			case p := <-t.early:
+				_ = dev.In(p)
+			case <-ctx.Done():
+			}
+		}()
+	}
 	go func() {
 		for {
 			p, err := t.ip.ReadPacketZeroCopy(true)
@@ -1163,7 +1185,7 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				if up != nil {
 					up(true)
 				}
-				tr, err := s.hopReady(ctx, role)
+				tr, err := s.wgReady(ctx, role, acc, ww)
 				if err != nil {
 					ww.Close()
 					if up != nil {
@@ -1176,7 +1198,8 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 					logf("%swireguard: %s: %s", label, peer, err)
 					if role == "inner" {
 						s.ask.fire()
-						if s.outerRoom.CompareAndSwap(wholeRoom, movedRoom) {
+						if r := s.outerRoom.Load(); r > 0 && smaller(int(r)) < int(r) {
+							s.outerRoom.Store(int32(smaller(int(r))))
 							logf("session: smaller packets from now on: large ones may not come through the outer tunnel")
 						}
 						break // it shook hands: another disguise changes nothing in there
@@ -1444,6 +1467,7 @@ func (s *Session) twoLayers(l layers) error {
 			s.set(func(x *Status) { x.NAT64 = strings.ToUpper(cc) })
 		}
 		inside = true
+		go s.tellLargeUDP(s.ctx, outerStack, moveDNS[0])
 		innerCtx, cancel := context.WithCancel(s.ctx)
 		innerDone := make(chan error, 1)
 		go func() {

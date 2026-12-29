@@ -140,7 +140,7 @@ func startWG(ctx context.Context, acc *Account, peer netip.AddrPort, prof wgProf
 	}
 	bind = newShapeBind(bind, cid, NoizeOf(prof.noize))
 	dt := newDevTun(dev, mtu)
-	dt.room = prof.room
+	dt.room.Store(int32(prof.room))
 	d := device.NewDevice(dt, bind, wgLogger())
 	var b strings.Builder
 	fmt.Fprintf(&b, "private_key=%s\n", hex.EncodeToString(priv))
@@ -235,14 +235,16 @@ func wgLogger() *device.Logger {
 type devTun struct {
 	d      Device
 	mtu    int
-	room   int // see wgProfile.room
+	room   atomic.Int32              // see wgProfile.room
+	sizes  atomic.Pointer[sizeProbe] // when set, asks how large that is
+	extra  chan []byte               // its questions
 	events chan tun.Event
 	closed chan struct{}
 	once   sync.Once
 }
 
 func newDevTun(d Device, mtu int) *devTun {
-	t := &devTun{d: d, mtu: mtu, events: make(chan tun.Event, 1), closed: make(chan struct{})}
+	t := &devTun{d: d, mtu: mtu, events: make(chan tun.Event, 1), closed: make(chan struct{}), extra: make(chan []byte, 16)}
 	t.events <- tun.EventUp
 	return t
 }
@@ -255,8 +257,9 @@ func (t *devTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		if !ok {
 			return 0, os.ErrClosed
 		}
-		if t.room > 0 {
-			if no := tooBig(p.Data, t.room); no != nil {
+		room := int(t.room.Load())
+		if room > 0 {
+			if no := tooBig(p.Data, room); no != nil {
 				p.Free()
 				_ = t.d.In(no)
 				return 0, nil
@@ -264,9 +267,12 @@ func (t *devTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		}
 		sizes[0] = copy(bufs[0][offset:], p.Data)
 		p.Free()
-		if t.room > 0 {
-			clampMSS(bufs[0][offset:offset+sizes[0]], t.room)
+		if room > 0 {
+			clampMSS(bufs[0][offset:offset+sizes[0]], room)
 		}
+		return 1, nil
+	case b := <-t.extra:
+		sizes[0] = copy(bufs[0][offset:], b)
 		return 1, nil
 	case <-t.closed:
 		return 0, os.ErrClosed
@@ -274,15 +280,32 @@ func (t *devTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 }
 
 func (t *devTun) Write(bufs [][]byte, offset int) (int, error) {
+	room, q := int(t.room.Load()), t.sizes.Load()
 	for _, b := range bufs {
 		if len(b) > offset {
-			if t.room > 0 {
-				clampMSS(b[offset:], t.room)
+			if q != nil && q.take(b[offset:]) {
+				continue
+			}
+			if room > 0 {
+				clampMSS(b[offset:], room)
 			}
 			_ = t.d.In(b[offset:])
 		}
 	}
 	return len(bufs), nil
+}
+
+// measure asks how large a packet, of at most room bytes, comes through both ways; 0: nothing answered.
+func (t *devTun) measure(ctx context.Context, src, to netip.Addr, room int) int {
+	q := newSizeProbe(wgSizes(room))
+	t.sizes.Store(q)
+	defer t.sizes.CompareAndSwap(q, nil)
+	return q.run(ctx, src, to, 4, func(b []byte) {
+		select {
+		case t.extra <- b:
+		default:
+		}
+	})
 }
 
 func (t *devTun) MTU() (int, error)        { return t.mtu, nil }

@@ -73,6 +73,13 @@ func (s *Session) runWays(dev Device) error {
 	for i, w := range ways {
 		p, more := base.with(w.mode), i+1 < len(ways)
 		p.note = func(stage string) { s.set(func(x *Status) { x.Stage = stage }) }
+		p.path = func(path string) {
+			s.set(func(x *Status) {
+				if x.Path != "" {
+					x.Path = path
+				}
+			})
+		}
 		s.mu.Lock()
 		s.helper, s.way, s.more = p, w, more
 		s.st.Way, s.st.Path, s.st.Outer = w.name, "", ""
@@ -114,7 +121,9 @@ func (s *Session) runWay(w way, dev Device) error {
 
 // firstAcc is the account of the first tunnel: a personal device none of the session's other tunnels
 // (used) has. With one device in both, the second handshake of a team's ended the first tunnel, and itself
-// with it (0.21.1 on a phone, every time), and a personal one's went silent after the move (movedFrom).
+// with it (0.21.1 on a phone, every time). A personal device was suspected of the same in 0.23.0; 0.23.1, with
+// a device for each tunnel, showed that it was something else (move.go), but one tunnel for each device stays
+// the simplest thing to rely on.
 func (s *Session) firstAcc(used ...string) *Account {
 	for _, f := range []string{personalFirst, personalMasque2, personalMasque} {
 		if slices.Contains(used, f) {

@@ -46,9 +46,9 @@ const (
 func farStack(t *testing.T) *Stack { return webStack(t, farIP) }
 
 // webStack is a stack at ip with a web server on port 80.
-func webStack(t *testing.T, ip string) *Stack {
+func webStack(t *testing.T, ip string, more ...netip.Addr) *Stack {
 	t.Helper()
-	st, err := NewStack([]netip.Addr{netip.MustParseAddr(ip)}, 1280, nil)
+	st, err := NewStack(append([]netip.Addr{netip.MustParseAddr(ip)}, more...), 1280, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,11 +256,36 @@ func serveIP(ip *connectip.Conn, far *Stack, dead *atomic.Bool) {
 	}
 }
 
+// h2Routes is farRoutes for the HTTP/2 gateways.
+var h2Routes sync.Map
+
+// newest gives the packets of far to this tunnel until a newer one comes. One reader for all of them: a
+// reader for each took a packet of the next tunnel along when its own had ended.
+func newest(far *Stack, to func([]byte)) {
+	v, running := h2Routes.LoadOrStore(far, new(atomic.Pointer[func([]byte)]))
+	route := v.(*atomic.Pointer[func([]byte)])
+	route.Store(&to)
+	if running {
+		return
+	}
+	go func() {
+		buf := make([]byte, 2000)
+		for {
+			n, err := far.ReadPacket(buf)
+			if err != nil {
+				return
+			}
+			(*route.Load())(buf[:n])
+		}
+	}()
+}
+
 // deadConns: of each CONNECT-IP session, whether its device lost its way back (sharedWay).
 var deadConns sync.Map
 
-// sharedWay, when of is set, is Cloudflare's habit with a device that has two tunnels, as far as a phone
-// showed it (0.23.0): they share one way back, and the end of either takes it from the other.
+// sharedWay, when of is set, is the strictest a gateway could be with a device that has two tunnels: they
+// share one way back, and the end of either takes it from the other. (Cloudflare was suspected of it in
+// 0.23.0; 0.23.1 on a phone did not bear that out.)
 var sharedWay struct {
 	sync.Mutex
 	of map[string]map[*atomic.Bool]bool
@@ -415,11 +440,17 @@ func h3ServerOn(t *testing.T, udp net.PacketConn, far *Stack) (netip.AddrPort, s
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			var ip *connectip.Conn
-			newTunnel(r.TLS.PeerCertificates, func() { _ = ip.Close() })
-			if ip, err = p.Proxy(w, req); err != nil {
+			var now atomic.Pointer[connectip.Conn]
+			newTunnel(r.TLS.PeerCertificates, func() {
+				if ip := now.Load(); ip != nil {
+					_ = ip.Close()
+				}
+			})
+			ip, err := p.Proxy(w, req)
+			if err != nil {
 				return
 			}
+			now.Store(ip)
 			dead, end := opened(r.TLS.PeerCertificates)
 			defer end()
 			serveIP(ip, far, dead)
@@ -491,34 +522,21 @@ func h2ServerOn(t *testing.T, raw net.Listener, far *Stack) (string, *int) {
 				var mu sync.Mutex
 				ended := false
 				defer func() { mu.Lock(); ended = true; mu.Unlock() }()
-				go func() {
-					buf := make([]byte, 2000)
-					for {
-						n, err := far.ReadPacket(buf)
-						if err != nil {
-							return
-						}
-						if dead.Load() {
-							continue
-						}
-						payload := buf[:n]
-						capsule := quicvarint.Append(nil, 0)
-						capsule = quicvarint.Append(capsule, uint64(len(payload)))
-						mu.Lock()
-						if ended {
-							mu.Unlock()
-							return
-						}
-						_, err = w.Write(append(capsule, payload...))
-						if err == nil {
-							w.(http.Flusher).Flush()
-						}
-						mu.Unlock()
-						if err != nil {
-							return
-						}
+				newest(far, func(payload []byte) {
+					if dead.Load() {
+						return
 					}
-				}()
+					capsule := quicvarint.Append(nil, 0)
+					capsule = quicvarint.Append(capsule, uint64(len(payload)))
+					mu.Lock()
+					defer mu.Unlock()
+					if ended {
+						return
+					}
+					if _, err := w.Write(append(capsule, payload...)); err == nil {
+						w.(http.Flusher).Flush()
+					}
+				})
 				br := bufio.NewReader(r.Body)
 				for {
 					typ, err := quicvarint.Read(br)

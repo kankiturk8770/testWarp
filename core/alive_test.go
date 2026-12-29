@@ -208,7 +208,7 @@ func wakeWG(t *testing.T, forget bool) {
 // layersOn puts the inner gateway of a two-layer tunnel behind the handoff rig's far end.
 func layersOn(t *testing.T, r *handoffRig, transport string) func(*Config) {
 	t.Helper()
-	inner := webStack(t, "10.8.0.1")
+	inner := webStack(t, "10.8.0.1", r.pings...)
 	if transport == "gool" {
 		cpriv, _ := ecdh.X25519().GenerateKey(rand.Reader)
 		spub := wgServerOn(t, r.far, 2408, inner, cpriv.PublicKey().Bytes(), "10.8.0.2")

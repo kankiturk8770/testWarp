@@ -222,7 +222,11 @@ class WarpService : VpnService() {
             Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
                 egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime(), exit = it.exit?.copy(stage = "", path = st.path, way = st.way)) }
             if (c.exitOn) {
-                val how = if (st.path == "direct") "directly on the own line, the config is off" else "through the config"
+                val how = when (st.path) {
+                    "direct" -> "directly on the own line; the config goes off once nothing comes by it any more"
+                    "both" -> "on the own line, and part of the answers come through the config"
+                    else -> "through the config"
+                }
                 Engine.note("own country: packets go $how" + if (st.way == "under") "; $actual runs inside an M-H3 tunnel (${st.outer})" else "")
             }
             if (st.nat64.isNotBlank()) Engine.note("nat64: exit in ${st.nat64}")
