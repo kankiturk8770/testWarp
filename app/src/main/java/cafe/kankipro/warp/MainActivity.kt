@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
                             ZeroTrust.join(applicationContext, link.raw)
                         }, onCancel = {
                             pendingLink = null
-                            Engine.note("zero trust: joining team ${link.team} was cancelled")
+                            Engine.note("zero trust: joining the team was cancelled")
                         })
                     }
                 }

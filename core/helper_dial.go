@@ -100,7 +100,19 @@ func (l *helperLink) dial(ctx context.Context, addr string) (net.Conn, error) {
 		return nil, err
 	}
 	_ = raw.SetDeadline(time.Time{})
-	return c, nil
+	return &overConn{Conn: c, raw: raw}, nil
+}
+
+// overConn is the last layer on a connection to the helper. Its close says goodbye layer by layer,
+// but not for longer than closeGrace: then the TCP connection under them all is cut.
+type overConn struct {
+	net.Conn
+	raw net.Conn
+}
+
+func (c *overConn) Close() error {
+	defer time.AfterFunc(closeGrace, func() { _ = c.raw.SetDeadline(time.Unix(1, 0)); _ = c.raw.Close() }).Stop()
+	return c.Conn.Close()
 }
 
 // keep remembers c so Close can end it.
@@ -137,9 +149,11 @@ func (l *helperLink) Close() {
 		all = append(all, c)
 	}
 	l.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, c := range all {
-		_ = c.Close()
+		wg.Go(func() { _ = c.Close() })
 	}
+	wg.Wait()
 	if l.wg != nil {
 		l.wg.Close()
 	}

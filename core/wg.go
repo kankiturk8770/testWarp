@@ -115,6 +115,7 @@ func (a *AWG) uapi(b *strings.Builder) error {
 
 type wgTunnel struct {
 	dev  *device.Device
+	peer *device.Peer
 	tun  *devTun
 	name string
 }
@@ -156,7 +157,7 @@ func startWG(ctx context.Context, acc *Account, peer netip.AddrPort, prof wgProf
 		d.Close()
 		return nil, err
 	}
-	w := &wgTunnel{dev: d, tun: dt, name: prof.name}
+	w := &wgTunnel{dev: d, peer: d.LookupPeer(device.NoisePublicKey(peerKey)), tun: dt, name: prof.name}
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
 		if handshaked(d) {
@@ -171,37 +172,48 @@ func startWG(ctx context.Context, acc *Account, peer netip.AddrPort, prof wgProf
 	return nil, fmt.Errorf("no handshake answer from %s (%s)", peer, prof.name)
 }
 
-func handshaked(d *device.Device) bool {
-	s, err := d.IpcGet()
-	if err != nil {
-		return false
+func handshaked(d *device.Device) bool { return !handshakeAt(d).IsZero() }
+
+// ping makes a new handshake and waits for its answer. WireGuard's own timers stop while the phone
+// sleeps: it would go on with keys the gateway has thrown away.
+func (w *wgTunnel) ping(ctx context.Context) error {
+	last := handshakeAt(w.dev)
+	if w.peer == nil || time.Since(last) < device.RekeyTimeout {
+		return nil // just now
 	}
-	for _, line := range strings.Split(s, "\n") {
-		if v, ok := strings.CutPrefix(line, "last_handshake_time_sec="); ok {
-			n, _ := strconv.ParseInt(v, 10, 64)
-			return n > 0
-		}
-	}
-	return false
+	return signOfLife(ctx, func() { _ = w.peer.SendHandshakeInitiation(false) },
+		func() bool { return handshakeAt(w.dev).After(last) })
 }
 
 // lastHandshake is how long ago the tunnel's last handshake was (a dead gateway stops
 // answering the rekey every two minutes).
 func lastHandshake(d *device.Device) time.Duration {
-	s, err := d.IpcGet()
-	if err != nil {
+	at := handshakeAt(d)
+	if at.IsZero() {
 		return time.Hour
 	}
+	return time.Since(at)
+}
+
+// handshakeAt is when the last handshake was (zero: never).
+func handshakeAt(d *device.Device) time.Time {
+	s, err := d.IpcGet()
+	if err != nil {
+		return time.Time{}
+	}
+	var sec, nsec int64
 	for _, line := range strings.Split(s, "\n") {
 		if v, ok := strings.CutPrefix(line, "last_handshake_time_sec="); ok {
-			n, _ := strconv.ParseInt(v, 10, 64)
-			if n == 0 {
-				return time.Hour
-			}
-			return time.Since(time.Unix(n, 0))
+			sec, _ = strconv.ParseInt(v, 10, 64)
+		}
+		if v, ok := strings.CutPrefix(line, "last_handshake_time_nsec="); ok {
+			nsec, _ = strconv.ParseInt(v, 10, 64)
 		}
 	}
-	return time.Hour
+	if sec == 0 {
+		return time.Time{}
+	}
+	return time.Unix(sec, nsec)
 }
 
 func wgLogger() *device.Logger {

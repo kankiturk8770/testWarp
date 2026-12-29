@@ -106,10 +106,10 @@ class WarpService : VpnService() {
         try {
             if (!Kanki.available()) fail(Err.CORE_NOT_LOADED, "core not loaded: ${cafe.kankipro.warp.core.Native.kankiError ?: "unknown"}")
             if (options.zRoute) {
-                val team = ZeroTrust.team(this)?.takeIf { Kanki.account(this, ZeroTrust.wgName(it)) != null }
+                ZeroTrust.team(this)?.takeIf { Kanki.account(this, ZeroTrust.wgName(it)) != null }
                     ?: fail(Err.Z_NOT_ACTIVE, "Z-Core is on but no Zero Trust team is active on this phone")
                 if (Kanki.protoOf(options) != Proto.WG && ZeroTrust.masqueFile(this) == null)
-                    fail(Err.Z_MASQUE_NO_CERT, "Z-Core over M-H3: team $team has no MASQUE certificate (team-$team-masque.json)")
+                    fail(Err.Z_MASQUE_NO_CERT, "Z-Core over M-H3: the team has no MASQUE certificate (team-<team>-masque.json)")
             }
             if (options.exitOn) {
                 val c = ExitConfigs.store(this).byId(options.exitId)

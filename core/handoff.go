@@ -73,6 +73,7 @@ var (
 	moveBudget = 10 * time.Second
 	moveTry    = 1600 * time.Millisecond
 	moveProbe  = 450 * time.Millisecond
+	moveSettle = 2500 * time.Millisecond
 	// who answers the DNS questions that prove the move
 	moveDNS = []netip.AddrPort{netip.MustParseAddrPort("1.1.1.1:53"), netip.MustParseAddrPort("1.0.0.1:53")}
 )
@@ -400,7 +401,8 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 	oo := o
 	oo.Helper, oo.ECH, oo.QUICv2, oo.Noize, oo.Frag = nil, false, false, "off", nil
 	oo.PacketSize, oo.Conn = handoffPacket, sc
-	t, err := dialMasqueOnce(ctx, acc, peer, oo, wait+3*time.Second)
+	// through the helper every step takes longer, but a gateway that is silent so long stays silent
+	t, err := dialMasqueOnce(ctx, acc, peer, oo, min(wait+3*time.Second, 8*time.Second))
 	if err != nil {
 		sc.Close()
 		if !b.alive() {
@@ -413,6 +415,9 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 	start := time.Now()
 	if err := p.move(ctx, acc, peer, o, t, sc); err != nil {
 		t.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if errors.Is(err, errNoMove) {
 			err = p.explainNoMove(ctx, err)
 		}
@@ -423,6 +428,59 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 	t.path = "direct"
 	return t, nil
 }
+
+// movedRoom is the largest packet a tunnel is sure to carry when only QUIC's smallest packets (1200
+// bytes, which every path takes) come through on the way it moved to.
+const movedRoom = 1150
+
+// movedReady checks a tunnel that has just moved to the user's own line with a real request (whole
+// packets both ways, not only the small ones that proved the move). When only small packets pass, TCP
+// inside is told so and the tunnel is used all the same. A tunnel that carries nothing is errNoMove,
+// or the gateway's own fault when it carried nothing before the move either.
+//
+// 0.21.0 on a phone: the move was proven by one small answer, the outer tunnel of MiM counted as up,
+// and its inner hop then asked every gateway for 40 seconds without an answer.
+func (s *Session) movedReady(ctx context.Context, role string, p *helperPlan, t *masqueTunnel) (*Trace, error) {
+	if !*s.cfg.Verify {
+		return nil, nil
+	}
+	st, urls := s.stack, s.cfg.VerifyURLs
+	if role == "outer" {
+		st, urls = s.outerStack, nil // the user's own check page is for the exit, one tunnel further
+		s.outerRoom.Store(0)
+	}
+	check := func() (*Trace, error) {
+		cctx, cancel := context.WithTimeout(ctx, movedTry)
+		defer cancel()
+		return traceVia(cctx, st.DialContext, urls, movedTry*2/3)
+	}
+	tr, err := check()
+	if err != nil && t.carried && ctx.Err() == nil {
+		t.room.Store(movedRoom)
+		if tr, err = check(); err == nil {
+			logf("handoff: only packets of up to %d bytes come through on your own line; TCP is told so", movedRoom)
+			if role == "outer" {
+				s.outerRoom.Store(movedRoom)
+			}
+		}
+	}
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case err != nil && !t.carried:
+		return nil, fmt.Errorf("no answer through the tunnel, before the move or after it: %s", shortErr(err))
+	case err != nil:
+		return nil, p.explainNoMove(ctx, fmt.Errorf("%w: it answers there but carries no traffic (%s)", errNoMove, shortErr(err)))
+	case role == "outer":
+		return nil, nil
+	case !s.cfg.Exit.ok(tr):
+		return tr, fmt.Errorf("%w: %s %s", errExit, tr.Colo, tr.Loc)
+	}
+	return tr, nil
+}
+
+// movedTry is how long one check of a moved tunnel may take.
+var movedTry = 4500 * time.Millisecond
 
 // explainNoMove adds which Cloudflare sites the two ways reach, when both are known.
 func (p *helperPlan) explainNoMove(ctx context.Context, err error) error {
@@ -453,17 +511,8 @@ func lineTrace(ctx context.Context) (*Trace, error) {
 // ways on it. A socket nothing comes back to is left for another one (another local port: another
 // flow to the filter, and maybe another of Cloudflare's machines).
 func (p *helperPlan) move(ctx context.Context, acc *Account, peer netip.AddrPort, o MasqueOpts, t *masqueTunnel, sc *switchConn) error {
-	addrs, err := accountAddrs(acc)
-	if err != nil {
-		return err
-	}
-	var src netip.Addr
-	for _, a := range addrs {
-		if a.Is4() {
-			src = a
-		}
-	}
-	if !src.IsValid() {
+	src, ok := accountV4(acc)
+	if !ok {
 		return errors.New("handoff: the account has no IPv4 address")
 	}
 	// one reader for the whole move; it stops at the first answer over a direct socket, so the
@@ -500,13 +549,24 @@ func (p *helperPlan) move(ctx context.Context, acc *Account, peer netip.AddrPort
 		}
 	}()
 	seq := 0
+	// written beside this loop: a write waits when many packets wait already, and the time must not
+	out := make(chan []byte, 2)
+	defer close(out)
+	go func() {
+		for b := range out {
+			_, _ = t.ip.WritePacket(b)
+		}
+	}()
 	ask := func(round byte, padded bool) {
-		_, _ = t.ip.WritePacket(dnsQuestion(src, moveDNS[seq%len(moveDNS)], round, byte(seq), padded))
+		select {
+		case out <- dnsQuestion(src, moveDNS[seq%len(moveDNS)], round, byte(seq), padded):
+		default:
+		}
 		seq++
 	}
 	// the tunnel works on the helper's way first: the handshake is confirmed, the gateway settled
 	ask(0, false)
-	settle := time.NewTimer(3 * time.Second)
+	settle := time.NewTimer(moveSettle)
 	defer settle.Stop()
 	again := time.NewTicker(moveProbe * 2)
 	defer again.Stop()
@@ -514,6 +574,7 @@ wait:
 	for {
 		select {
 		case <-settled:
+			t.carried = true
 			break wait
 		case <-again.C:
 			ask(0, false)
@@ -564,9 +625,14 @@ wait:
 				n++
 				ask(want, n%2 == 0)
 			case <-end.C:
-				if sc.got.Load() > 0 && time.Now().Before(deadline) {
-					// packets do come back here: give this socket the rest of the time
-					end.Reset(time.Until(deadline))
+				// the gateway talks to this address: the connection is here. That no DNS answer
+				// comes may be a team's rule; the real request made next says what it is worth
+				if n := sc.got.Load(); n >= 3 {
+					tick.Stop()
+					logf("handoff: the gateway answers on the direct socket (%d packets), DNS does not", n)
+					return nil
+				} else if n > 0 && time.Now().Before(deadline) {
+					end.Reset(min(moveTry, time.Until(deadline)))
 					continue
 				}
 				break round
@@ -707,7 +773,7 @@ func (s *switchConn) swap(pc net.PacketConn) {
 	if own {
 		_ = old.Close()
 	} else {
-		_ = old.SetReadDeadline(time.Unix(1, 0))
+		_ = old.SetDeadline(time.Unix(1, 0)) // a write that waits there goes on here
 	}
 }
 
@@ -770,7 +836,7 @@ func (s *switchConn) Close() error {
 	if own {
 		return c.Close()
 	}
-	return c.SetReadDeadline(time.Unix(1, 0))
+	return c.SetDeadline(time.Unix(1, 0))
 }
 
 func (s *switchConn) LocalAddr() net.Addr {
@@ -785,8 +851,11 @@ func (s *switchConn) SetReadDeadline(t time.Time) error {
 	return s.cur.SetReadDeadline(t)
 }
 
-func (s *switchConn) SetDeadline(t time.Time) error    { return s.SetReadDeadline(t) }
-func (s *switchConn) SetWriteDeadline(time.Time) error { return nil }
+func (s *switchConn) SetDeadline(t time.Time) error { return s.SetReadDeadline(t) }
+func (s *switchConn) SetWriteDeadline(t time.Time) error {
+	c, _ := s.now()
+	return c.SetWriteDeadline(t)
+}
 
 // quic-go asks for large buffers and logs a warning where it cannot; the sockets have ours.
 func (s *switchConn) SetReadBuffer(int) error  { return nil }

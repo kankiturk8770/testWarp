@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	connectip "github.com/Diniboy1123/connect-ip-go"
@@ -71,17 +73,37 @@ type masqueTunnel struct {
 	maxPkt int
 	stop   chan struct{}
 	once   sync.Once
+	end    context.CancelFunc // ends the tunnel's request
 	// with a helper: the gateway and kind it really uses (when not the ones asked for), and
 	// whether packets go «direct» or through the «helper»
 	peer         netip.AddrPort
 	detail, path string
+	// carried: it answered a question while the helper still carried it (handoff.go)
+	carried bool
+	// cut ends the network connection under the tunnel at once, with no goodbye
+	cut func()
+	// ping asks the gateway itself (nothing behind it) for a sign of life
+	ping func(ctx context.Context) error
+	// room, when set, is the largest IP packet that comes through; TCP inside is told so
+	room atomic.Int32
 }
+
+// closeGrace is how long a goodbye may take before the connection under it is cut: closing never
+// waits for a network that is gone.
+const closeGrace = 300 * time.Millisecond
 
 func (t *masqueTunnel) Close() {
 	t.once.Do(t.closeNow)
 }
 
 func (t *masqueTunnel) closeNow() {
+	if t.cut != nil {
+		defer time.AfterFunc(closeGrace, t.cut).Stop()
+	}
+	// the request ends first: closing its body would wait for the writes before it
+	if t.end != nil {
+		t.end()
+	}
 	if t.ip != nil {
 		_ = t.ip.Close()
 	}
@@ -232,6 +254,8 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		pc = u
 	}
 	t.close = append(t.close, func() { _ = pc.Close() })
+	// a write that waits (a full buffer of the tunnel under it) ends too
+	t.cut = func() { _ = pc.SetWriteDeadline(time.Unix(1, 0)); _ = pc.Close() }
 	raddr := net.UDPAddrFromAddrPort(peer)
 	junk := NoizeOf(o.Noize)
 	if oc, ok := pc.(*openerConn); ok {
@@ -266,6 +290,8 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		qc.DisablePathMTUDiscovery = true
 	case o.PacketSize > 0:
 		qc.InitialPacketSize = o.PacketSize
+		// a connection that will move must not learn a packet size on the way it leaves
+		qc.DisablePathMTUDiscovery = o.Conn != nil
 	default:
 		if id, parrot := o.Print.helloID(); parrot && id.Client == "Chrome" {
 			qc.InitialPacketSize = chromeInitial
@@ -307,23 +333,35 @@ func dialMasqueH3(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 	hc := h3.NewClientConn(qconn)
 	// the request stream lives as long as the tunnel: only its answer is timed
 	ip, _, err := timedRequest(ctx, t, time.Until(deadline), func(rctx context.Context) (*connectip.Conn, *http.Response, error) {
+		// reading the answer knows no context, and neither does a packet that waits to go out: the
+		// connection ends with the request (0.21.0: a gateway that took the handshake and never
+		// answered the request held the session, and its port, for ever)
+		context.AfterFunc(rctx, func() { _ = qconn.CloseWithError(0, "") })
 		return connectip.Dial(rctx, hc, uritemplate.MustNew(masqueURI), masqueProto, http.Header{"User-Agent": {""}}, true)
 	})
 	if err != nil {
 		return nil, err
 	}
 	t.ip = ip
+	if p := pingPacket(acc); p != nil {
+		t.ping = func(ctx context.Context) error {
+			had := qconn.ConnectionStats().PacketsReceived
+			// beside this one: a packet waits when many wait already
+			return signOfLife(ctx, func() { b := bytes.Clone(p); go func() { _, _ = ip.WritePacket(b) }() },
+				func() bool { return qconn.ConnectionStats().PacketsReceived > had })
+		}
+	}
 	junk.afterAndEvery(pc, raddr, true, t.stop)
 	return t, nil
 }
 
 // timedRequest sends the CONNECT-IP request on a context of the session's (ctx) that t's close
-// cancels, and gives its answer wait: a request that answers after wait is a timeout too. On any
-// failure t is closed.
+// cancels, and gives its answer wait: a request that answers after wait is a timeout too. do must end
+// when its context does. On any failure t is closed.
 func timedRequest(ctx context.Context, t *masqueTunnel, wait time.Duration,
 	do func(rctx context.Context) (*connectip.Conn, *http.Response, error)) (*connectip.Conn, *http.Response, error) {
 	rctx, rcancel := context.WithCancel(ctx)
-	t.close = append(t.close, rcancel)
+	t.end = rcancel
 	if wait <= 0 {
 		wait = time.Millisecond
 	}
@@ -335,9 +373,15 @@ func timedRequest(ctx context.Context, t *masqueTunnel, wait time.Duration,
 		err = context.DeadlineExceeded
 	}
 	if err != nil {
+		late := rctx.Err() != nil && rsp == nil
 		t.Close()
-		if rsp != nil && rsp.StatusCode == http.StatusBadRequest {
+		switch {
+		case rsp != nil && rsp.StatusCode == http.StatusBadRequest:
 			return nil, nil, errBadRequest
+		case late && ctx.Err() != nil:
+			return nil, nil, ctx.Err()
+		case late:
+			return nil, nil, context.DeadlineExceeded // not how the connection was ended for it
 		}
 		return nil, nil, explainTLS(err)
 	}
@@ -371,6 +415,7 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 	// coalescer (it joins the tunnel's small frames later on; under the fragmenter it would
 	// join the ClientHello's pieces back together). The coalescer is closed on every failure,
 	// so its goroutine never waits forever.
+	var wire net.Conn // the TCP connection of the last handshake
 	handshake := func(hctx context.Context, echList []byte) (net.Conn, string, error) {
 		var raw net.Conn
 		var err error
@@ -392,6 +437,7 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 			_ = cc.Close()
 			return nil, "", err
 		}
+		wire = raw
 		return tc, alpn, nil
 	}
 	var echList []byte
@@ -422,6 +468,7 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		return nil, fmt.Errorf("gateway did not speak HTTP/2 (alpn %q)", alpn)
 	}
 	t.close = append(t.close, func() { _ = tc.Close() })
+	t.cut = func() { _ = wire.SetDeadline(time.Unix(1, 0)); _ = wire.Close() }
 	idle := o.Keepalive
 	if idle <= 0 {
 		idle = 20 * time.Second
@@ -433,6 +480,7 @@ func dialMasqueH2(ctx context.Context, acc *Account, peer netip.AddrPort, o Masq
 		return nil, err
 	}
 	t.close = append(t.close, func() { _ = cc.Close() })
+	t.ping = cc.Ping
 	hdr := http.Header{
 		"User-Agent":       {""},
 		"Cf-Connect-Proto": {masqueProto},

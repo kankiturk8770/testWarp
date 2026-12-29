@@ -48,6 +48,7 @@ type twoWay struct {
 	stun    atomic.Int64
 	first   atomic.Int64 // the first byte + 1 of the first packet on the own line
 	block   atomic.Bool  // the own line loses everything
+	max     atomic.Int64 // the own line loses larger packets than this, both ways (0: none)
 }
 
 func newTwoWay(in, out net.PacketConn) *twoWay {
@@ -61,7 +62,7 @@ func newTwoWay(in, out net.PacketConn) *twoWay {
 					return
 				}
 				if c == out {
-					if w.block.Load() {
+					if m := w.max.Load(); w.block.Load() || (m > 0 && n > int(m)) {
 						continue
 					}
 					w.fromOut.Add(1)
@@ -94,7 +95,7 @@ func (w *twoWay) WriteTo(b []byte, to net.Addr) (int, error) {
 	if u := to.(*net.UDPAddr); u.IP.String() == bootNear {
 		return w.in.WriteTo(b, to)
 	}
-	if w.block.Load() {
+	if m := w.max.Load(); w.block.Load() || (m > 0 && len(b) > int(m)) {
 		return len(b), nil
 	}
 	return w.out.WriteTo(b, to)

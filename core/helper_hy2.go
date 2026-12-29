@@ -127,6 +127,8 @@ func (c *hy2Client) dial(ctx context.Context, addr string) (net.Conn, error) {
 	if dl, ok := ctx.Deadline(); ok {
 		_ = s.SetDeadline(dl)
 	}
+	// a caller that gives up ends the wait at once
+	defer context.AfterFunc(ctx, func() { _ = s.SetDeadline(time.Unix(1, 0)) })()
 	if _, err := s.Write(b); err != nil {
 		_ = s.Close()
 		return nil, err

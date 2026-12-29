@@ -67,7 +67,8 @@ func serveWeb(t *testing.T, st *Stack, ip string) {
 	}
 	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/cdn-cgi/trace" {
-			fmt.Fprintf(w, "fl=1\nip=%s\ncolo=TST\nloc=XX\nwarp=on\n", strings.Split(r.RemoteAddr, ":")[0])
+			// as long as the TLS answer that comes before Cloudflare's real page: whole packets
+			fmt.Fprintf(w, "fl=1\nip=%s\ncolo=TST\nloc=XX\nwarp=on\npad=%s\n", strings.Split(r.RemoteAddr, ":")[0], strings.Repeat("p", 4000))
 			return
 		}
 		fmt.Fprintf(w, "hello %s", r.URL.Path)
@@ -239,9 +240,15 @@ func serveIP(ip *connectip.Conn, far *Stack) {
 		if err != nil {
 			return
 		}
+		if drop := farDrops.Load(); drop != nil && (*drop)(p) {
+			continue
+		}
 		_ = far.WritePacket(p)
 	}
 }
+
+// farDrops, when set, says which packets the HTTP/3 gateways take and never deliver.
+var farDrops atomic.Pointer[func(p []byte) bool]
 
 // oneCert, when set, is the certificate every test gateway shows (Cloudflare's all have one key).
 var oneCert *struct {
@@ -339,11 +346,17 @@ func wgServerBind(t *testing.T, on conn.Bind, port uint16, far *Stack, clientPub
 // h2Server answers the gateway's HTTP/2 form: CONNECT with cf-connect-proto, each packet a
 // DATAGRAM capsule (type 0) in the bodies, the bare IP packet without a context id.
 func h2Server(t *testing.T, far *Stack) (netip.AddrPort, string, *int) {
-	cert, pemKey := serverCert(t)
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2"}, ClientAuth: tls.RequireAnyClientCert})
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	key, conns := h2ServerOn(t, raw, far)
+	return raw.Addr().(*net.TCPAddr).AddrPort(), key, conns
+}
+
+func h2ServerOn(t *testing.T, raw net.Listener, far *Stack) (string, *int) {
+	cert, pemKey := serverCert(t)
+	ln := tls.NewListener(raw, &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{"h2"}, ClientAuth: tls.RequireAnyClientCert})
 	conns := new(int)
 	h2s := &http2.Server{}
 	go func() {
@@ -414,7 +427,7 @@ func h2Server(t *testing.T, far *Stack) (netip.AddrPort, string, *int) {
 		}
 	}()
 	t.Cleanup(func() { ln.Close() })
-	return ln.Addr().(*net.TCPAddr).AddrPort(), pemKey, conns
+	return pemKey, conns
 }
 
 func TestMasqueH3EndToEnd(t *testing.T) {

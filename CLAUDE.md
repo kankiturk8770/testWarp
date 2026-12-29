@@ -40,12 +40,22 @@
 | `kanki {… "helper":{"mode":…,"config":"***"}}` | «کشور دلخواه» روشن است | `core/handoff.go` |
 | `own country: packets go directly…` | انتقال گرفت، کانفیگ خاموش است | — |
 | `ERR HANDOFF_FAILED` | خط کاربر به مرکز دیگری می‌رسد یا UDP بسته است | «خودکار»/«کل مسیر»؛ `move` در `handoff.go` |
+| `… 1819 … address already in use` | جلسه‌ی قبلی هسته تمام نشده (0.21.1 درستش کرد) | چه چیزی `Session.free` را نگه داشته؛ `stuck_test.go` |
+| `handoff: only packets of up to 1150 bytes…` | خط مستقیم بسته‌ی بزرگ را نمی‌برد؛ MSS کوچک شد | طبیعی است؛ کند بود ← «کل مسیر» |
+| `it answers there but carries no traffic (… the config's X, yours Y)` | انتقال گرفت ولی ترافیک نه | مرکز X و Y؛ `movedReady` در `handoff.go` |
+| `… is silent after the phone slept; again` | گوشی خوابیده بود، همان دروازه دوباره وصل می‌شود | طبیعی؛ `alive.go` |
 | `ERR HELPER_FAILED` / `HELPER_NO_CLOUDFLARE` | سرور کانفیگ جواب نداد / به WARP راه ندارد | `helper_dial.go` / کانفیگ Worker است |
 چیزهای مشکوک برای چک: پینگ گیمر حالا از راه پورت SOCKS هسته اندازه گرفته می‌شود (نه DNS)؛ اگر عدد عجیب بود ← `Probe.traceOnce`.
 تنظیمات تازه‌ای که شاید اتصال را خراب کنند (اول خاموش کن): پروکسی بیرونی، کشور خروج، «همین پوشش برای ساخت اکانت»، DoH.
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-29 — نسخه‌ی 0.21.1 (برنچ `claude/ecstatic-albattani-s611fk`): گزارش گوشی 0.21.0 (ترکیه، وای‌فای).
+  **روی گوشی تأیید شد:** M-H2، M-H3، AWG، WG، MiM، Z-Core، Gool با NAT64 US (خروج ORD)، و انتقال «کشور دلخواه» با vless+reality سوئد در ۶۸۸ms (با این‌که کانفیگ ARN و خط IST بود).
+  **سه خرابی و رفع:** ۱) `connect-ip-go` در خواندن جواب CONNECT به ctx توجه نمی‌کند ← جلسه‌ی گیرکرده و پورت 1819 اشغال ← `context.AfterFunc(rctx, CloseWithError)`، `masqueTunnel.cut`/`closeGrace`، `Session.free`.
+  ۲) انتقال با یک DNS کوچک قبول می‌شد ← `movedReady` (HTTPS با بسته‌ی کامل، بعد `room` ۱۱۵۰، بعد `errNoMove`)؛ علت دقیق روی گوشی (بسته‌ی بزرگ یا مرگ مسیر) **هنوز معلوم نیست**، گزارش بعدی می‌گوید.
+  ۳) خواب گوشی: ساعت Go در خواب می‌ایستد ← `alive.go` (`sleptSoFar` = BOOTTIME − MONOTONIC، `pulse`، `ping` هر تونل)، `Session.ask` از هاپ داخلی به بیرونی.
+  **قانون:** هر انتظار تازه در هسته باید با ctx تمام شود (`stuck_test.go`)؛ `ip.WritePacket` بسته را عوض می‌کند (TTL)، پس هر بار کپی بده.
 - 2026-12-28 — نسخه‌ی 0.21.0 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.20.1): خواسته‌ی صاحب پروژه: قابلیت‌های Aether 2.5.0، و `--handshake-via` **بی Psiphon** با کانفیگ خود کاربر برای هر کشور.
   Go: `helper*.go` (`ParseHelper`؛ پروتکل‌ها از روی توضیح عمومی نوشته شد، نه از Xray/sing-box)، `handoff.go` (`helperPlan`: H2 داخل کانفیگ ← دست‌دادن QUIC ← `move` به سوکت مستقیم)، `helper_check.go` (`kanki_helper`، در `bridge.c` اختیاری)،
   `opener.go` (STUN)، `flow.go` (چرخش SNI، حافظه در `memory.json` `flows`)، `nat64.go` (Gool)، `ScanReq.enough`، `innerWait`. `Status`: `stage`، `path` (`direct`/`helper`)، `helper_colo`، `nat64`.

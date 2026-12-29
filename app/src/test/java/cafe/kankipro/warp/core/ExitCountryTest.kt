@@ -152,6 +152,10 @@ class ExitCountryTest {
         val logged = Kanki.forLog(j.put("proxy", "socks5://u:pass@h:1")).toString()
         for (secret in listOf("secret-id", "tr.example", "pass")) assertFalse(secret, secret in logged)
         assertTrue("handshake" in logged)
+        // nor the name of the user's Zero Trust team
+        assertEquals("""kanki {"masque_account":"team-***-masque.json","wg_account":"team-***.json"}""",
+            Engine.hideTeam("""kanki {"masque_account":"team-some-place-masque.json","wg_account":"team-some-place.json"}"""))
+        assertEquals("team-***.json masque.json", Engine.hideTeam("team-masque-place.json masque.json"))
         // all the way inside the config is HTTP/2, and so are its lists
         val all = o.copy(exitMode = ExitMode.ALL)
         assertTrue(Kanki.config(ctx, all, -1, peers).getBoolean("h2"))

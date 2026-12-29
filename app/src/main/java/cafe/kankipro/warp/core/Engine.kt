@@ -113,9 +113,15 @@ object Engine {
     }
 
     private fun append(lines: List<String>) {
-        _log.update { (it + lines).takeLast(500) }
-        CrashLog.write(lines)
+        val shown = lines.map(::hideTeam)
+        _log.update { (it + shown).takeLast(500) }
+        CrashLog.write(shown)
     }
+
+    /** [line] without the name of the user's Zero Trust team, which stands in its accounts' file names (pure, tested). */
+    fun hideTeam(line: String): String = TEAM_FILE.replace(line, "team-***$1")
+
+    private val TEAM_FILE = Regex("""team-(?:masque-)?[A-Za-z0-9][A-Za-z0-9_-]*?(-masque)?(?=\.(?:json|toml))""")
 
     /** Lines read back from disk (the run before ended with a crash): shown, not written again. */
     internal fun replay(lines: List<String>) {

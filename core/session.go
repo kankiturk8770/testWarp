@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	connectip "github.com/Diniboy1123/connect-ip-go"
@@ -135,6 +136,10 @@ type Session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
+	free   chan struct{} // closed when the ports are let go
+
+	// slept: the phone was asleep; ask: the inner hop has no answers, is the outer one alive?
+	slept, ask pulse
 
 	mu sync.Mutex
 	st Status
@@ -146,6 +151,10 @@ type Session struct {
 	httpx net.Listener
 	// what the outer hop of gool / mim is, for the status line
 	outerDetail string
+	// the outer hop's own end of its tunnel, and the largest packet that comes through it when that
+	// is less than usual (0: usual)
+	outerStack *Stack
+	outerRoom  atomic.Int32
 	// the user's own server that chooses the exit's country, or nil
 	helper *helperPlan
 	// the NAT64 gateway Gool's inner tunnel goes through (set before each start of it), or none
@@ -179,6 +188,7 @@ func (s *Session) Status() Status {
 // Stop ends the session and waits (a little) for it to let go of everything.
 func (s *Session) Stop() {
 	s.cancel()
+	<-s.free // the ports: at once
 	select {
 	case <-s.done:
 	case <-time.After(4 * time.Second):
@@ -310,7 +320,7 @@ func Start(raw []byte) (*Session, error) {
 	// how this session reaches the internet travels with its context (never a global another
 	// caller could change under it)
 	ctx, cancel := context.WithCancel(WithNet(context.Background(), Outbound{Proxy: cfg.Proxy, IP: cfg.IP}, apiO))
-	s := &Session{cfg: cfg, ctx: ctx, cancel: cancel, done: make(chan struct{}), helper: helper}
+	s := &Session{cfg: cfg, ctx: ctx, cancel: cancel, done: make(chan struct{}), free: make(chan struct{}), helper: helper}
 	if helper != nil {
 		helper.note = func(stage string) { s.set(func(x *Status) { x.Stage = stage }) }
 		logf("session: the exit's country comes from the user's config (%s, mode %s)", helper.h.Label(), helper.mode)
@@ -362,17 +372,24 @@ func Start(raw []byte) (*Session, error) {
 	}
 	logf("session: %s%s, tunnel %s / %s, mtu %d, ip %s%s", cfg.Transport, map[bool]string{true: " over HTTP/2", false: ""}[cfg.H2 && cfg.Transport != "wg" && cfg.Transport != "wiw"], acc.V4, acc.V6, cfg.MTU,
 		map[bool]string{true: cfg.IP, false: "both"}[cfg.IP != ""], map[bool]string{true: ", upstream proxy", false: ""}[cfg.Proxy != ""])
-	go func() {
-		defer close(s.done)
-		// whatever ends the session (a failure too) lets go of everything hung on its context
-		defer s.cancel()
-		err := s.run(dev, st)
+	// what the next session needs is let go the moment this one is told to end, and never waits for
+	// its tunnels: the ports first, then the TUN
+	let := func() {
 		if s.socks != nil {
 			_ = s.socks.Close()
 		}
 		if s.httpx != nil {
 			_ = s.httpx.Close()
 		}
+	}
+	context.AfterFunc(ctx, func() { let(); close(s.free); _ = dev.Close() })
+	go s.noticeSleep(sleptSoFar)
+	go func() {
+		defer close(s.done)
+		// whatever ends the session (a failure too) lets go of everything hung on its context
+		defer s.cancel()
+		err := s.run(dev, st)
+		let()
 		_ = dev.Close()
 		s.set(func(x *Status) {
 			if err != nil && ctx.Err() == nil {
@@ -579,15 +596,50 @@ func (s *Session) hopReady(ctx context.Context, role string) (*Trace, error) {
 	return t, nil
 }
 
+// kick ends a hop: why, and whether its gateway is still a good one to try first.
+type kick struct {
+	why  string
+	same bool
+}
+
 // watch makes a real request through the tunnel every Health seconds; two misses in a row,
-// or an exit somewhere not allowed, end the hop (kick) so the next gateway is tried while
-// the phone's VPN stays on.
-func (s *Session) watch(ctx context.Context, role string, kick func(reason string)) {
-	if role == "outer" || !*s.cfg.Verify || s.cfg.Health < 0 {
-		return
+// or an exit somewhere not allowed, end the hop (end) so the next gateway is tried while
+// the phone's VPN stays on. The gateway itself is asked for a sign of life (ping) as soon as the
+// phone wakes up, and an outer hop's whenever its inner hop gets no answers.
+func (s *Session) watch(ctx context.Context, role string, ping func(context.Context) error, end func(kick)) {
+	slept := s.slept.C()
+	var ask <-chan struct{}
+	if role == "outer" {
+		ask = s.ask.C()
 	}
+	var tick <-chan time.Time
+	every := time.Duration(s.cfg.Health) * time.Second
+	if role != "outer" && *s.cfg.Verify && s.cfg.Health >= 0 {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		tick = t.C
+	}
+	upAt := time.Now()
 	misses := 0
-	for waitCtx(ctx, time.Duration(s.cfg.Health)*time.Second) {
+	for {
+		why := ""
+		select {
+		case <-ctx.Done():
+			return
+		case <-slept:
+			slept, why = s.slept.C(), "is silent after the phone slept"
+		case <-ask:
+			ask, why = s.ask.C(), "is silent"
+		case <-tick:
+		}
+		if why != "" {
+			if !alive(ctx, ping) {
+				// a gateway that worked for a while is where to go back to
+				end(kick{why, time.Since(upAt) > flowShort})
+				return
+			}
+			continue
+		}
 		t, err := traceVia(ctx, s.stack.DialContext, s.cfg.VerifyURLs, time.Duration(s.cfg.VerifyWait)*time.Second)
 		if ctx.Err() != nil {
 			return
@@ -595,8 +647,11 @@ func (s *Session) watch(ctx context.Context, role string, kick func(reason strin
 		if err != nil {
 			misses++
 			logf("%shealth: no answer (%d): %s", rolePrefix(role), misses, shortErr(err))
+			if role == "inner" {
+				s.ask.fire()
+			}
 			if misses >= 2 {
-				kick("stopped answering")
+				end(kick{why: "stopped answering"})
 				return
 			}
 			continue
@@ -604,7 +659,7 @@ func (s *Session) watch(ctx context.Context, role string, kick func(reason strin
 		misses = 0
 		s.noteTrace(t)
 		if !s.cfg.Exit.ok(t) {
-			kick(fmt.Sprintf("exit moved to %s %s", t.Colo, t.Loc))
+			end(kick{why: fmt.Sprintf("exit moved to %s %s", t.Colo, t.Loc)})
 			return
 		}
 	}
@@ -646,6 +701,7 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 	connected := false
 	start := 0
 	failRounds := 0
+	shortMoves, movedWell := 0, false // of tunnels handed over to the own line
 	wait := time.Duration(s.cfg.PeerWait) * time.Second
 	for ctx.Err() == nil {
 		var t *masqueTunnel
@@ -674,6 +730,12 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 				logf("%smasque %s: trying %s%s", label, kind, peer, levelNote(lv, len(steps)))
 				tt, err := dialMasque(ctx, acc, peer, oo, w)
 				if err != nil {
+					if ctx.Err() != nil {
+						break search
+					}
+					if role == "inner" {
+						s.ask.fire() // or is it the tunnel under it?
+					}
 					errs.add(peer, err)
 					logf("%smasque %s: %s: %s", label, kind, peer, shortErr(err))
 					if errors.Is(err, errNoMove) {
@@ -694,23 +756,53 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 				tctx, tcancel := context.WithCancel(ctx)
 				done := make(chan error, 1)
 				go func() { done <- pumpMasque(tctx, dev, tt) }()
-				if up != nil {
+				// a tunnel that moved is told of once it is checked: what fits it decides how the
+				// inner one is made
+				told := up != nil && tt.path != "direct"
+				if told {
 					up(true)
 				}
-				tr, err := s.hopReady(ctx, role)
+				var tr *Trace
+				if tt.path == "direct" {
+					tr, err = s.movedReady(ctx, role, o.Helper, tt)
+				} else {
+					tr, err = s.hopReady(ctx, role)
+				}
 				if err != nil {
 					tcancel()
 					<-done
 					tt.Close()
-					if up != nil {
+					if told {
 						up(false)
+					}
+					if ctx.Err() != nil {
+						break search
+					}
+					if role == "inner" {
+						s.ask.fire()
 					}
 					errs.add(peer, err)
 					logf("%smasque %s: %s: %s", label, kind, peer, err)
+					if errors.Is(err, errNoMove) {
+						noMoves++
+						stop = err
+						if o.Helper.mode == helperAuto {
+							logf("handoff: the config carries the whole tunnel instead")
+							o.Helper.whole = true
+							i-- // the same gateway again, that way
+							break
+						}
+						if noMoves != 1 {
+							break search
+						}
+					}
 					if errors.Is(err, errExit) {
 						break
 					}
 					continue
+				}
+				if up != nil && !told {
+					up(true)
 				}
 				t, level, trace = tt, lv, tr
 				start = (start + i) % len(peers)
@@ -767,10 +859,10 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 		}
 		s.tunnelUp(role, shown, detail, level, trace)
 		upAt := time.Now()
-		kicked := make(chan string, 1)
+		kicked := make(chan kick, 1)
 		wctx, wcancel := context.WithCancel(ctx)
-		go s.watch(wctx, role, func(r string) {
-			kicked <- r
+		go s.watch(wctx, role, t.ping, func(k kick) {
+			kicked <- k
 			live.cancel()
 		})
 		err := <-live.done
@@ -784,14 +876,29 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 			return nil
 		}
 		select {
-		case r := <-kicked:
-			logf("%smasque %s: %s %s; next gateway", label, kind, peer, r)
-			start++
+		case k := <-kicked:
+			logf("%smasque %s: %s %s; %s", label, kind, peer, k.why, map[bool]string{true: "again", false: "next gateway"}[k.same])
+			if !k.same {
+				start++
+			}
 		default:
 			logf("%smasque %s: tunnel via %s dropped: %s", label, kind, peer, shortErr(errOr(err, "closed")))
 		}
-		if time.Since(upAt) < flowShort {
+		short := time.Since(upAt) < flowShort
+		if short {
 			flow.lost()
+		}
+		if t.path == "direct" {
+			if !short {
+				shortMoves, movedWell = 0, true
+			} else if shortMoves++; shortMoves >= 2 {
+				if o.Helper.mode == helperAuto {
+					logf("handoff: tunnels that moved do not live; the config carries the whole tunnel instead")
+					o.Helper.whole = true
+				} else if !movedWell {
+					return fmt.Errorf("%w: it went silent soon after, twice", errNoMove)
+				}
+			}
 		}
 		if role != "outer" {
 			s.set(func(x *Status) { x.State = "reconnecting" })
@@ -845,6 +952,8 @@ func errOr(err error, s string) error {
 
 // pumpMasque moves packets both ways until the session or the tunnel ends.
 func pumpMasque(ctx context.Context, dev Device, t *masqueTunnel) error {
+	// a write waits while the network takes nothing: the tunnel ends with ctx, and the write with it
+	defer context.AfterFunc(ctx, t.Close)()
 	errc := make(chan error, 1)
 	go func() {
 		for {
@@ -852,6 +961,9 @@ func pumpMasque(ctx context.Context, dev Device, t *masqueTunnel) error {
 			if err != nil {
 				errc <- err
 				return
+			}
+			if r := t.room.Load(); r > 0 {
+				clampMSS(p, int(r))
 			}
 			_ = dev.In(p)
 		}
@@ -863,6 +975,9 @@ func pumpMasque(ctx context.Context, dev Device, t *masqueTunnel) error {
 		case err := <-errc:
 			return err
 		case p := <-dev.Out():
+			if r := t.room.Load(); r > 0 {
+				clampMSS(p.Data, int(r))
+			}
 			icmp, err := t.ip.WritePacketBuffer(*p.Buf, headroom, len(p.Data))
 			p.Free()
 			if err != nil {
@@ -892,8 +1007,13 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 		// nobody looks inside another tunnel: no disguise there, one attempt per gateway
 		profiles = []wgProfile{{name: "plain"}}
 	}
-	if s.nat64.IsValid() && role == "inner" {
-		profiles[0].room = nat64Room
+	if role == "inner" {
+		if s.nat64.IsValid() {
+			profiles[0].room = nat64Room
+		}
+		if r := int(s.outerRoom.Load()); r > 0 {
+			profiles[0].room = r - 60 // an IPv4, a UDP and WireGuard's own header
+		}
 	}
 	connected := false
 	start := 0
@@ -927,6 +1047,12 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				}
 				ww, err := startWG(ctx, acc, to, prof, dev, bind, s.cfg.MTU, s.cfg.Keepalive, s.innerWait(wait, role, connected, failRounds), s.cfg.StampClientID)
 				if err != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
+					if role == "inner" {
+						s.ask.fire() // or is it the tunnel under it?
+					}
 					errs.add(peer, err)
 					logf("%swireguard: %s", label, shortErr(err))
 					continue
@@ -939,6 +1065,12 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 					ww.Close()
 					if up != nil {
 						up(false)
+					}
+					if ctx.Err() != nil {
+						return nil
+					}
+					if role == "inner" {
+						s.ask.fire()
 					}
 					errs.add(peer, err)
 					logf("%swireguard: %s: %s", label, peer, err)
@@ -982,17 +1114,18 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 			})
 		}
 		s.tunnelUp(role, peer, detail, w.name, trace)
-		kicked := make(chan string, 1)
+		kicked := make(chan kick, 1)
 		wctx, wcancel := context.WithCancel(ctx)
-		go s.watch(wctx, role, func(r string) {
+		go s.watch(wctx, role, w.ping, func(k kick) {
 			select {
-			case kicked <- r:
+			case kicked <- k:
 			default:
 			}
 		})
-		// WireGuard rekeys every two minutes; three minutes without a fresh handshake means
-		// the gateway is gone.
-		reason := ""
+		// WireGuard rekeys every two minutes; three minutes without a fresh handshake, and no
+		// answer to one asked for now (a phone that slept has an old one too), means the gateway
+		// is gone.
+		var reason kick
 	live:
 		for ctx.Err() == nil {
 			select {
@@ -1003,9 +1136,14 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				break live
 			case <-time.After(5 * time.Second):
 			}
-			if lastHandshake(w.dev) > 180*time.Second {
-				reason = "stopped answering"
-				break
+			if lastHandshake(w.dev) > wgStale {
+				if role == "inner" {
+					s.ask.fire()
+				}
+				if !alive(ctx, w.ping) {
+					reason = kick{why: "stopped answering"}
+					break
+				}
 			}
 		}
 		wcancel()
@@ -1016,14 +1154,19 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 		if ctx.Err() != nil {
 			return nil
 		}
-		logf("%swireguard: %s %s; next gateway", label, peer, reason)
-		start++
+		logf("%swireguard: %s %s; %s", label, peer, reason.why, map[bool]string{true: "again", false: "next gateway"}[reason.same])
+		if !reason.same {
+			start++
+		}
 		if role != "outer" {
 			s.set(func(x *Status) { x.State = "reconnecting" })
 		}
 	}
 	return nil
 }
+
+// wgStale: a handshake older than this has no keys left.
+var wgStale = 180 * time.Second
 
 // orderProfiles puts the remembered profile first.
 func orderProfiles(ps []wgProfile, first string) []wgProfile {
@@ -1070,6 +1213,7 @@ func (s *Session) twoLayers() error {
 	}
 	outerDev := newStackDevice(outerStack)
 	defer outerDev.Close()
+	s.outerStack = outerStack
 	// the outer hop lives on a context of its own: whatever way this function returns (the inner
 	// hop failing included), the outer tunnel ends with it and never keeps running unseen
 	outerCtx, outerCancel := context.WithCancel(s.ctx)
@@ -1120,16 +1264,16 @@ func (s *Session) twoLayers() error {
 		case <-time.After(4 * time.Second):
 		}
 	}()
+	outerUp := false
 	for {
 		// wait for the outer tunnel
-		select {
-		case <-s.ctx.Done():
-			return nil
-		case err := <-outerErr:
-			return err
-		case b := <-upCh:
-			if !b {
-				continue
+		for !outerUp {
+			select {
+			case <-s.ctx.Done():
+				return nil
+			case err := <-outerErr:
+				return err
+			case outerUp = <-upCh:
 			}
 		}
 		if s.cfg.NAT64 != "" {
@@ -1171,6 +1315,8 @@ func (s *Session) twoLayers() error {
 				// the inner hop is HTTP/3 (QUIC over the outer tunnel's UDP): no TCP inside TCP
 				// nobody looks inside the outer tunnel: no QUIC v2 there (it cost half of each try)
 				io := MasqueOpts{SNI: s.cfg.SNI, Print: s.cfg.TLS, Keepalive: time.Duration(s.cfg.Keepalive) * time.Second, Via: outerStack}
+				// unless QUIC's 1200-byte packets do not fit the outer tunnel: TCP takes any size
+				io.H2 = s.outerRoom.Load() > 0
 				innerDone <- s.keepMasque(innerCtx, acc, s.withMemory(peerList(s.ctx, s.cfg.InnerPeers, acc, 443), true), io, s.dev, "inner", nil)
 			}
 		}()
@@ -1185,6 +1331,8 @@ func (s *Session) twoLayers() error {
 				return err
 			}
 		case b := <-upCh:
+			// up again already (a drop this loop did not see) counts as up, not as news to wait for
+			outerUp = b
 			if !b {
 				logf("session: outer tunnel dropped; inner restarts with it")
 				s.set(func(x *Status) { x.State = "reconnecting" })
