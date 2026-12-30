@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
@@ -471,7 +472,8 @@ class ShotsTest {
     private fun notTaken(): ConnState {
         val o = Options(transport = Transport.AMNEZIA, exitId = "x-1")
         val why = cafe.kankipro.warp.core.Why("other_site", tried = 2, shook = 2, gateway = "188.114.97.3:4500", shakeMs = 155, configMs = 240, configUdp = true,
-            configSite = "ARN", lineSite = "FRA", moves = 4, sent = 135, id = true, backMs = 113, lineMs = 42)
+            configSite = "ARN", lineSite = "FRA", moves = 4, sent = 135, withId = true, backMs = 113, lineMs = 42,
+            sites = listOf("188.114.97" to "ARN/FRA", "162.159.192" to "LHR/FRA", "8.47.69" to "ARN/MXP", "188.114.99" to "CPH/", "8.35.211" to "/VIE").map { (n, s) -> cafe.kankipro.warp.core.Why.Site(n, s.substringBefore("/"), s.substringAfter("/")) })
         val err = cafe.kankipro.warp.core.Err("HANDOFF_FAILED", "AmneziaWG, peers 188.114.97.3:4500,162.159.192.7:2408: handoff: the connection did not move to your own line: WireGuard works only through the config here", why)
         return ConnState(phase = Phase.ERROR, proven = 2, transport = o.transport, error = err.short, errCode = err.code, errScope = cafe.kankipro.warp.core.ErrScope.of(o),
             exit = cafe.kankipro.warp.core.ExitLine("SE"), cause = cafe.kankipro.warp.core.Cause.of(err, o, "SE", "vless+reality"))
@@ -479,12 +481,23 @@ class ShotsTest {
 
     @Test fun exitError() {
         shot("9t-exit-error", notTaken(), options = Options(transport = Transport.AMNEZIA, exitId = "x-1"))
-        rule.onNodeWithText("قبول نکرد", substring = true).assertExists()
+        rule.onNodeWithText("به هم نمی‌رسند", substring = true).assertExists()
     }
 
     @Test fun causeSheet() {
-        shot("9w-cause", notTaken(), options = Options(transport = Transport.AMNEZIA, exitId = "x-1")) { rule.onNodeWithText("قبول نکرد", substring = true).performClick() }
+        shot("9w-cause", notTaken(), options = Options(transport = Transport.AMNEZIA, exitId = "x-1")) { rule.onNodeWithText("به هم نمی‌رسند", substring = true).performClick() }
         for (x in listOf("چرا وصل نشد", "آن‌چه اندازه گرفته شد", "چه کار می‌شود کرد", "کپی علت")) rule.onNodeWithText(x).assertExists()
         rule.onNodeWithText("135 بسته رفت", substring = true).assertExists()
+    }
+
+    /** Which Cloudflare site each address range leads to, both ways. */
+    @Test fun causeSites() {
+        shot("9x-cause-sites", notTaken(), options = Options(transport = Transport.AMNEZIA, exitId = "x-1")) {
+            rule.onNodeWithText("به هم نمی‌رسند", substring = true).performClick()
+            rule.mainClock.advanceTimeBy(900)
+            rule.waitForIdle()
+            repeat(2) { rule.onRoot().performTouchInput { swipeUp(startY = bottom * 0.8f, endY = bottom * 0.25f, durationMillis = 200) }; rule.mainClock.advanceTimeBy(900) }
+        }
+        rule.onNodeWithText(ltr("188.114.99")).assertIsDisplayed()
     }
 }

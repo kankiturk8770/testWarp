@@ -1,5 +1,6 @@
 package cafe.kankipro.warp.core
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** What our core measured about a connection that did not come up (core/why.go; the same words). */
@@ -14,23 +15,32 @@ data class Why(
      *  Cloudflare sites the config and the phone's own line reach. */
     val configMs: Int = 0, val configUdp: Boolean? = null, val configSite: String = "", val lineSite: String = "",
     /** Leaving the config: how often it was tried, packets sent by the own line, what came by it (and how much
-     *  of that was large), what still came by the config, and whether the device's id was tried too. */
-    val moves: Int = 0, val sent: Int = 0, val own: Int = 0, val ownLarge: Int = 0, val via: Int = 0, val id: Boolean = false,
+     *  of that was large), what still came by the config, and whether the device's id was in every packet
+     *  (false: the gateway answers no handshake that has it; null: the account has none). */
+    val moves: Int = 0, val sent: Int = 0, val own: Int = 0, val ownLarge: Int = 0, val via: Int = 0, val withId: Boolean? = null,
     /** The same tunnel, back on the config: how long a real request took (0: not known). */
     val backMs: Int = 0,
     /** A WireGuard handshake of the own line's with the same gateway: its time, -1 no answer, 0 not asked. */
     val lineMs: Int = 0,
     /** What the config's server said, without its address. */
     val said: String = "",
+    /** The Cloudflare sites by address range, once they were looked up, and where both ways meet, if it was tried there. */
+    val sites: List<Site> = emptyList(), val met: String = "",
 ) {
+    /** What one address range ([net], without its last number) leads to, by the config and by the own line; empty: no answer. */
+    data class Site(val net: String, val config: String, val line: String)
+
     companion object {
         fun of(j: JSONObject?): Why? = j?.let {
             Why(it.optString("cause"), it.optString("hop", "main"), it.optInt("tried"), it.optInt("shook"), it.optString("gateway"), it.optInt("shake_ms"),
                 it.optInt("config_ms"), when (it.optString("config_udp")) { "yes" -> true; "no" -> false; else -> null },
                 it.optString("config_site"), it.optString("line_site"),
-                it.optInt("moves"), it.optInt("sent"), it.optInt("own"), it.optInt("own_large"), it.optInt("via"), it.optBoolean("id"),
-                it.optInt("back_ms"), it.optInt("line_ms"), it.optString("said"))
+                it.optInt("moves"), it.optInt("sent"), it.optInt("own"), it.optInt("own_large"), it.optInt("via"), when (it.optString("with_id")) { "yes" -> true; "no" -> false; else -> null },
+                it.optInt("back_ms"), it.optInt("line_ms"), it.optString("said"), sites(it.optJSONArray("sites")), it.optString("met"))
         }
+
+        private fun sites(a: JSONArray?): List<Site> = (0 until (a?.length() ?: 0)).mapNotNull { a!!.optJSONObject(it) }
+            .map { Site(it.optString("net").removeSuffix(".0/24"), it.optString("config"), it.optString("line")) }
     }
 }
 
@@ -40,11 +50,13 @@ data class Check(val ok: Boolean?, val text: String)
 /**
  * «چرا وصل نشد» (0.23.4): no protocol gives its place to another one; what does not connect says exactly why.
  * [short] is the line under «وصل نشد», [story] the same in full, [checks] what was measured in the order it
- * happened, [tips] what can be done, [raw] the core's own words. Pure, tested.
+ * happened, [tips] what can be done, [raw] the core's own words, [sites] which Cloudflare site each address range
+ * leads to. Pure, tested.
  */
-data class Cause(val short: String, val story: String, val checks: List<Check>, val tips: List<String>, val raw: String) {
+data class Cause(val short: String, val story: String, val checks: List<Check>, val tips: List<String>, val raw: String, val sites: List<Why.Site> = emptyList()) {
     /** For the log. */
-    fun lines(): List<String> = listOf("علت: $short") + (listOf(story).filter { it != short }) + checks.map { (when (it.ok) { true -> "✓ "; false -> "✗ "; null -> "• " }) + it.text }
+    fun lines(): List<String> = listOf("علت: $short") + (listOf(story).filter { it != short }) + checks.map { (when (it.ok) { true -> "✓ "; false -> "✗ "; null -> "• " }) + it.text } +
+        (if (sites.isEmpty()) emptyList() else listOf("• مرکز هر بازه (کانفیگ / خط خودت): " + sites.joinToString("، ") { l("${it.net} ${it.config.ifEmpty { "-" }}/${it.line.ifEmpty { "-" }}") }))
 
     /** For the clipboard. */
     fun text(title: String): String = (listOf(title) + lines() + tips.map { "← $it" } + raw).joinToString("\n")
@@ -55,7 +67,7 @@ data class Cause(val short: String, val story: String, val checks: List<Check>, 
             val w = err.why ?: Why("")
             val told = Teller(w, o, cc, kind)
             val (short, story) = told.main() ?: (Err.hint(err.code) ?: "هسته خطای «${l(err.code)}» داد").let { it to it }
-            return Cause(short, story, told.checks(), told.tips(err.code), Engine.hideTeam("${err.short} · ${err.detail}").take(420))
+            return Cause(short, story, told.checks(), told.tips(err.code), Engine.hideTeam("${err.short} · ${err.detail}").take(420), w.sites)
         }
 
         /** A Latin piece inside Persian text, in its own direction. */
@@ -78,6 +90,9 @@ data class Cause(val short: String, val story: String, val checks: List<Check>, 
         fun l(s: String) = "\u2066$s\u2069"
         fun ms(n: Int) = l("$n ms")
 
+        /** The sites one way reaches, each once: «ARN, LHR». */
+        fun reached(of: (Why.Site) -> String): String = w.sites.map(of).filter { it.isNotEmpty() }.distinct().joinToString(", ").ifEmpty { "-" }.let(::l)
+
         /** «FRA (فرانکفورت)». */
         fun city(colo: String): String = when {
             colo.isBlank() -> "؟"
@@ -93,10 +108,15 @@ data class Cause(val short: String, val story: String, val checks: List<Check>, 
                 "کانفیگ نوع ${l(kind.ifBlank { "http" })} راهی برای ${l("UDP")} ندارد و $me جز ${l("UDP")} راهی ندارد؛ پس دست‌دادن از داخل آن اصلاً ممکن نیست."
             "udp_dropped" -> "سرور کانفیگ ${l("UDP")} رد نمی‌کند و $me فقط ${l("UDP")} است" to
                 "کانفیگ باز شد، ولی یک سؤال کوچک ${l("UDP")} که از داخلش فرستادیم هیچ جوابی نگرفت. $me جز ${l("UDP")} راهی ندارد و بسته‌هایش همان‌جا گم می‌شود."
-            "other_site" -> "کلادفلر نشستی را که در ${l(w.configSite)} ساخته شد از خط خودت (${l(w.lineSite)}) قبول نکرد" to
-                notTaken() + " محتمل‌ترین دلیل: کلید این نشست در مرکز $far ساخته شده و خط تو به $near می‌رسد که آن را نمی‌شناسد."
+            "other_site" -> if (w.sites.size > 1) "کانفیگ و خط خودت در هیچ مرکز کلادفلر به هم نمی‌رسند" to
+                notTaken() + " تا جایی که اندازه گرفته شده، نشست ${l("WireGuard")} فقط در همان مرکزی زنده است که ساخته شده. ${w.sites.size} بازه‌ی آی‌پی از هر دو راه امتحان شد: " +
+                "کانفیگ به ${reached { it.config }} می‌رسد و خط خودت به ${reached { it.line }}؛ هیچ بازه‌ای هر دو را به یک مرکز نمی‌برد."
+            else "کلادفلر نشستی را که در ${l(w.configSite)} ساخته شد از خط خودت (${l(w.lineSite)}) قبول نکرد" to
+                notTaken() + " محتمل‌ترین دلیل: کلید این نشست در مرکز $far ساخته شده و خط تو به $near می‌رسد که آن را نمی‌شناسد." +
+                if (w.sites.size == 1) " دروازه‌های این اتصال همه در یک بازه‌ی آی‌پی‌اند، پس مرکز دیگری برای امتحان نبود." else ""
             "same_site" -> "کلادفلر این نشست را از خط خودت قبول نکرد، با این‌که هر دو راه به ${l(w.lineSite)} می‌رسند" to
-                notTaken() + " هر دو راه به $near می‌رسند، پس تفاوت مرکز هم دلیلش نیست."
+                notTaken() + " هر دو راه به $near می‌رسند، پس تفاوت مرکز دلیلش نیست." +
+                if (w.withId == false) " دروازه به دست‌دادنی که شناسه‌ی دستگاه دارد جواب نمی‌دهد و بی آن شناسه، کلادفلر احتمالاً بسته‌های خط خودت را به سرور دیگری از همان مرکز می‌دهد." else ""
             "not_taken" -> "کلادفلر نشستی را که از کانفیگ ساخته شد از خط خودت قبول نکرد" to notTaken()
             "line_deaf" -> "خط خودت از دروازه‌ی ${l("WireGuard")} هیچ جوابی نمی‌گیرد؛ شبکه‌ات آن را می‌بندد" to
                 "$me از کانفیگ دست داد، ولی بسته‌های خط خودت بی‌جواب ماند. بعد خط خودت تنها با همان دروازه دست داد و آن هم جواب نگرفت. " +
@@ -162,11 +182,13 @@ data class Cause(val short: String, val story: String, val checks: List<Check>, 
             if (w.moves > 0) {
                 add(Check(false, "روی خط خودت: ${w.sent} بسته رفت، ${w.own} برگشت" + (if (w.own > 0) " (${w.ownLarge} بزرگ)" else "") + if (w.moves > 1) " · ${w.moves} بار" else ""))
                 if (w.via > 0) add(Check(null, "${w.via} بسته هنوز از راه کانفیگ آمد"))
-                if (w.id) add(Check(false, "با شناسه‌ی دستگاه (${l("client_id")}) داخل بسته‌ها هم امتحان شد: بی‌جواب"))
+                if (w.withId == true) add(Check(null, "شناسه‌ی دستگاه (${l("client_id")}) از خود دست‌دادن داخل همه‌ی بسته‌ها بود"))
+                if (w.withId == false) add(Check(false, "دروازه به دست‌دادن با شناسه‌ی دستگاه (${l("client_id")}) جواب نداد؛ بی آن امتحان شد"))
             }
             if (w.lineMs > 0) add(Check(true, "دست‌دادن جدای خط خودت با همان دروازه: ${ms(w.lineMs)}"))
             if (w.lineMs < 0) add(Check(false, "دست‌دادن جدای خط خودت با همان دروازه: بی‌جواب"))
-            if (w.configSite.isNotBlank() || w.lineSite.isNotBlank()) add(Check(null, "مرکز کلادفلر: کانفیگ $far · خط خودت $near"))
+            if (w.met.isNotBlank()) add(Check(true, "مرکز مشترک هر دو راه: ${city(w.met)}؛ آن‌جا هم امتحان شد"))
+            else if (w.configSite.isNotBlank() || w.lineSite.isNotBlank()) add(Check(null, "مرکز کلادفلر: کانفیگ $far · خط خودت $near"))
         }
 
         /** What can be done, never «another protocol». */
@@ -177,7 +199,7 @@ data class Cause(val short: String, val story: String, val checks: List<Check>, 
                 "tcp" -> add(keep)
                 "udp_kind" -> add("برای $me کانفیگی بگذار که ${l("UDP")} دارد: ${l("vless, vmess, trojan, ss, hysteria2, wireguard, socks5")}")
                 "udp_dropped" -> add("روی سرور کانفیگ ${l("UDP")} را باز کن (فایروال یا گزینه‌ی ${l("udp")} آن)، یا کانفیگ دیگری بگذار.")
-                "other_site" -> { add("کانفیگی که سرورش به مرکز خط خودت (${l(w.lineSite)}) برسد شانس بیشتری دارد؛ «تست» کنار هر کانفیگ مرکزش را نشان می‌دهد."); add(keep) }
+                "other_site" -> { add("کانفیگی که سرورش به مرکز خط خودت (${if (w.sites.size > 1) reached { it.line } else l(w.lineSite)}) برسد شانس بیشتری دارد؛ «تست» کنار هر کانفیگ مرکزش را نشان می‌دهد."); add(keep) }
                 "same_site", "not_taken" -> { add("کانفیگ دیگری امتحان کن."); add(keep) }
                 "line_deaf", "line_mute" -> { add(nets); add(keep) }
                 "small_only", "half", "moved_dead", "own_died" -> { add("یک بار دیگر وصل کن؛ دروازه‌ی بعدی امتحان می‌شود."); add(keep) }

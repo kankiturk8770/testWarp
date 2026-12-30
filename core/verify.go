@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -180,6 +181,8 @@ type memory struct {
 	Levels map[string]memLevel `json:"levels"`
 	// per kind of tunnel, how a flow must look to pass here when the usual look did not
 	Flows map[string]memFlow `json:"flows,omitempty"`
+	// per config, the Cloudflare site it reaches by each address range (sites.go)
+	Sites map[string]map[string]memSite `json:"sites,omitempty"`
 }
 
 type memFlow struct {
@@ -192,7 +195,9 @@ type memLast struct {
 	Gateway string `json:"gateway"`
 	Inner   string `json:"inner,omitempty"`
 	Level   string `json:"level,omitempty"`
-	At      int64  `json:"at"`
+	// Line is where the data of AWG and WG goes by the own line, when that is not where the config shakes hands
+	Line string `json:"line,omitempty"`
+	At   int64  `json:"at"`
 }
 
 type memLevel struct {
@@ -224,6 +229,9 @@ func loadMemoryLocked(dir string) memory {
 	if m.Flows == nil {
 		m.Flows = map[string]memFlow{}
 	}
+	if m.Sites == nil {
+		m.Sites = map[string]map[string]memSite{}
+	}
 	return m
 }
 
@@ -239,6 +247,12 @@ func updateMemory(dir string, f func(*memory)) {
 	for k, v := range m.Levels {
 		if time.Since(time.Unix(v.At, 0)) > 30*24*time.Hour {
 			delete(m.Levels, k)
+		}
+	}
+	for k, v := range m.Sites {
+		maps.DeleteFunc(v, func(_ string, x memSite) bool { return time.Since(time.Unix(x.At, 0)) > 30*24*time.Hour })
+		if len(v) == 0 {
+			delete(m.Sites, k)
 		}
 	}
 	raw, err := json.MarshalIndent(m, "", "  ")

@@ -24,7 +24,7 @@ type wgGate struct {
 	// what it hears from the own line: nothing with deaf, and nothing more after so many packets with tires
 	deaf  atomic.Bool
 	tires atomic.Int64
-	// no data of the own line's, unless (id) the device's id is in it; its handshakes are answered
+	// no data of the own line's, unless the device's id (id) is in it; its handshakes are answered
 	strict atomic.Bool
 	id     atomic.Pointer[[3]byte]
 	// by the config, by the own line: handshakes and data
@@ -38,6 +38,10 @@ func (g *wgGate) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 			n, err := fn(packets, sizes, eps)
 			for j := range n {
 				ap, _ := netip.ParseAddrPort(eps[j].DstToString())
+				known := false
+				if p, id := packets[j][:sizes[j]], g.id.Load(); id != nil && len(p) >= 32 && p[0] >= 1 && p[0] <= 4 && [3]byte(p[1:4]) == *id {
+					p[1], p[2], p[3], known = 0, 0, 0, true
+				}
 				own := 1
 				if g.config(ap.Port()) {
 					own = 0
@@ -52,10 +56,7 @@ func (g *wgGate) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 					sizes[j] = 0
 				}
 				if p := packets[j][:sizes[j]]; own == 1 && isData(p) && g.strict.Load() {
-					if id := g.id.Load(); id != nil && [3]byte(p[1:4]) == *id {
-						bare(p)
-						g.data[1].Add(1)
-					} else {
+					if !known {
 						sizes[j] = 0
 					}
 				}
@@ -214,12 +215,11 @@ func TestWireGuardThatCannotLeave(t *testing.T) {
 			defer func() { apartWait = old }()
 			r := newConfigWGRig(t)
 			r.gate.strict.Store(true)
-			setClientID(t, r.dir, []byte{7, 8, 9})
 			askOwnSite = func(context.Context) (*Trace, error) { return &Trace{Colo: site}, nil }
 			s, _ := r.start(t, "handshake", nil)
 			waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
 			st := s.Status()
-			if w := st.Why; st.Code != "HANDOFF_FAILED" || w == nil || w.Cause != cause || w.LineMS <= 0 || w.Moves != 2 || !w.ID || w.Tried != 1 || w.Shook != 1 || w.ConfigSite != "TST" || w.LineSite != site {
+			if w := st.Why; st.Code != "HANDOFF_FAILED" || w == nil || w.Cause != cause || w.LineMS <= 0 || w.Moves != 1 || w.WithID != "" || w.Tried != 1 || w.Shook != 1 || w.ConfigSite != "TST" || w.LineSite != site {
 				t.Fatalf("%+v %+v\n%s", st, w, DrainLog())
 			}
 		})
@@ -290,9 +290,9 @@ func TestWireGuardThatTiresOfTheOwnLine(t *testing.T) {
 
 // A tunnel that lived on the own line and then never gets there again ends the session after a while, and says why.
 func TestWireGuardThatNeverGetsBackToTheOwnLine(t *testing.T) {
-	old, oldGap := apartWait, lineGap
-	apartWait, lineGap = 400*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { apartWait, lineGap = old, oldGap }) // (after the session's end)
+	old, oldGap, oldShake := apartWait, lineGap, siteShake
+	apartWait, lineGap, siteShake = 400*time.Millisecond, 100*time.Millisecond, 400*time.Millisecond
+	t.Cleanup(func() { apartWait, lineGap, siteShake = old, oldGap, oldShake }) // (after the session's end)
 	r := newConfigWGRig(t)
 	s, socks := r.start(t, "handshake", func(c *Config) { c.Health, c.VerifyWait = 1, 1 })
 	waitReady(t, s)

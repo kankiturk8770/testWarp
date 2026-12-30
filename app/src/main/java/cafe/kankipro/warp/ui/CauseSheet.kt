@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,6 +74,14 @@ internal fun ColumnScope.CausePart(cause: Cause, code: String) {
             }
         }
     }
+    if (cause.sites.size > 1) {
+        Section("مرکز کلادفلر از هر بازه") {
+            Column(Modifier.fillMaxWidth().clip(InnerShape).background(K.row).padding(horizontal = 12.dp, vertical = 5.dp)) {
+                SiteRow("بازه", "کانفیگ", "خط خودت", head = true)
+                cause.sites.forEach { Hairline(); SiteRow(it.net, it.config.ifEmpty { "—" }, it.line.ifEmpty { "—" }) }
+            }
+        }
+    }
     if (cause.tips.isNotEmpty()) {
         if (cause.checks.isEmpty()) Spacer(Modifier.height(16.dp))
         Section("چه کار می‌شود کرد") {
@@ -90,6 +99,17 @@ internal fun ColumnScope.CausePart(cause: Cause, code: String) {
     if (cause.checks.isEmpty() && cause.tips.isEmpty()) Spacer(Modifier.height(16.dp))
     Section("متن هسته") {
         SelectionContainer { Text(cause.raw.ifBlank { code }, style = T.code.copy(lineHeight = 16.sp), color = K.dim, modifier = Modifier.fillMaxWidth()) }
+    }
+}
+
+/** One address range and the site it leads to, by the config and by the own line. */
+@Composable
+private fun SiteRow(net: String, config: String, line: String, head: Boolean = false) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
+        listOf(net to 1.4f, config to 1f, line to 1f).forEach { (text, share) ->
+            Text(if (head) text else ltr(text), style = if (head) T.tiny else T.code.copy(lineHeight = 16.sp), color = if (head || text == "—") K.dim else K.text,
+                textAlign = TextAlign.Right, modifier = Modifier.weight(share))
+        }
     }
 }
 

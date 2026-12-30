@@ -17,7 +17,7 @@ import java.io.File
 class CauseTest {
     /** AWG on the phone of 0.23.3: up through the config, not taken by the own line at another site. */
     private val awg = """{"cause":"other_site","hop":"main","tried":2,"shook":2,"gateway":"188.114.97.3:4500","shake_ms":155,"config_ms":240,"config_udp":"yes",
-        "config_site":"ARN","line_site":"FRA","moves":4,"sent":135,"id":true,"back_ms":113,"line_ms":42}"""
+        "config_site":"ARN","line_site":"FRA","moves":4,"sent":135,"with_id":"yes","back_ms":113,"line_ms":42}"""
     private fun err(code: String, why: String? = null) = Err(code, "the whole story", Why.of(why?.let(::JSONObject)))
     private fun plain(s: String) = s.replace(Regex("[\\u2066-\\u2069]"), "")
 
@@ -31,7 +31,7 @@ class CauseTest {
         assertEquals(listOf(
             Check(true, "کانفیگ سوئد باز شد: 240 ms"), Check(true, "UDP از داخل کانفیگ رد می‌شود"), Check(true, "دست‌دادن با 188.114.97.3:4500: 155 ms · 2 از 2 دروازه"),
             Check(true, "همین تونل روی کانفیگ: 113 ms"), Check(false, "روی خط خودت: 135 بسته رفت، 0 برگشت · 4 بار"),
-            Check(false, "با شناسه‌ی دستگاه (client_id) داخل بسته‌ها هم امتحان شد: بی‌جواب"), Check(true, "دست‌دادن جدای خط خودت با همان دروازه: 42 ms"),
+            Check(null, "شناسه‌ی دستگاه (client_id) از خود دست‌دادن داخل همه‌ی بسته‌ها بود"), Check(true, "دست‌دادن جدای خط خودت با همان دروازه: 42 ms"),
             Check(null, "مرکز کلادفلر: کانفیگ ARN (${Colos.NAMES["ARN"]}) · خط خودت FRA (${Colos.NAMES["FRA"]})"),
         ), c.checks.map { it.copy(text = plain(it.text)) })
         assertTrue(c.tips.any { "شانس بیشتری" in it } && c.tips.any { "کانفیگ روشن می‌ماند" in it })
@@ -49,6 +49,22 @@ class CauseTest {
         assertEquals(false, Why.of(JSONObject("""{"config_udp":"no"}"""))!!.configUdp)
     }
 
+    /** Which Cloudflare site each address range leads to, once the core looked them up (core/sites.go). */
+    @Test fun theSitesOfTheRanges() {
+        fun told(more: String) = Cause.of(err("HANDOFF_FAILED", awg.dropLast(1) + more + "}"), Options(transport = Transport.WIREGUARD, exitId = "x"), "SE")
+        val c = told(""","sites":[{"net":"188.114.97.0/24","config":"ARN","line":"FRA"},{"net":"8.47.69.0/24","config":"LHR","line":"MXP"},{"net":"8.6.112.0/24","line":"FRA"}]""")
+        assertEquals("کانفیگ و خط خودت در هیچ مرکز کلادفلر به هم نمی‌رسند", c.short)
+        assertTrue(c.story, plain(c.story).let { "3 بازه" in it && "کانفیگ به ARN, LHR می‌رسد و خط خودت به FRA, MXP" in it })
+        assertEquals(Why.Site("8.6.112", "", "FRA"), c.sites.last())
+        assertEquals("• مرکز هر بازه (کانفیگ / خط خودت): 188.114.97 ARN/FRA، 8.47.69 LHR/MXP، 8.6.112 -/FRA", plain(c.lines().last()))
+        assertTrue(c.tips.any { "(FRA, MXP)" in plain(it) })
+        // a team's gateways are one range
+        assertTrue(told(""","sites":[{"net":"162.159.193.0/24","config":"ARN","line":"FRA"}]""").let { "ARN" in it.short && "یک بازه‌ی آی‌پی" in it.story })
+        // they meet, and it is not taken there either
+        val met = Cause.of(err("HANDOFF_FAILED", """{"cause":"same_site","moves":2,"with_id":"no","met":"FRA","config_site":"FRA","line_site":"FRA","line_ms":80}"""), Options(transport = Transport.WIREGUARD, exitId = "x"), "DE")
+        assertTrue(met.story, "شناسه‌ی دستگاه" in met.story && met.checks.any { it.ok == true && "مرکز مشترک هر دو راه" in it.text } && met.checks.any { it.ok == false && "client_id" in it.text })
+    }
+
     /** Every cause the core can name has words of its own here, for every protocol, and none of them is «take another protocol». */
     @Test fun everyCauseOfTheCoreIsTold() {
         val go = File("../core/why.go").readText().substringAfter("// The causes.").substringBefore("\n)")
@@ -64,6 +80,14 @@ class CauseTest {
             // Latin stands in isolates, so the words keep their order
             for (x in c.lines() + c.tips) assertFalse("$cause: bare Latin in «$x»", Regex("[A-Za-z]").containsMatchIn(x.replace(Regex("\u2066[^\u2069]*\u2069"), "")))
         }
+    }
+
+    /** The core's lines and the app's own have one clock. */
+    @Test fun theCoresClock() {
+        assertEquals("08:03:14 session: failed at 05:03:14", Kanki.localTime("05:03:14 session: failed at 05:03:14", 3 * 3600))
+        assertEquals("01:30:05 x", Kanki.localTime("22:00:05 x", 12_600))
+        assertEquals("21:00:00 x", Kanki.localTime("02:00:00 x", -5 * 3600))
+        assertEquals("goroutine 1", Kanki.localTime("goroutine 1", 3600))
     }
 
     @Test fun aFailureWithoutMeasurementsSaysItsCode() {

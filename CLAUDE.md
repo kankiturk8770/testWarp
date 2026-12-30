@@ -57,11 +57,14 @@
 | `… address already in use` | فقط 0.21.x و قبل (پورت 1819 ثابت بود) | از 0.22.0 پورت تصادفی است؛ نباید بیاید |
 | `own country: way «move» failed (…); now «whole»` | در «خودکار» انتقال M-H3 نگرفت، کل مسیر از کانفیگ | طبیعی؛ `core/ways.go` |
 | `cause: <علت>: …` (انگلیسی، از هسته) و `علت: …` با خط‌های ✓ و ✗ (فارسی) | علت اصلی شکست و هر چه اندازه گرفته شد (از 0.23.4) | اول این را بخوان؛ `core/why.go`، `Cause.kt` |
-| `cause: other_site: …` | خط خودش با همان دروازه دست داد، ولی کلادفلر نشست ساخته‌شده در مرکز کانفیگ را قبول نکرد | راهی از سمت ما پیدا نشده؛ کانفیگی که به همان مرکز خط برسد، یا «خودکار» |
-| `wireguard: nothing came back by your own line …; once more (with the device's id …)` | امتحان دوم با `client_id` | بعدش `on your own line … (with the device's id …)` آمد ← این روش گرفت، همیشه اول برود |
+| `cause: other_site: … sites (config, own line): 188.114.97 ARN, FRA; …` | هیچ بازه‌ای کانفیگ و خط را به یک مرکز نمی‌برد (بی `sites`: فقط یک بازه بود) | از سمت ما راهی نیست؛ کانفیگی که به یکی از مرکزهای خط برسد |
+| `cause: same_site: … both ways meet at X, tried there too` | مرکز مشترک پیدا شد و آن‌جا هم نشست قبول نشد | با `the device's id in every packet` ← فرض «مرکز و سرور یکی» غلط است؛ با `without the device's id` ← دروازه شناسه نمی‌خواهد |
+| `wireguard: which Cloudflare site do the config and your own line both reach? N address ranges` و بعد `wireguard: sites in N ms (config, own line): …; they meet at X by A and B` / `they meet nowhere` | مرکز هر بازه از دو راه (`-` ← بی‌جواب) | `core/sites.go`؛ بعدش باید `trying A …, the data to B` و `on your own line in …` بیاید |
+| `wireguard: the gateway answers no handshake with the device's id in it` | دروازه به دست‌دادن با `client_id` جواب نمی‌دهد؛ یک روز بی آن | روی تیم طبیعی است (0.9.2)؛ `wg/id` در `memory.json` |
+| `wireguard: it works only through the config, which stays on` | «خودکار»: همان پروتکل روی کانفیگ ماند | طبیعی |
 | `wireguard: your own line shakes hands with … in N ms` / `… has no WireGuard answer from …` | خط سالم است و نشست قبول نشده / خط WireGuard را می‌بندد | `lineReaches` در `configwg.go` |
 | `wireguard: on your own line in N ms: … A came by it, B by the config` | AWG/WG از کانفیگ جدا شد (**روش تازه‌ی 0.23.3 کار کرد**) | بعدش `the config is off` |
-| `wireguard: the gateway did not follow to your own line: … 0 packets … came by it` | کلادفلر داده‌ی خط کاربر را قبول نکرد (گوشی 0.23.3: ۲ از ۲) | خط‌های `cause:` را ببین؛ `configwg.go` |
+| `wireguard: the gateway did not follow to your own line: … 0 packets … came by it` | کلادفلر داده‌ی خط کاربر را قبول نکرد (گوشی 0.23.3 و 0.23.4: ۱۹ از ۱۹؛ مرکز خط آن موقع با یک سایت سنجیده می‌شد، نه با همان بازه) | بعدش جستجوی مرکز مشترک؛ `configwg.go` |
 | `wireguard: the config is off (…); it comes on for a moment every two minutes` | طبیعی؛ برای کلید تازه | `configBind.rest` |
 | `wireguard: the config did not come on for a handshake: …` | سرور کانفیگ وقت کلید تازه جواب نداد | تکرار شد ← تونل بعد از ۳ دقیقه می‌میرد و از نو وصل می‌شود |
 | `ERR HELPER_NO_UDP` | کانفیگ UDP رد نمی‌کند (http، یا سرور بسته) | طبیعی؛ علتش روی صفحه است |
@@ -82,6 +85,12 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-30 — نسخه‌ی 0.23.5 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.4): گزارش گوشی 0.23.4 (ترکیه، وای‌فای، سوئد vless+reality و هلند hysteria2):
+  **روی گوشی تأیید شد:** M-H3، M-H3·Z، Gool، MiM ۵ از ۵ بار اول منتقل شد. **نگرفت:** AWG و WG (با و بی Z)، ۱۷ دروازه از ۱۷ صفر جواب از خط گوشی (کانفیگ ARN، LHR یا AMS؛ خط FRA).
+  **امتحان `client_id` در 0.23.4 غلط بود:** فقط در داده بود نه در دست‌دادن. نوشته‌ی کلادفلر (`warp-technical-challenges`، `unimog`): شناسه سرور داخل یک مرکز را تعیین می‌کند؛ درباره‌ی رفتن نشست WireGuard از مرکزی به مرکز دیگر هیچ سندی نیست.
+  Go: `sites.go` (`commonSites`، `siteRanges`، `wgSite`، `meet`، `SiteRow`)، `wgProfile.id`/`withIDs`، `idWait`، `configBind.ep` = خط داده، `keepWG` (`lines`، `met`، `looked`، `settle`)، `memory.Sites`، `memLast.Line`، `Why.WithID/Sites/Met`. تست: `sites_test.go` (`world`: چند مرکز، هفت سرور در هر کدام).
+  Kotlin: `Why.Site`، `Cause.sites`، `SiteRow` در `CauseSheet.kt`، مرحله‌ی `sites`، `Kanki.localTime` (ساعت هسته UTC است و در اپ به ساعت گوشی می‌رود).
+  **قانون:** شناسه یا در همه‌ی بسته‌های یک تونل هست یا در هیچ‌کدام؛ `wgSite` بی شناسه می‌پرسد. **نامعلوم:** در مرکز مشترک نشست قبول می‌شود یا نه (خط‌های `they meet at` و `on your own line in`). کانفیگ آلمان بهترین امتحان است، چون خط به FRA می‌رسد. **روی گوشی هنوز نه.**
 - 2026-12-30 — نسخه‌ی 0.23.4 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.3): گزارش گوشی 0.23.3 (ترکیه، وای‌فای، کانفیگ سوئد، «فقط دست‌دادن») و متن خود صاحب پروژه:
   «هرکدوم مستقل هستن؛ وصل نشدن دلیل اصلیش باید خیلی متخصصانه نمایش داده بشه یا لاگ بشه؛ همه پروتکل‌ها رو خودم دستی تست می‌کنم». **قانون قطعی:** با کشور دلخواه هیچ پروتکلی جای پروتکل دیگر نمی‌آید و هیچ متنی «برو پروتکل دیگر» نمی‌گوید؛ هر شکست علت خودش را دارد.
   **روی گوشی تأیید شد (0.23.3):** M-H3 (خودش، Z، لایه‌ی بیرونی Gool و MiM) ۱۰ از ۱۰ بار اول منتقل شد (~۰.۷ ثانیه، پینگ ۹۵ تا ۱۶۹ms). **AWG نه:** ۵۵ و ۸۰ بسته از خط گوشی، صفر جواب، دو دروازه از دو (کانفیگ ARN، خط FRA)؛ همان تونل روی کانفیگ فوری کار کرد.

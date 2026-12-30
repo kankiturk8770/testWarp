@@ -326,6 +326,7 @@ data class ExitLine(
         "helper" -> "وصل شدن به سرور ${place()}…"
         "handshake" -> "دست دادن از ${place()}…"
         "moving" -> "انتقال به خط خودت…"
+        "sites" -> "پیدا کردن مرکز مشترک کلادفلر…"
         else -> ""
     }
 

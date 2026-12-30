@@ -235,8 +235,18 @@ object Kanki {
     fun pumpLog() {
         if (!available()) return
         val raw = runCatching { Native.kankiLog() }.getOrNull() ?: return
-        Engine.coreLines(raw.lineSequence().map { it.trimEnd() }.filter { it.isNotBlank() }.toList())
+        val zone = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+        Engine.coreLines(raw.lineSequence().map { it.trimEnd() }.filter { it.isNotBlank() }.map { localTime(it, zone) }.toList())
     }
+
+    /** A line of the core's with its clock (Go knows no time zone on Android: UTC) put [offset] seconds on, to agree with the app's own lines. Pure, tested. */
+    fun localTime(line: String, offset: Int): String = CLOCK.find(line)?.let {
+        val (h, m, s) = it.destructured
+        val t = Math.floorMod(h.toInt() * 3600 + m.toInt() * 60 + s.toInt() + offset, 86_400)
+        String.format(java.util.Locale.ROOT, "%02d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) + line.substring(it.value.length)
+    } ?: line
+
+    private val CLOCK = Regex("""^(\d\d):(\d\d):(\d\d)(?= )""")
 
     /**
      * The core's «what carries the traffic» line as a short technical tag (0.20.1): a two-layer tunnel

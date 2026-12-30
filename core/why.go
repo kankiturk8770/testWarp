@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -31,13 +32,18 @@ type Why struct {
 	ConfigSite string `json:"config_site,omitempty"`
 	LineSite   string `json:"line_site,omitempty"`
 	// leaving the config: how often it was tried; packets sent by the own line, what came by it (and how much
-	// of that was large) and what still came by the config; whether the device's id was tried too
-	Moves    int  `json:"moves,omitempty"`
-	Sent     int  `json:"sent,omitempty"`
-	Own      int  `json:"own,omitempty"`
-	OwnLarge int  `json:"own_large,omitempty"`
-	Via      int  `json:"via,omitempty"`
-	ID       bool `json:"id,omitempty"`
+	// of that was large) and what still came by the config; whether the device's id was in the packets from
+	// the handshake on (yes, or no: the gateway answers no handshake that has it)
+	Moves    int    `json:"moves,omitempty"`
+	Sent     int    `json:"sent,omitempty"`
+	Own      int    `json:"own,omitempty"`
+	OwnLarge int    `json:"own_large,omitempty"`
+	Via      int    `json:"via,omitempty"`
+	WithID   string `json:"with_id,omitempty"`
+	// the Cloudflare sites by address range, once they were looked up; Met: they meet somewhere, and there it was
+	// tried too
+	Sites []SiteRow `json:"sites,omitempty"`
+	Met   string    `json:"met,omitempty"`
 	// the same tunnel, back on the config: how long a real request took (0: no answer, or not asked)
 	BackMS int `json:"back_ms,omitempty"`
 	// a WireGuard handshake of the own line's with the same gateway: how long it took, -1 no answer, 0 not asked
@@ -148,6 +154,17 @@ func (s *Session) explain(ctx context.Context, err error) Why {
 			}
 		default:
 		}
+	}
+	// (the own line's was asked of a web address; what its range says is nearer the truth)
+	if gw, err := netip.ParseAddrPort(w.Gateway); err == nil {
+		for _, r := range w.Sites {
+			if netip.MustParsePrefix(r.Net).Contains(gw.Addr()) {
+				w.ConfigSite, w.LineSite = cmp.Or(r.Config, w.ConfigSite), cmp.Or(r.Line, w.LineSite)
+			}
+		}
+	}
+	if w.Met != "" {
+		w.ConfigSite, w.LineSite = w.Met, w.Met
 	}
 	w.Cause = w.causeOf(err, p)
 	return w
@@ -294,7 +311,7 @@ func (w Why) String() string {
 	}
 	if w.Moves > 0 {
 		add("your own line, %d times: %d packets sent, %d came by it (%d large), %d by the config%s", w.Moves, w.Sent, w.Own, w.OwnLarge, w.Via,
-			map[bool]string{true: ", with the device's id too", false: ""}[w.ID])
+			map[string]string{"yes": ", the device's id in every packet", "no": ", without the device's id (a handshake with it has no answer)"}[w.WithID])
 	}
 	if w.BackMS > 0 {
 		add("the same tunnel by the config answers in %d ms", w.BackMS)
@@ -304,8 +321,17 @@ func (w Why) String() string {
 	} else if w.LineMS < 0 {
 		add("your own line's handshake with that gateway: no answer")
 	}
+	switch {
+	case w.Met != "":
+		add("both ways meet at %s, tried there too", w.Met)
+	case len(w.Sites) > 0:
+		add("sites (config, own line): %s", sitesText(w.Sites))
+	}
 	if w.Said != "" {
 		add("said: %s", w.Said)
+	}
+	if len(out) == 0 {
+		return orDash(w.Cause)
 	}
 	return orDash(w.Cause) + ": " + strings.Join(out, "; ")
 }

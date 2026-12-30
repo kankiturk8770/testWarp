@@ -58,7 +58,10 @@ func webStack(t *testing.T, ip string, more ...netip.Addr) *Stack {
 }
 
 // serveWeb runs the test's web server on ip:80 of a stack.
-func serveWeb(t *testing.T, st *Stack, ip string) {
+func serveWeb(t *testing.T, st *Stack, ip string) { serveSite(t, st, ip, "TST") }
+
+// serveSite is the same at a Cloudflare site of its own.
+func serveSite(t *testing.T, st *Stack, ip, colo string) {
 	t.Helper()
 	fa, proto := fullAddr(netip.MustParseAddrPort(ip + ":80"))
 	ln, err := gonet.ListenTCP(st.s, fa, proto)
@@ -68,7 +71,7 @@ func serveWeb(t *testing.T, st *Stack, ip string) {
 	go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/cdn-cgi/trace" {
 			// as long as the TLS answer that comes before Cloudflare's real page: whole packets
-			fmt.Fprintf(w, "fl=1\nip=%s\ncolo=TST\nloc=XX\nwarp=on\npad=%s\n", strings.Split(r.RemoteAddr, ":")[0], strings.Repeat("p", 4000))
+			fmt.Fprintf(w, "fl=1\nip=%s\ncolo=%s\nloc=XX\nwarp=on\npad=%s\n", strings.Split(r.RemoteAddr, ":")[0], colo, strings.Repeat("p", 4000))
 			return
 		}
 		fmt.Fprintf(w, "hello %s", r.URL.Path)
@@ -469,6 +472,12 @@ func wgServerOn(t *testing.T, on *Stack, port uint16, far *Stack, clientPub []by
 
 func wgServerBind(t *testing.T, on conn.Bind, port uint16, far *Stack, clientPub []byte, clientIP string) []byte {
 	priv, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	wgServerKey(t, priv, on, port, far, clientPub, clientIP)
+	return priv.PublicKey().Bytes()
+}
+
+func wgServerKey(t *testing.T, priv *ecdh.PrivateKey, on conn.Bind, port uint16, far *Stack, clientPub []byte, clientIP string) {
+	t.Helper()
 	d := device.NewDevice(newDevTun(newStackDevice(far), 1280), on, &device.Logger{Verbosef: device.DiscardLogf, Errorf: device.DiscardLogf})
 	cfg := fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\nallowed_ip=%s/32\n",
 		hex.EncodeToString(priv.Bytes()), port, hex.EncodeToString(clientPub), clientIP)
@@ -479,7 +488,6 @@ func wgServerBind(t *testing.T, on conn.Bind, port uint16, far *Stack, clientPub
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
-	return priv.PublicKey().Bytes()
 }
 
 // h2Server answers the gateway's HTTP/2 form: CONNECT with cf-connect-proto, each packet a

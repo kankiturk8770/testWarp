@@ -148,8 +148,12 @@ func (s *Session) rememberWay(gw, inner string) {
 	if !*s.cfg.Remember || (!wg && st.Path != "direct") {
 		return
 	}
+	line := ""
+	if s.line.IsValid() && level == wayMove {
+		line = s.line.String()
+	}
 	updateMemory(s.cfg.Accounts, func(m *memory) {
-		m.Last[s.memKey()] = memLast{Gateway: gw, Inner: inner, Level: level, At: time.Now().Unix()}
+		m.Last[s.memKey()] = memLast{Gateway: gw, Inner: inner, Level: level, Line: line, At: time.Now().Unix()}
 	})
 }
 

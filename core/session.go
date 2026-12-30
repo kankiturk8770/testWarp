@@ -184,8 +184,8 @@ type Session struct {
 	team bool
 	// the NAT64 gateway Gool's inner tunnel goes through (set before each start of it), or none
 	nat64 netip.Prefix
-	// WireGuard's own line took packets with the device's id in them (configwg.go)
-	idWorks bool
+	// where the data of AWG and WG goes by the own line, when not to the gateway of the handshake (sites.go)
+	line netip.AddrPort
 }
 
 func (s *Session) set(f func(*Status)) {
@@ -1149,7 +1149,7 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 	// the handshake goes through the user's config, and the data too unless it can leave it (configwg.go)
 	helped := s.helper != nil && via == nil
 	leave := helped && s.helper.mode != helperAll
-	noMoves, deaf, shortMoves := 0, 0, 0
+	noMoves, shortMoves := 0, 0
 	shake := ctx // of the first round
 	if helped {
 		// the user's choice of Amnezia, and no other junk of ours: nobody on the way sees it as such
@@ -1172,6 +1172,33 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 		}(shake)
 		defer func() { end(nil); <-asked }()
 	}
+	// where the data goes by the own line, when not to the gateway of the handshake; and the Cloudflare site both
+	// are at (sites.go)
+	given, lines, met := peers, map[netip.AddrPort]netip.AddrPort{}, map[netip.AddrPort]string{}
+	looked := false // for such sites, since it last lived
+	if last := loadMemory(s.cfg.Accounts).Last[s.memKey()]; leave && last.Line != "" && peers[0].String() == last.Gateway {
+		if ap, err := netip.ParseAddrPort(last.Line); err == nil {
+			lines[peers[0]] = ap
+		}
+	}
+	// the device's id in every packet from the handshake on, unless the gateways do not answer to that
+	hasID, idWorks := leave && acc.ClientIDBytes() != nil && !s.cfg.StampClientID, false
+	idKey := levelKey("wg/id", map[bool]string{true: "team", false: "personal"}[s.team])
+	withID := hasID
+	if lv, ok := loadMemory(s.cfg.Accounts).Levels[idKey]; ok && time.Since(time.Unix(lv.At, 0)) < wayFresh {
+		withID = false
+	}
+	// settle ends the attempts to leave the config: the data goes through it (true), or the session fails.
+	settle := func() bool {
+		if s.helper.mode != helperAuto {
+			return false
+		}
+		logf("wireguard: it works only through the config, which stays on")
+		leave, peers = false, given
+		clear(lines)
+		clear(met)
+		return true
+	}
 	room := func() int { // of the phone's packets inside another tunnel; 0: no limit
 		r := int(s.outerRoom.Load())
 		switch {
@@ -1190,7 +1217,9 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 	start := 0
 	failRounds := 0
 	wait := time.Duration(s.cfg.PeerWait) * time.Second
+rounds:
 	for ctx.Err() == nil {
+		var stays error
 		var w *wgTunnel
 		var cb *configBind
 		var peer netip.AddrPort
@@ -1205,13 +1234,22 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 			if lv, ok := mem.Levels[levelKey(level, peer.String())]; ok && len(profiles) > 1 && (!helped || lv.Level != "plain") {
 				steps = orderProfiles(profiles, lv.Level)
 			}
+			if withID && leave {
+				steps = withIDs(steps, idWorks)
+			}
+			idDeaf := false
+			line, other := peer, netip.AddrPort{}
+			if l := lines[peer]; l.IsValid() && l != peer && leave {
+				line, other = l, l
+			}
 			for _, prof := range steps {
 				if ctx.Err() != nil {
 					return nil
 				}
 				prof.room = room()
-				logf("%swireguard: trying %s (%s)", label, peer, prof.name)
+				logf("%swireguard: trying %s (%s)%s", label, peer, prof.name, viaNote(other, prof.id))
 				s.asks(role, peer)
+				s.found(func(w *Why) { w.Met = met[peer] })
 				asked := time.Now()
 				var bind conn.Bind
 				to := peer
@@ -1225,7 +1263,7 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				if helped {
 					s.helper.note("helper")
 					var err error
-					if cb, err = dialConfigBind(ctx, s.helper.h, peer); err != nil {
+					if cb, err = dialConfigBind(ctx, s.helper.h, peer, line); err != nil {
 						if ctx.Err() != nil {
 							return nil
 						}
@@ -1240,12 +1278,15 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 					took := max(1, int(time.Since(asked).Milliseconds()))
 					s.found(func(w *Why) { w.ConfigMS = took })
 					asked = time.Now()
-					bind, prof.room = cb, cb.room
+					bind, prof.room, to = cb, cb.room, line
 					if !connected {
 						hctx, patience = shake, min(patience, configWait)
 					}
+					if prof.id {
+						patience = min(patience, idWait)
+					}
 				}
-				ww, err := startWG(hctx, acc, to, prof, dev, bind, s.cfg.MTU, s.cfg.Keepalive, patience, s.cfg.StampClientID)
+				ww, err := startWG(hctx, acc, to, prof, dev, bind, s.cfg.MTU, s.cfg.Keepalive, patience, prof.id || s.cfg.StampClientID)
 				if err != nil {
 					if cb != nil {
 						cb.end()
@@ -1263,9 +1304,21 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 					}
 					errs.add(peer, err)
 					logf("%swireguard: %s", label, shortErr(err))
+					idDeaf = prof.id
 					continue
 				}
 				s.shookHands(peer, time.Since(asked))
+				switch {
+				case prof.id:
+					idWorks = true
+				case idDeaf && !idWorks:
+					logf("wireguard: the gateway answers no handshake with the device's id in it")
+					withID = false
+					updateMemory(s.cfg.Accounts, func(m *memory) { m.Levels[idKey] = memLevel{"none", time.Now().Unix()} })
+				}
+				if hasID {
+					s.found(func(w *Why) { w.WithID = map[bool]string{true: "yes", false: "no"}[prof.id] })
+				}
 				if up != nil {
 					up(true)
 				}
@@ -1273,7 +1326,7 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				var tr *Trace
 				if cb != nil && leave {
 					cb.peer.Store(ww.peer)
-					tr, err = s.leaveConfig(ctx, acc, ww, cb)
+					tr, err = s.leaveConfig(ctx, ww, cb)
 				} else {
 					if cb != nil {
 						cb.peer.Store(ww.peer)
@@ -1291,18 +1344,37 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 					errs.add(peer, err)
 					logf("%swireguard: %s: %s", label, peer, err)
 					if errors.Is(err, errNoMove) {
-						// one more gateway may be another site; what two do that the own line reaches, all do. A
-						// tunnel that did live there gets more patience, but not for ever
-						if s.lineReaches(ctx, acc, peer) {
-							noMoves++
-						} else {
-							deaf++
-						}
+						stays = err
+						s.lineReaches(ctx, acc, line)
 						if ctx.Err() != nil {
 							return nil
 						}
-						if noMoves+deaf >= 4 || (!connected && (noMoves >= 2 || i+1 >= len(peers))) {
-							return err
+						noMoves++
+						if !looked {
+							looked = true
+							tried := peer
+							if other.IsValid() {
+								tried = netip.AddrPort{} // (neither of the two was tried both ways)
+							}
+							pairs := s.commonSites(ctx, acc, given, prof, tried)
+							if ctx.Err() != nil {
+								return nil
+							}
+							clear(lines)
+							clear(met)
+							peers = given
+							if len(pairs) > 0 {
+								peers = nil
+								for _, p := range pairs {
+									peers = append(peers, p.gw)
+									lines[p.gw], met[p.gw] = p.line, p.site
+								}
+								start = 0
+								continue rounds
+							}
+							if !connected || s.helper.mode == helperAuto {
+								break search
+							}
 						}
 						break
 					}
@@ -1335,6 +1407,15 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 			if !connected && role == "inner" && failRounds == 1 && !s.more {
 				continue // that was the quick round: once more with the whole wait
 			}
+			// (a tunnel that did live on the own line gets more patience, but not for ever; none where the config
+			// may carry it instead)
+			if stays != nil && (!connected || noMoves >= 4 || s.helper.mode == helperAuto) {
+				if !settle() {
+					return stays
+				}
+				start, failRounds = 0, 0
+				continue
+			}
 			if !connected {
 				return fmt.Errorf("no WireGuard gateway answered: %s", errs)
 			}
@@ -1363,9 +1444,12 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				x.Stage, x.HelperOn = "", true
 			})
 		}
+		s.mu.Lock()
+		s.line = lines[peer] // (none: where the handshake was)
+		s.mu.Unlock()
 		s.tunnelUp(role, peer, detail, w.name, trace)
 		if apart {
-			noMoves, deaf = 0, 0
+			noMoves, looked = 0, false
 			go cb.rest(s.helper.path)
 		}
 		upAt := time.Now()

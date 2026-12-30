@@ -38,6 +38,21 @@ type wgProfile struct {
 	noize string // our own junk beside the engine's (before, after, with keepalives)
 	// room, when set, is the largest packet that fits the path: TCP inside is told so
 	room int
+	// id: the device's id is in every packet, from the handshake on (configwg.go)
+	id bool
+}
+
+// withIDs tries each profile with the device's id first, and without only as long as nobody answered to one.
+func withIDs(ps []wgProfile, only bool) []wgProfile {
+	var out []wgProfile
+	for _, p := range ps {
+		q := p
+		q.id = true
+		if out = append(out, q); !only {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // wgProfiles: with a disguise asked for, the full one, then junk only, then plain WireGuard;
