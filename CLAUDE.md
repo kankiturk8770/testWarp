@@ -56,13 +56,16 @@
 | `ERR HANDOFF_FAILED` | خط کاربر به مرکز دیگری می‌رسد یا UDP بسته است | «خودکار»/«کل مسیر»؛ `move` در `handoff.go` |
 | `… address already in use` | فقط 0.21.x و قبل (پورت 1819 ثابت بود) | از 0.22.0 پورت تصادفی است؛ نباید بیاید |
 | `own country: way «move» failed (…); now «whole»` | در «خودکار» انتقال M-H3 نگرفت، کل مسیر از کانفیگ | طبیعی؛ `core/ways.go` |
-| `own country: AWG did not get through this config … : M-H3 in its place` | تا ۶ ساعت بعد از شکست، M-H3 اول می‌آید | `ExitMemory`، `Options.throughCountry` |
+| `cause: <علت>: …` (انگلیسی، از هسته) و `علت: …` با خط‌های ✓ و ✗ (فارسی) | علت اصلی شکست و هر چه اندازه گرفته شد (از 0.23.4) | اول این را بخوان؛ `core/why.go`، `Cause.kt` |
+| `cause: other_site: …` | خط خودش با همان دروازه دست داد، ولی کلادفلر نشست ساخته‌شده در مرکز کانفیگ را قبول نکرد | راهی از سمت ما پیدا نشده؛ کانفیگی که به همان مرکز خط برسد، یا «خودکار» |
+| `wireguard: nothing came back by your own line …; once more (with the device's id …)` | امتحان دوم با `client_id` | بعدش `on your own line … (with the device's id …)` آمد ← این روش گرفت، همیشه اول برود |
+| `wireguard: your own line shakes hands with … in N ms` / `… has no WireGuard answer from …` | خط سالم است و نشست قبول نشده / خط WireGuard را می‌بندد | `lineReaches` در `configwg.go` |
 | `wireguard: on your own line in N ms: … A came by it, B by the config` | AWG/WG از کانفیگ جدا شد (**روش تازه‌ی 0.23.3 کار کرد**) | بعدش `the config is off` |
-| `wireguard: the gateway did not follow to your own line: … 0 packets … came by it` | کلادفلر داده‌ی خط کاربر را قبول نکرد | همیشه همین بود ← AWG/WG فقط با «خودکار»؛ `configwg.go` |
+| `wireguard: the gateway did not follow to your own line: … 0 packets … came by it` | کلادفلر داده‌ی خط کاربر را قبول نکرد (گوشی 0.23.3: ۲ از ۲) | خط‌های `cause:` را ببین؛ `configwg.go` |
 | `wireguard: the config is off (…); it comes on for a moment every two minutes` | طبیعی؛ برای کلید تازه | `configBind.rest` |
 | `wireguard: the config did not come on for a handshake: …` | سرور کانفیگ وقت کلید تازه جواب نداد | تکرار شد ← تونل بعد از ۳ دقیقه می‌میرد و از نو وصل می‌شود |
-| `ERR HELPER_NO_UDP` | کانفیگ UDP رد نمی‌کند (http، یا سرور بسته) | طبیعی؛ M-H3 جایش می‌آید |
-| `ERR HANDOFF_TCP` | M-H2 در «فقط دست‌دادن» به هسته رسیده | نباید بیاید: `Options.throughCountry` اول M-H3 می‌گذارد |
+| `ERR HELPER_NO_UDP` | کانفیگ UDP رد نمی‌کند (http، یا سرور بسته) | طبیعی؛ علتش روی صفحه است |
+| `ERR HANDOFF_TCP` | M-H2 در «فقط دست‌دادن»: TCP وسط راه از کانفیگ جدا نمی‌شود | طبیعی؛ «خودکار» یا «کل مسیر» |
 | `the first tunnel dropped during the handshake (…)` | دروازه تونل اول را وسط دست‌دادن بست | اگر با Z-Core باز آمد: تونل اول با کدام اکانت است؟ `runWay` |
 | `Cloudflare no longer knows the device in …: making a new one` | دستگاه شخصی در کلادفلر حذف شده | طبیعی؛ `Kanki.renew` |
 | `… is silent to the phone` | گوشی فرستاد و ۸ ثانیه جواب نیامد | طبیعی اگر کم باشد؛ `quiet` در `alive.go` |
@@ -79,12 +82,19 @@
 APK هر برنچ: Releases با تگ `build-<برنچ>` (0.15.0: `build-ccr-d9459cd4-eydiqt`، 0.15.1: `build-ccr-4a8e7d75-b26941`).
 
 ## گزارش کارها
+- 2026-12-30 — نسخه‌ی 0.23.4 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.3): گزارش گوشی 0.23.3 (ترکیه، وای‌فای، کانفیگ سوئد، «فقط دست‌دادن») و متن خود صاحب پروژه:
+  «هرکدوم مستقل هستن؛ وصل نشدن دلیل اصلیش باید خیلی متخصصانه نمایش داده بشه یا لاگ بشه؛ همه پروتکل‌ها رو خودم دستی تست می‌کنم». **قانون قطعی:** با کشور دلخواه هیچ پروتکلی جای پروتکل دیگر نمی‌آید و هیچ متنی «برو پروتکل دیگر» نمی‌گوید؛ هر شکست علت خودش را دارد.
+  **روی گوشی تأیید شد (0.23.3):** M-H3 (خودش، Z، لایه‌ی بیرونی Gool و MiM) ۱۰ از ۱۰ بار اول منتقل شد (~۰.۷ ثانیه، پینگ ۹۵ تا ۱۶۹ms). **AWG نه:** ۵۵ و ۸۰ بسته از خط گوشی، صفر جواب، دو دروازه از دو (کانفیگ ARN، خط FRA)؛ همان تونل روی کانفیگ فوری کار کرد.
+  Go: `why.go` (`Why`، علت‌ها، `explain`، `lineShake`)، `Status.why` (وسط اتصال هم، `sofar`)، `configBind.id` و `apartReady` (دو بار: ساده، با `client_id`)، `lineReaches`، `helperLink.opened` (سرور ساکت ≠ دروازه‌ی ساکت).
+  Kotlin: `Cause.kt` (`Why`، `Check`، `Cause.of`)، `ui/CauseSheet.kt`، `Err.why`، `ConnState.cause`، `Engine.noteError(cause=)`؛ `ExitMemory`، `throughCountry`، `ExitLine.instead`، `Err.OF_THE_CONFIG` حذف شد. ارتفاع وضعیت ۱۱۲dp.
+  **علت تازه در هسته** ← ثابت در `why.go` و متنش در `Cause.kt` (`CauseTest` فهرست را از خود `why.go` می‌خواند و بی متن قرمز می‌شود).
+  **نامعلوم:** با `client_id` یا با کانفیگی که به همان مرکز خط می‌رسد (مثلاً FRA)، AWG/WG روی خط خود گوشی می‌ماند یا نه. بی کشور «پروتکل جایگزین» (`autoFallback`، پیش‌فرض روشن) سر جایش است. **روی گوشی هنوز نه.**
 - 2026-12-29 — نسخه‌ی 0.23.3 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.2): گزارش گوشی 0.23.2 (ترکیه، وای‌فای) و متن خود صاحب پروژه:
   «قاطی پاتی نکن؛ امنزیا، وایرگارد، مسکیو ۲ و ۳ همه جدا با کانفیگ»، «کانفیگ فقط برای اتصال اولیه باید باشد، نه کلی». **قانون:** با کشور دلخواه هیچ پروتکلی داخل پروتکل دیگر نرود (`under` حذف شد و برنگردد).
   **روی گوشی تأیید شد (0.23.2):** هر ده حالت با سوئد وصل شد (پینگ ۱۱۳ تا ۲۶۳ms)، ولی انتقال اول ۱۱ بار از ۱۲ خراب (۱۳ تا ۳۸ ثانیه تا اتصال).
   **علت از روی شمارش (همه‌ی انتقال‌های 0.23.1 و 0.23.2):** PATH_CHALLENGE ما: ۱ از ۱۴ گرفت؛ عوض کردن سوکت بی سؤال: ۱۱ از ۱۳. بعد از عوض کردن: ۱۸ از ۱۸ که پینگ بزرگشان برگشت گرفتند، از ۱۳ تا که فقط جواب کوچک داشتند ۲ تا.
   Go: `configwg.go` (`configBind`: دست‌دادن همیشه از کانفیگ، داده بعد از `leave` از خط خود؛ `rest` کانفیگ را بعد از ۳ ثانیه بی‌کاری می‌بندد؛ `leaveConfig`)، `helper_udp.go` (`DialUDP`)، `ways.go` فقط `move`/`whole`، `memKey` با اثر انگشت کانفیگ، `take` ساده، `settle` با پینگ، `errMoveSmall`/`moveHasty`، `HelperReport.UDP`.
-  Kotlin: `Options.throughCountry` (جانشین M-H3 در زنجیره‌ی اپ، نه در هسته: TUN آدرس اکانت همان پروتکل را دارد)، `ExitMemory` (۶ ساعت)، `ExitLine.after`/`instead`، `Kanki.exitAccount`، `ExitTest.udp`، `Err.OF_THE_CONFIG`.
+  Kotlin (**جانشین M-H3 در 0.23.4 کامل حذف شد؛ برنگردد**): `Options.throughCountry`، `ExitMemory`، `ExitLine.after`/`instead`، `Kanki.exitAccount`، `ExitTest.udp`، `Err.OF_THE_CONFIG`.
   **نامعلوم:** کلادفلر بعد از دست‌دادن WireGuard از راه کانفیگ، داده را از خط کاربر (مرکز دیگر) قبول می‌کند یا نه؛ سندی نیست. خط `wireguard: on your own line in …` یا `… did not follow …` می‌گوید. اگر نکرد، راهی جز M-H3 نیست.
   **دانستنی:** Xray در hysteria2 تکه‌ی اول بسته‌ی دوتکه را در بافر بعدی می‌خواند (خراب برمی‌گردد)، پس تا وقتی کانفیگ راه است بسته‌ها کوچک‌اند (`hy2Room`). quiche محلی رفتار دروازه‌ی واقعی را کامل نشان نمی‌دهد؛ هر روش تازه را با شمارش گزارش گوشی بسنج. **روی گوشی هنوز نه.**
 - 2026-12-29 — نسخه‌ی 0.23.2 (برنچ `claude/ecstatic-albattani-s611fk`، روی 0.23.1): گزارش گوشی 0.23.1 (ترکیه، وای‌فای)، «همه‌چیز را اعلا درست کن».

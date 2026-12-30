@@ -23,15 +23,17 @@ import (
 // makes a new handshake every two minutes; for each the config comes on for a moment.
 //
 // The packets of the own line reach the nearest Cloudflare site, which need not be the one the handshake was
-// with, and whether that one passes them on is written nowhere. So it is tried, and the log says what came of
-// it. When it does not, mode «auto» leaves everything on the config and «handshake» says so.
+// with, and whether that one passes them on is written nowhere. So it is tried: as they are, then with the
+// device's id in them, which Cloudflare's own client puts there. On a phone (0.23.3) a config that reached
+// Stockholm and a line that reached Frankfurt had no answer by the own line at two gateways of two. When it
+// does not work, mode «auto» leaves everything on the config, and «handshake» fails and says why (why.go).
 
 var (
 	// how long a connection to the config, and one gateway through it, may take
 	configDial = 9 * time.Second
 	configWait = 4 * time.Second
-	// how long the own line may stay without an answer
-	apartWait = 2500 * time.Millisecond
+	// how long the own line may stay without an answer, each time
+	apartWait = 1500 * time.Millisecond
 	// the config goes off when nothing needed it for so long
 	configRest = 3 * time.Second
 	// how long the servers of udpAsk may take
@@ -107,9 +109,10 @@ type configBind struct {
 	cancel    context.CancelFunc
 	peer      atomic.Pointer[device.Peer]
 
-	came  chan *[]byte // by the config
-	apart atomic.Bool  // data goes by the own line
-	at    time.Time    // since when
+	came  chan *[]byte            // by the config
+	apart atomic.Bool             // data goes by the own line
+	id    atomic.Pointer[[3]byte] // the device's, in every packet that goes there; nil: none
+	at    time.Time               // since when
 	// data packets that came, and that went by the own line
 	own, via wayCount
 	sent     atomic.Int64
@@ -194,6 +197,9 @@ func (b *configBind) drop(way net.Conn) bool {
 // isData: a data packet of WireGuard's (its other three kinds make a handshake).
 func isData(p []byte) bool { return len(p) >= 32 && p[0] == 4 }
 
+// bare takes a device's id out of a data packet that came: the engine knows none.
+func bare(p []byte) { p[1], p[2], p[3] = 0, 0, 0 }
+
 var packetBufs = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &b }}
 
 // read brings what comes by way to the engine.
@@ -212,6 +218,7 @@ func (b *configBind) read(way net.Conn) {
 		}
 		*p = (*p)[:n]
 		if isData(*p) {
+			bare(*p)
 			b.via.add(n)
 		}
 		b.touch()
@@ -237,7 +244,8 @@ func (b *configBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		out = append(out, func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
 			n, err := fn(packets, sizes, eps)
 			for i := range n {
-				if isData(packets[i][:sizes[i]]) {
+				if p := packets[i][:sizes[i]]; isData(p) {
+					bare(p)
 					b.own.add(sizes[i])
 				}
 			}
@@ -283,6 +291,11 @@ func (b *configBind) Close() error {
 func (b *configBind) Send(bufs [][]byte, ep conn.Endpoint) error {
 	if b.apart.Load() && len(bufs) > 0 && isData(bufs[0]) {
 		b.sent.Add(int64(len(bufs)))
+		if id := b.id.Load(); id != nil {
+			for _, p := range bufs {
+				copy(p[1:4], id[:])
+			}
+		}
 		return b.Bind.Send(bufs, ep)
 	}
 	b.touch()
@@ -376,8 +389,12 @@ func (b *configBind) wake() {
 	}
 }
 
-// leave sends the data by the own line from now on.
-func (b *configBind) leave() {
+// leave sends the data by the own line from now on, with the device's id in it unless that is nil.
+func (b *configBind) leave(id []byte) {
+	b.id.Store(nil)
+	if len(id) >= 3 {
+		b.id.Store((*[3]byte)(id))
+	}
 	b.own.reset()
 	b.via.reset()
 	b.sent.Store(0)
@@ -440,55 +457,52 @@ func (b *configBind) rest(path func(string, bool)) {
 // leaveConfig takes the data of a WireGuard tunnel that just shook hands through the config to the phone's own
 // line, and checks it there. When nothing comes back by it, mode «auto» leaves it on the config, and
 // «handshake» gives errNoMove.
-func (s *Session) leaveConfig(ctx context.Context, w *wgTunnel, b *configBind) (*Trace, error) {
+func (s *Session) leaveConfig(ctx context.Context, acc *Account, w *wgTunnel, b *configBind) (*Trace, error) {
 	w.tun.room.Store(0) // the own line takes them whole
 	if !*s.cfg.Verify {
-		b.leave()
+		b.leave(nil)
 		return nil, nil
 	}
 	s.helper.note("moving")
-	b.leave()
-	type result struct {
-		tr  *Trace
-		err error
+	ids := [][]byte{nil}
+	if id := acc.ClientIDBytes(); id != nil && !s.cfg.StampClientID {
+		ids = append(ids, id)
+		if s.idWorks {
+			ids[0], ids[1] = id, nil
+		}
 	}
-	cctx, cancel := context.WithCancel(ctx)
-	res := make(chan result, 1)
-	go func() {
-		tr, err := s.hopReady(cctx, "main")
-		res <- result{tr, err}
-	}()
-	silent := time.NewTimer(apartWait)
-	defer silent.Stop()
-	var r result
-wait:
-	for {
-		select {
-		case r = <-res:
-			break wait
-		case <-silent.C:
-			if b.own.all.Load() == 0 {
-				cancel()
+	for i, id := range ids {
+		b.leave(id)
+		tr, err := s.apartReady(ctx, b)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil || errors.Is(err, errExit) {
+			if err == nil {
+				s.idWorks = id != nil
+				logf("wireguard: on your own line in %d ms%s: %s", time.Since(b.at).Milliseconds(), idNote(id), b.tell())
 			}
+			return tr, err
 		}
-	}
-	cancel()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if r.err == nil || errors.Is(r.err, errExit) {
-		if r.err == nil {
-			logf("wireguard: on your own line in %d ms: %s", time.Since(b.at).Milliseconds(), b.tell())
+		s.found(func(y *Why) {
+			y.left(b.sent.Load(), &b.own, &b.via)
+			y.ID = y.ID || id != nil
+		})
+		if b.own.all.Load() > 0 || i+1 == len(ids) {
+			logf("wireguard: the gateway did not follow to your own line%s: %s", idNote(id), b.tell())
+			break // where it hears that line, an id changes nothing
 		}
-		return r.tr, r.err
+		logf("wireguard: nothing came back by your own line%s (%s); once more%s", idNote(id), b.tell(), idNote(ids[i+1]))
 	}
-	logf("wireguard: the gateway did not follow to your own line: %s", b.tell())
 	w.tun.room.Store(int32(b.room))
+	back := time.Now()
 	b.back()
 	tr, err := s.hopReady(ctx, "main")
 	if err != nil {
 		return nil, err // it carries nothing by the config either: the gateway's own fault
 	}
+	took := max(1, int(time.Since(back).Milliseconds()))
+	s.found(func(y *Why) { y.BackMS = took })
 	if tr != nil {
 		s.helper.place.Store(tr)
 	}
@@ -497,4 +511,58 @@ wait:
 		return tr, nil
 	}
 	return nil, s.helper.explainNoMove(ctx, fmt.Errorf("%w: WireGuard works only through the config here", errNoMove))
+}
+
+func idNote(id []byte) string {
+	if id == nil {
+		return ""
+	}
+	return " (with the device's id in every packet)"
+}
+
+// apartReady makes a real request through a tunnel whose data just went to the own line; it is over as soon as
+// that line has given no answer for apartWait.
+func (s *Session) apartReady(ctx context.Context, b *configBind) (*Trace, error) {
+	type result struct {
+		tr  *Trace
+		err error
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	res := make(chan result, 1)
+	go func() {
+		tr, err := s.hopReady(cctx, "main")
+		res <- result{tr, err}
+	}()
+	silent := time.NewTimer(apartWait)
+	defer silent.Stop()
+	for {
+		select {
+		case r := <-res:
+			return r.tr, r.err
+		case <-silent.C:
+			if b.own.all.Load() == 0 {
+				cancel()
+			}
+		}
+	}
+}
+
+// lineReaches asks gateway gw for a handshake by the phone's own line, once the tunnel through the config is
+// closed. It tells a line that is shut to these gateways from a Cloudflare that does not take a session made
+// elsewhere.
+func (s *Session) lineReaches(ctx context.Context, acc *Account, gw netip.AddrPort) bool {
+	s.helper.own.look(ctx) // meanwhile
+	ms := lineShake(ctx, acc, gw)
+	s.found(func(w *Why) {
+		if ms > 0 || w.LineMS <= 0 {
+			w.LineMS = ms // one that answers says more than one that does not
+		}
+	})
+	if ms > 0 {
+		logf("wireguard: your own line shakes hands with %s in %d ms: it is not closed, the session made through the config is what is not taken there", gw, ms)
+	} else {
+		logf("wireguard: your own line has no WireGuard answer from %s", gw)
+	}
+	return ms > 0
 }

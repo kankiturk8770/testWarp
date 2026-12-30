@@ -4,7 +4,11 @@ package cafe.kankipro.warp.core
  * One failure, said twice: [code] is the short English line the screen shows («ERR: <code>»), [detail]
  * the whole story (time, protocol, list, address, what the core or the API said) for «گزارش».
  */
-data class Err(val code: String, val detail: String) {
+data class Err(
+    val code: String, val detail: String,
+    /** What the core measured about it (core/why.go), for [Cause]. */
+    val why: Why? = null,
+) {
     val short: String get() = "ERR: $code"
 
     companion object {
@@ -40,21 +44,40 @@ data class Err(val code: String, val detail: String) {
         /** The app itself threw (the whole Kotlin stack is in the log); nothing was closed. */
         const val APP_ERROR = "APP_ERROR"
 
-        /** What to do about [code], in one line under it; null when the code says enough. */
+        /** What [code] means, in one line under it; null for a code of no story ([Cause] knows more when the core measured it). */
         fun hint(code: String?): String? = when (code) {
             HELPER_BAD_CONFIG -> "کانفیگ خوانده نشد؛ دوباره کامل کپی‌اش کن"
             HELPER_NO_CLOUDFLARE -> "سرور این کانفیگ به WARP راه ندارد (Worker است، یا سرورش آدرس‌های WARP را می‌بندد)"
             HELPER_FAILED -> "سرور کانفیگ جواب نداد"
-            HANDOFF_FAILED -> "روی خط خودت نگرفت؛ روش «خودکار» یا «کل مسیر» را بزن"
-            HANDOFF_TCP -> "\u2066M-H2\u2069 وسط راه از کانفیگ جدا نمی‌شود؛ \u2066M-H3\u2069 یا روش «خودکار» را بزن"
-            HELPER_NO_UDP -> "این کانفیگ \u2066UDP\u2069 رد نمی‌کند؛ \u2066M-H3\u2069 یا \u2066M-H2\u2069 را بزن"
+            HANDOFF_FAILED -> "کلادفلر این اتصال را بیرون از کانفیگ، از خط خودت، قبول نکرد"
+            HANDOFF_TCP -> "\u2066M-H2\u2069 یک اتصال \u2066TCP\u2069 است و وسط راه از کانفیگ جدا نمی‌شود"
+            HELPER_NO_UDP -> "این کانفیگ \u2066UDP\u2069 رد نمی‌کند و \u2066AWG\u2069 و \u2066WG\u2069 فقط \u2066UDP\u2069 هستند"
             EXIT_LOST -> "کانفیگ این کشور پیدا نشد؛ دوباره اضافه‌اش کن"
-            NAT64_FAILED -> "دروازه‌ی NAT64 این کشور جواب نداد؛ یکی دیگر را بزن"
+            NAT64_FAILED -> "دروازه‌ی \u2066NAT64\u2069 این کشور جواب نداد؛ یکی دیگر را بزن"
+            HANDSHAKE_TIMEOUT -> "هیچ دروازه‌ای به دست‌دادن جواب نداد"
+            NO_GATEWAY -> "هیچ دروازه‌ای برای امتحان در فهرست نیست"
+            PIN_NO_ANSWER -> "سروری که خودت انتخاب کردی جواب نداد"
+            GATEWAY_KEY_MISMATCH -> "این آی‌پی دروازه‌ی کلادفلر نیست؛ کلیدش جور نیست"
+            TUNNEL_NO_INTERNET -> "تونل وصل شد، ولی اینترنت از آن رد نشد"
+            NO_ACCOUNT -> "اکانت \u2066WARP\u2069 این پروتکل ساخته نشد یا خوانده نشد"
+            "DEVICE_UNKNOWN" -> "کلادفلر دیگر این دستگاه را نمی‌شناسد"
+            "CERT_REJECTED" -> "دروازه گواهی این دستگاه را رد کرد؛ این آی‌پی مال نوع دیگری از اکانت است"
+            "EXIT_NOT_ALLOWED" -> "خروج در کشوری که در تنظیمات مجاز کردی نبود"
+            "API_UNREACHABLE" -> "به سرور اکانت کلادفلر نرسیدیم"
+            "API_RATE_LIMIT" -> "کلادفلر گفت درخواست زیاد بوده؛ کمی بعد دوباره"
+            "API_REJECTED" -> "کلادفلر درخواست اکانت را رد کرد"
+            "PROXY_FAILED" -> "پروکسی بیرونی (تنظیمات) جواب نداد"
+            "NO_ADDRESS_FAMILY" -> "دروازه‌ای از نوع آی‌پی انتخابی (\u2066v4/v6\u2069) نیست"
+            "CONN_REFUSED" -> "دروازه اتصال را رد کرد"
+            "CONN_RESET" -> "اتصال وسط راه قطع شد؛ احتمالاً فیلتر"
+            "NETWORK_UNREACHABLE" -> "گوشی الان به اینترنت راه ندارد"
+            Z_NOT_ACTIVE -> "\u2066Zero Trust\u2069 روی این گوشی فعال نیست"
+            Z_MASQUE_NO_CERT -> "تیم \u2066Zero Trust\u2069 گواهی \u2066MASQUE\u2069 ندارد"
+            VPN_DENIED -> "اندروید اجازه‌ی \u2066VPN\u2069 نداد، یا \u2066VPN\u2069 دیگری همیشه‌روشن است"
+            CORE_NOT_LOADED -> "هسته روی این گوشی بار نشد"
+            CORE_PANIC, CORE_ERROR, APP_ERROR -> "خطای داخلی برنامه؛ متن کاملش در «گزارش» است"
             else -> null
         }
-
-        /** The config itself is the matter: another protocol through it is no better. */
-        val OF_THE_CONFIG = setOf(HELPER_BAD_CONFIG, HELPER_NO_CLOUDFLARE, HELPER_FAILED, EXIT_LOST, CORE_NOT_LOADED)
 
         /** What our core said: its own code when it gave one, else [fallback]. */
         fun fromCore(code: String?, english: String?, fallback: String = CORE_ERROR): Err =

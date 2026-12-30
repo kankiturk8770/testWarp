@@ -524,7 +524,7 @@ func TestHandoffThatCannotMove(t *testing.T) {
 		r.gw.block.Store(true)
 		s, _ := r.start(t, "handshake", nil)
 		waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
-		if st := s.Status(); st.Code != "HANDOFF_FAILED" || !strings.Contains(st.ErrorFa, "کانفیگ") {
+		if st := s.Status(); st.Code != "HANDOFF_FAILED" || !strings.Contains(st.ErrorFa, "کانفیگ") || st.Why == nil || st.Why.Cause != causeLineMute {
 			t.Fatalf("status %+v", st)
 		}
 		waitFor(t, "the helper stays connected", func() bool { return r.helper.open.Load() == 0 })
@@ -573,12 +573,12 @@ func TestHelperErrors(t *testing.T) {
 		return s.Status()
 	}
 	// a wrong password, and a server that is not there: the address stays out of the message
-	if st := fail("socks5://u:wrong@"+r.helper.addr, r.boot.String()); st.Code != "HELPER_FAILED" {
-		t.Fatalf("status %+v", st)
+	if st := fail("socks5://u:wrong@"+r.helper.addr, r.boot.String()); st.Code != "HELPER_FAILED" || st.Why == nil || st.Why.Cause != causeConfAuth || st.Why.Said == "" {
+		t.Fatalf("status %+v %+v", st, st.Why)
 	}
 	dead := freeTCPAddr(t)
-	if st := fail("trojan://pw@"+dead+"?security=none", r.boot.String()); st.Code != "HELPER_FAILED" || strings.Contains(st.Error, "127.0.0.1:"+dead[10:]) {
-		t.Fatalf("status %+v", st)
+	if st := fail("trojan://pw@"+dead+"?security=none", r.boot.String()); st.Code != "HELPER_FAILED" || strings.Contains(st.Error, "127.0.0.1:"+dead[10:]) || st.Why == nil || st.Why.Cause != causeConfRefused || strings.Contains(st.Why.Said, dead) {
+		t.Fatalf("status %+v %+v", st, st.Why)
 	}
 	for _, c := range []Config{
 		{Transport: "masque", Accounts: r.dir, TunFd: -1, Helper: &HelperCfg{Config: "not a config"}},

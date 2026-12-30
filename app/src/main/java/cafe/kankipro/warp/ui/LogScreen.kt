@@ -213,9 +213,9 @@ private val ADDR = Regex("""\[?[0-9a-fA-F]*[.:][0-9a-fA-F.:]+]?:\d{2,5}|\b\d{1,3
 private val JSON = Regex("""\{\s*".*\}""")
 private val TOKEN = Regex("""("(?:[^"\\]|\\.)*")(\s*:)?|\b(true|false|null|-?\d+(?:\.\d+)?)\b""")
 private val GOOD = Regex("""\[\+]|validated|verified|still works|ready|passed|connected|loaded|✓""", RegexOption.IGNORE_CASE)
-private val BAD = Regex("""\[-]|\bERR\b|error|failed|refused|timed out|no usable|did not|not usable|NOT loaded|panic|crash""", RegexOption.IGNORE_CASE)
+private val BAD = Regex("""\[-]|\bERR\b|error|failed|refused|timed out|no usable|did not|not usable|NOT loaded|panic|crash|✗|علت:|\bcause: """, RegexOption.IGNORE_CASE)
 private val WARN = Regex("""\bwarn|again|silent|dropped|blocked|not known|no answer|no longer|instead|stays off|cancelled|network changed""", RegexOption.IGNORE_CASE)
-private val STEP = Regex("""\btry \d|chain:|handshake|handoff|helper|own country|gateway|tunnel|peers|rebinding|nat64""", RegexOption.IGNORE_CASE)
+private val STEP = Regex("""\btry \d|chain:|handshake|handoff|helper|own country|gateway|tunnel|peers|rebinding|nat64|علت:""", RegexOption.IGNORE_CASE)
 
 /** What a line of the log tells (pure, tested). */
 internal enum class LineKind { GOOD, STEP, WARN, BAD, PLAIN }

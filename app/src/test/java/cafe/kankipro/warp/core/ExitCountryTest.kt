@@ -116,57 +116,22 @@ class ExitCountryTest {
             val x = Options(transport = t, exitId = "x-1", z = z)
             assertTrue(x.exitOn)
             assertEquals("$t", t in listOf(Transport.MASQUE_H3, Transport.GOOL, Transport.MIM), Kanki.exitAccount(x) == Kanki.MASQUE3)
-            // all of it through the config: nothing moves, so there is no first tunnel, and nothing takes its place
+            // all of it through the config: nothing moves, so there is no first tunnel
             assertNull(Kanki.exitAccount(x.copy(exitMode = ExitMode.ALL)))
             assertNull(Kanki.exitAccount(x.copy(exitId = "")))
             assertEquals(listOf(t), Options.chain(x.copy(exitMode = ExitMode.ALL, iran = true), Transport.GOOL).map { it.transport })
         }
     }
 
-    /** The config is for the first connection only: what cannot leave it gives its place to M-H3, on the same route. */
-    @Test fun whatTakesThePlace() {
-        fun chain(t: Transport, m: ExitMode, z: Boolean = false, stays: Boolean = false, team: Boolean = true) =
-            Options.chain(Options(transport = t, exitId = "x-1", exitMode = m, z = z, iran = true), Transport.GOOL, stays = stays, teamMasque = team)
-                .also { l -> assertTrue(l.all { it.exitOn && it.z == z }) }.map { it.transport }
-        val h3 = Transport.MASQUE_H3
-        for (t in listOf(Transport.AMNEZIA, Transport.WIREGUARD)) for (m in listOf(ExitMode.HANDSHAKE, ExitMode.AUTO)) {
-            assertEquals(listOf(t, h3), chain(t, m))
-            assertEquals(listOf(t, h3), chain(t, m, z = true))
-            assertEquals(listOf(h3, t), chain(t, m, stays = true))
-            assertEquals(listOf(t), chain(t, m, z = true, stays = true, team = false)) // never the personal account instead
+    /** 0.23.4, the owner's rule: a protocol never gives its place to another one. With a country it is one try, of the one chosen. */
+    @Test fun nothingTakesAProtocolsPlace() {
+        for (t in Transport.entries) for (m in ExitMode.entries) for (z in listOf(false, true)) for (iran in listOf(false, true)) {
+            val o = Options(transport = t, exitId = "x-1", exitMode = m, z = z, iran = iran, autoFallback = true)
+            assertEquals(listOf(o.copy(fragment = o.fragment || iran)), Options.chain(o, Transport.GOOL))
         }
-        assertEquals(listOf(h3), chain(Transport.MASQUE_H2, ExitMode.HANDSHAKE))
-        assertEquals(listOf(Transport.MASQUE_H2), chain(Transport.MASQUE_H2, ExitMode.AUTO)) // there the config may stay on
-        for (t in listOf(h3, Transport.GOOL, Transport.MIM)) for (m in ExitMode.entries) assertEquals(listOf(t), chain(t, m))
-        // without a country nothing of this
-        assertEquals(Options.IRAN, Options.chain(Options(iran = true), null, stays = true).map { it.transport })
-    }
-
-    @Test fun whatIsLearntAboutAConfig() {
-        var now = 1_000_000_000L
-        val m = ExitMemory(MapKv()) { now }
-        val c = ExitConfig("x-1", "", "vless", "DE")
-        val n = NetKind.WIFI
-        fun stays(mode: ExitMode, x: ExitConfig = c, on: NetKind = n) = m.stays(x, on, mode)
-        assertFalse(stays(ExitMode.HANDSHAKE))
-        m.put("x-1", n, Err.HANDSHAKE_TIMEOUT) // says nothing
-        assertFalse(stays(ExitMode.HANDSHAKE))
-        m.put("x-1", n, Err.HANDOFF_FAILED)
-        assertTrue(stays(ExitMode.HANDSHAKE))
-        assertFalse(stays(ExitMode.AUTO)) // there WireGuard may stay on the config
-        assertFalse(stays(ExitMode.HANDSHAKE, on = NetKind.MOBILE))
-        assertFalse(stays(ExitMode.HANDSHAKE, c.copy(id = "x-2")))
-        now += ExitMemory.KEEP_MS
-        assertFalse(stays(ExitMode.HANDSHAKE))
-        m.put("x-1", n, Err.HELPER_NO_UDP)
-        assertTrue(stays(ExitMode.AUTO))
-        // a test since then found UDP; one that did not find it is enough by itself
-        assertFalse(stays(ExitMode.AUTO, c.copy(test = ExitTest(now + 1, udp = true))))
-        assertTrue(stays(ExitMode.AUTO, c.copy(test = ExitTest(now - 1, udp = true))))
-        m.forget("x-1", n)
-        assertFalse(stays(ExitMode.AUTO))
-        assertTrue(stays(ExitMode.AUTO, c.copy(test = ExitTest(5, udp = false))))
-        assertFalse(stays(ExitMode.AUTO, c.copy(test = ExitTest(5, Err.HELPER_FAILED, udp = false))))
+        // without a country it is the user's own setting («پروتکل جایگزین»)
+        assertEquals(1, Options.chain(Options(autoFallback = false), Transport.GOOL).size)
+        assertEquals(Options.IRAN, Options.chain(Options(iran = true), null).map { it.transport })
     }
 
     @Test fun settingsOfACountry() {
@@ -259,29 +224,28 @@ class ExitCountryTest {
         fun ready(path: String, on: Boolean) = Kanki.status(JSONObject("""{"state":"ready","path":"$path","way":"move","helper_on":$on,"socks":"127.0.0.1:41000","bad_account":"masque.json"}"""))
         assertEquals(listOf("move", "127.0.0.1:41000", "masque.json"), ready("direct", true).let { listOf(it.way, it.socks, it.badAccount) })
         val line = ExitLine("TR", stage = "moving").after(ready("direct", true))
-        assertEquals("خروج از ترکیه روی خط خودت · کانفیگ هنوز وصل", line.how("AWG · Full"))
+        assertEquals("خروج از ترکیه روی خط خودت · کانفیگ هنوز وصل", line.how)
         val off = line.after(ready("direct", false))
-        assertEquals("خروج از ترکیه روی خط خودت · کانفیگ خاموش", off.how("AWG · Full"))
+        assertEquals("خروج از ترکیه روی خط خودت · کانفیگ خاموش", off.how)
         // on for a moment, for WireGuard's new key: the screen does not blink
         assertEquals(off, off.after(ready("direct", true)))
-        assertEquals("کل مسیر از کانفیگ ترکیه", off.after(ready("helper", true)).how("WG"))
+        assertEquals("کل مسیر از کانفیگ ترکیه", off.after(ready("helper", true)).how)
         // up again: what counts is seen anew
         assertTrue(off.after(st).after(ready("direct", true)).configOn)
-        assertTrue(line.after(ready("both", true)).how("M-H3").let { "بخشی" in it && "خاموش" !in it && "کل مسیر" !in it })
-        assertEquals("", ExitLine("TR").how("M-H3"))
-        // another protocol in the place of the one chosen is said so, wherever it goes
-        for (p in listOf("direct", "both", "helper")) assertTrue(p, ExitLine("TR", path = p, instead = "AWG").how("M-H3").startsWith("\u2066M-H3\u2069 به‌جای \u2066AWG\u2069 · "))
+        assertTrue(line.after(ready("both", true)).how.let { "بخشی" in it && "خاموش" !in it && "کل مسیر" !in it })
+        assertEquals("", ExitLine("TR").how)
         // what the sheet says about the protocol chosen
         fun note(t: Transport, m: ExitMode = ExitMode.HANDSHAKE) = cafe.kankipro.warp.ui.exitNote(Options(transport = t, exitMode = m))
-        assertTrue(note(Transport.AMNEZIA)!!.let { "UDP" in it && "M-H3" in it })
-        assertFalse("M-H3" in note(Transport.WIREGUARD, ExitMode.ALL)!!)
+        for (t in listOf(Transport.AMNEZIA, Transport.WIREGUARD)) for (m in ExitMode.entries) assertTrue("UDP" in note(t, m)!!)
+        assertTrue("علتش" in note(Transport.AMNEZIA)!! && "روی کانفیگ می‌ماند" in note(Transport.AMNEZIA, ExitMode.AUTO)!!)
+        for (t in Transport.entries) for (m in ExitMode.entries) for (x in Transport.entries) if (x != t) assertFalse("$t $m", "\u2066${x.short}\u2069" in note(t, m).orEmpty())
         assertTrue("جدا نمی‌شود" in note(Transport.MASQUE_H2)!!)
         assertTrue("روشن می‌ماند" in note(Transport.MASQUE_H2, ExitMode.AUTO)!!)
         for (t in listOf(Transport.MASQUE_H3, Transport.GOOL, Transport.MIM)) assertNull(note(t))
         val dry = ExitConfig("x", "", "vless", test = ExitTest(1, colo = "FRA", lineColo = "IST", gateway = true, udp = false))
         assertTrue("UDP" in cafe.kankipro.warp.ui.exitAdvice(dry)!!)
         assertFalse("UDP" in cafe.kankipro.warp.ui.exitAdvice(dry.copy(test = dry.test!!.copy(udp = null)))!!)
-        for (c in listOf(Err.HANDOFF_TCP, Err.HELPER_NO_UDP)) assertTrue("M-H3" in Err.hint(c)!!)
+        for (c in listOf(Err.HANDOFF_FAILED, Err.HANDOFF_TCP, Err.HELPER_NO_UDP)) assertFalse("M-H3" in Err.hint(c)!!)
     }
 
     @Test fun aFirstConnectDoesNotWaitForEveryGateway() {

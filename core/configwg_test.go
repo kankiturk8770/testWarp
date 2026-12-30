@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +24,9 @@ type wgGate struct {
 	// what it hears from the own line: nothing with deaf, and nothing more after so many packets with tires
 	deaf  atomic.Bool
 	tires atomic.Int64
+	// no data of the own line's, unless (id) the device's id is in it; its handshakes are answered
+	strict atomic.Bool
+	id     atomic.Pointer[[3]byte]
 	// by the config, by the own line: handshakes and data
 	shakes, data [2]atomic.Int64
 }
@@ -46,11 +51,32 @@ func (g *wgGate) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 				if t := g.tires.Load(); own == 1 && (g.deaf.Load() || (t > 0 && g.data[1].Load() > t)) {
 					sizes[j] = 0
 				}
+				if p := packets[j][:sizes[j]]; own == 1 && isData(p) && g.strict.Load() {
+					if id := g.id.Load(); id != nil && [3]byte(p[1:4]) == *id {
+						bare(p)
+						g.data[1].Add(1)
+					} else {
+						sizes[j] = 0
+					}
+				}
 			}
 			return n, err
 		}
 	}
 	return fns, p, err
+}
+
+// setClientID gives the rig's account the id Cloudflare gives a device.
+func setClientID(t *testing.T, dir string, id []byte) {
+	t.Helper()
+	acc, err := LoadAccount(filepath.Join(dir, "wg.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc.ClientID = base64.StdEncoding.EncodeToString(id)
+	if err := acc.Save(filepath.Join(dir, "wg.json")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type configWGRig struct {
@@ -169,11 +195,49 @@ func TestWireGuardThatCannotLeave(t *testing.T) {
 		start := time.Now()
 		s, _ := r.start(t, "handshake", nil)
 		waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
-		if st := s.Status(); st.Code != "HANDOFF_FAILED" || time.Since(start) > 5*time.Second {
+		st := s.Status()
+		if st.Code != "HANDOFF_FAILED" || time.Since(start) > 6*time.Second {
 			t.Fatalf("after %v: %+v\n%s", time.Since(start), st, DrainLog())
 		}
-		if log := DrainLog(); !strings.Contains(log, "the gateway did not follow to your own line") {
+		if log := DrainLog(); !strings.Contains(log, "the gateway did not follow to your own line") || !strings.Contains(log, "cause: line_deaf: main hop: 1 gateways asked") {
 			t.Fatal(log)
+		}
+		if w := st.Why; w == nil || w.Cause != causeLineDeaf || w.LineMS != -1 || w.Moves != 1 || w.Sent == 0 || w.Own != 0 || w.BackMS == 0 || w.ConfigMS == 0 || w.ConfigUDP != "yes" || w.LineSite != "OWN" {
+			t.Fatalf("%+v", w)
+		}
+	})
+	// the line is open, and the session made elsewhere is not taken: at another site, or at the same one
+	for site, cause := range map[string]string{"FRA": causeOtherSite, "TST": causeSameSite, "": causeNotTaken} {
+		t.Run("strict "+site, func(t *testing.T) {
+			old := apartWait
+			apartWait = 500 * time.Millisecond
+			defer func() { apartWait = old }()
+			r := newConfigWGRig(t)
+			r.gate.strict.Store(true)
+			setClientID(t, r.dir, []byte{7, 8, 9})
+			askOwnSite = func(context.Context) (*Trace, error) { return &Trace{Colo: site}, nil }
+			s, _ := r.start(t, "handshake", nil)
+			waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
+			st := s.Status()
+			if w := st.Why; st.Code != "HANDOFF_FAILED" || w == nil || w.Cause != cause || w.LineMS <= 0 || w.Moves != 2 || !w.ID || w.Tried != 1 || w.Shook != 1 || w.ConfigSite != "TST" || w.LineSite != site {
+				t.Fatalf("%+v %+v\n%s", st, w, DrainLog())
+			}
+		})
+	}
+	// as one that wants the device's id in the packets would
+	t.Run("with the id", func(t *testing.T) {
+		old := apartWait
+		apartWait = 500 * time.Millisecond
+		defer func() { apartWait = old }()
+		r := newConfigWGRig(t)
+		r.gate.strict.Store(true)
+		r.gate.id.Store(&[3]byte{7, 8, 9})
+		setClientID(t, r.dir, []byte{7, 8, 9})
+		s, socks := r.start(t, "handshake", nil)
+		wants(t, s, socks, farIP, Status{Way: "move", Path: "direct", Detail: "WireGuard plain", Gateway: r.gateway()})
+		pageComes(t, socks)
+		if s.Status().Why != nil || !strings.Contains(DrainLog(), "on your own line in") {
+			t.Fatalf("%+v", s.Status())
 		}
 	})
 	t.Run("auto", func(t *testing.T) {
@@ -224,19 +288,18 @@ func TestWireGuardThatTiresOfTheOwnLine(t *testing.T) {
 	pageComes(t, socks)
 }
 
-// A tunnel that lived on the own line and then never gets there again ends the session after a while, so the app
-// can put something else in its place.
+// A tunnel that lived on the own line and then never gets there again ends the session after a while, and says why.
 func TestWireGuardThatNeverGetsBackToTheOwnLine(t *testing.T) {
-	old := apartWait
-	apartWait = 400 * time.Millisecond
-	defer func() { apartWait = old }()
+	old, oldGap := apartWait, lineGap
+	apartWait, lineGap = 400*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { apartWait, lineGap = old, oldGap }) // (after the session's end)
 	r := newConfigWGRig(t)
 	s, socks := r.start(t, "handshake", func(c *Config) { c.Health, c.VerifyWait = 1, 1 })
 	waitReady(t, s)
 	pageComes(t, socks)
 	r.gate.deaf.Store(true)
 	waitFor(t, "it goes on for ever", func() bool { return s.Status().State == "failed" })
-	if st := s.Status(); st.Code != "HANDOFF_FAILED" {
+	if st := s.Status(); st.Code != "HANDOFF_FAILED" || st.Why == nil || st.Why.Cause != causeLineDeaf {
 		t.Fatalf("%+v\n%s", st, DrainLog())
 	}
 }
@@ -257,6 +320,13 @@ func TestConfigWithoutUDP(t *testing.T) {
 			start := time.Now()
 			s, _ := r.start(t, "auto", func(x *Config) { c.set(r, x) })
 			waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
+			cause := causeUDPDropped
+			if c.name == "http" {
+				cause = causeUDPKind
+			}
+			if w := s.Status().Why; w == nil || w.Cause != cause || w.ConfigUDP != "no" {
+				t.Fatalf("%+v", w)
+			}
 			if st := s.Status(); st.Code != "HELPER_NO_UDP" || !strings.Contains(st.ErrorFa, "UDP") || time.Since(start) > c.most {
 				t.Fatalf("after %v: %+v\n%s", time.Since(start), st, DrainLog())
 			}
@@ -269,6 +339,9 @@ func TestConfigWithoutUDP(t *testing.T) {
 		defer func() { configWait = old }()
 		s, _ := r.start(t, "auto", func(x *Config) { x.Peers = []string{net.JoinHostPort("127.0.0.1", fmt.Sprint(freeUDPPort(t)))} })
 		waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
+		if w := s.Status().Why; w == nil || w.Cause != causeSilent || w.ConfigUDP != "yes" || w.Tried != 1 || w.Shook != 0 || w.ConfigMS == 0 {
+			t.Fatalf("%+v", w)
+		}
 		if st := s.Status(); st.Code == "HELPER_NO_UDP" || !strings.Contains(st.Error, "no WireGuard gateway answered") {
 			t.Fatalf("%+v", st)
 		}

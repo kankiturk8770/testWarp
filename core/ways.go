@@ -66,6 +66,7 @@ func (s *Session) runWays(dev Device) error {
 	}
 	for i, w := range ways {
 		p, more := base.with(w.mode), i+1 < len(ways)
+		p.found = s.found
 		p.note = func(stage string) { s.set(func(x *Status) { x.Stage = stage }) }
 		p.path = func(path string, on bool) {
 			s.set(func(x *Status) {

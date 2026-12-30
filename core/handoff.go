@@ -123,6 +123,8 @@ type helperPlan struct {
 	// path tells the status which way a moved tunnel goes after all («direct», «both»), and whether the
 	// config is still on
 	path func(way string, on bool)
+	// found adds to what the session knows, should it fail (why.go)
+	found func(func(*Why))
 
 	halves int // connections that moved with one direction only
 	small  int // connections that were left because only small packets came back
@@ -161,7 +163,7 @@ func (s *ownSite) look(ctx context.Context) {
 
 // with is the same helper for one way of a session.
 func (p *helperPlan) with(mode string) *helperPlan {
-	return &helperPlan{h: p.h, mode: mode, boot: p.boot, dir: p.dir, note: p.note, path: p.path, place: p.place, own: p.own}
+	return &helperPlan{h: p.h, mode: mode, boot: p.boot, dir: p.dir, note: p.note, path: p.path, found: p.found, place: p.place, own: p.own}
 }
 
 func newHelperPlan(c *HelperCfg, dir string) (*helperPlan, error) {
@@ -169,7 +171,7 @@ func newHelperPlan(c *HelperCfg, dir string) (*helperPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &helperPlan{h: h, mode: c.Mode, dir: dir, note: func(string) {}, path: func(string, bool) {}, place: new(atomic.Pointer[Trace]), own: &ownSite{done: make(chan struct{})}}
+	p := &helperPlan{h: h, mode: c.Mode, dir: dir, note: func(string) {}, path: func(string, bool) {}, found: func(func(*Why)) {}, place: new(atomic.Pointer[Trace]), own: &ownSite{done: make(chan struct{})}}
 	switch p.mode {
 	case "":
 		p.mode = helperHandshake
@@ -319,6 +321,7 @@ func (p *helperPlan) openH2(ctx context.Context, acc *Account, o MasqueOpts, fir
 	tick := time.NewTicker(bootStagger)
 	defer tick.Stop()
 	var errs peerErrors
+	var last error
 	wrongKey := 0
 	for {
 		select {
@@ -335,6 +338,7 @@ func (p *helperPlan) openH2(ctx context.Context, acc *Account, o MasqueOpts, fir
 			r.end()
 			logf("helper: first tunnel via %s: %s", r.gw, shortErr(r.err))
 			errs.add(r.gw, r.err)
+			last = r.err
 			if errors.Is(r.err, errWrongKey) {
 				wrongKey++
 			}
@@ -362,6 +366,12 @@ func (p *helperPlan) openH2(ctx context.Context, acc *Account, o MasqueOpts, fir
 			link.Close()
 			if ctx.Err() != nil {
 				return nil, nil, netip.AddrPort{}, ctx.Err()
+			}
+			if !link.opened.Load() {
+				if in := (*helperError)(nil); errors.As(last, &in) {
+					return nil, nil, netip.AddrPort{}, in
+				}
+				return nil, nil, netip.AddrPort{}, &helperError{msg: "helper " + p.h.Label() + ": no answer from the server in time", err: context.DeadlineExceeded}
 			}
 			return nil, nil, netip.AddrPort{}, &helperError{msg: "helper " + p.h.Label() + ": no Cloudflare gateway answered through it in time: " + errs.String(), err: context.DeadlineExceeded, far: true}
 		}
@@ -402,7 +412,9 @@ func (p *helperPlan) bootstrap(ctx context.Context, acc *Account, o MasqueOpts, 
 		defer close(b.done)
 		_ = pumpMasque(pctx, b.dev, t)
 	}()
-	logf("helper: %s reached Cloudflare (%s) in %d ms", p.h.Label(), gw, time.Since(start).Milliseconds())
+	took := time.Since(start).Milliseconds()
+	p.found(func(w *Why) { w.ConfigMS = max(1, int(took)) })
+	logf("helper: %s reached Cloudflare (%s) in %d ms", p.h.Label(), gw, took)
 	go func() {
 		if tr, err := traceVia(pctx, st.DialContext, nil, 6*time.Second); err == nil {
 			p.place.Store(tr)
@@ -526,8 +538,13 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 		case <-made:
 		}
 	}()
+	shaking := time.Now()
 	t, err := dialMasqueOnce(hctx, acc, peer, oo, min(wait+3*time.Second, moveShake))
 	close(made)
+	if err == nil {
+		took := time.Since(shaking)
+		p.found(func(w *Why) { w.shakes(peer, took) })
+	}
 	if err != nil {
 		stop()
 		hcancel()
@@ -552,6 +569,7 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 	p.note("moving")
 	start := time.Now()
 	if err := p.move(ctx, acc, peer, o, t); err != nil {
+		p.found(from.left)
 		t.Close()
 		p.Release()
 		if ctx.Err() != nil {
@@ -565,6 +583,7 @@ func (p *helperPlan) dialAndMove(ctx context.Context, acc *Account, peer netip.A
 	logf("handoff: moved to your own line in %d ms; so far %s by it, %s by the config", time.Since(start).Milliseconds(), from.own(), &sc.got)
 	if from.half && p.halves < moveHalves {
 		p.halves++
+		p.found(from.left)
 		t.Close()
 		p.Release()
 		return nil, fmt.Errorf("%w: the gateway goes on by the config", errNoMove)
@@ -641,6 +660,7 @@ func (s *Session) movedReady(ctx context.Context, role string, acc *Account, p *
 	case err != nil:
 		if t.moved != nil {
 			logf("handoff: %s", t.moved.tell())
+			p.found(t.moved.left)
 		}
 		return nil, p.explainNoMove(ctx, fmt.Errorf("%w: it answers there but carries no traffic (%s)", errNoMove, shortErr(err)))
 	case role == "outer":

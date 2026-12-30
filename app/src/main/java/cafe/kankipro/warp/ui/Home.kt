@@ -100,6 +100,9 @@ internal fun Home(
     val exits by ExitConfigs.state.collectAsState()
     LaunchedEffect(Unit) { ExitConfigs.load(ctx) }
     var exitSheet by rememberSaveable { mutableStateOf(false) }
+    var causeSheet by rememberSaveable { mutableStateOf(false) }
+    // another protocol, or a new connect: what the sheet told is over
+    LaunchedEffect(s.phase == Phase.ERROR) { if (s.phase != Phase.ERROR) causeSheet = false }
     val cat = Category.of(options)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val room = maxHeight
@@ -111,7 +114,7 @@ internal fun Home(
             TopBar(options, free, onOptions)
             Spacer(Modifier.weight(1f))
             Portal(s.copy(z = if (free) options.zRoute else s.z), if (room < 700.dp) 132.dp else 140.dp, onToggle)
-            Status(s, options, lists)
+            Status(s, options, lists) { causeSheet = true }
             Spacer(Modifier.height(10.dp))
             Spacer(Modifier.weight(1f))
             ProtoBar(options, free, onOptions)
@@ -131,6 +134,7 @@ internal fun Home(
         }
     }
     if (exitSheet) ExitSheet(options, onOptions, onConnectNow) { exitSheet = false }
+    if (causeSheet && s.phase == Phase.ERROR) CauseSheet(s) { causeSheet = false }
     if (sheet) {
         ServerSheet(
             cat = cat, lists = lists, z = options.zRoute, enabled = true, connected = s.phase == Phase.RUNNING,

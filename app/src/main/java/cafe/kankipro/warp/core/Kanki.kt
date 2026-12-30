@@ -159,6 +159,8 @@ object Kanki {
         val badAccount: String = "",
         /** «کشور دلخواه»: the config is still connected (also for a few seconds after the move). */
         val helperOn: Boolean = false,
+        /** What was measured about a connection that is not up yet, or did not come up. */
+        val why: Why? = null,
     ) {
         val ready: Boolean get() = state == "ready"
         val ended: Boolean get() = state == "failed" || state == "stopped"
@@ -174,10 +176,10 @@ object Kanki {
             j.optString("colo"), j.optString("loc"), j.optString("exit_ip"), j.optString("level"),
             j.optString("code"), j.optString("error"), j.optInt("rtt_ms"), j.optInt("checks"), j.optString("warp"),
             j.optString("stage"), j.optString("path"), j.optString("nat64"),
-            j.optString("way"), j.optString("socks"), j.optString("bad_account"), j.optBoolean("helper_on"))
+            j.optString("way"), j.optString("socks"), j.optString("bad_account"), j.optBoolean("helper_on"), Why.of(j.optJSONObject("why")))
 
     /** The status's failure as code and English detail, or null when there is none. */
-    fun Status.err(fallback: String): Err? = if (error.isBlank() && english.isBlank()) null else Err.fromCore(code, english.ifBlank { error }, fallback)
+    fun Status.err(fallback: String): Err? = if (error.isBlank() && english.isBlank()) null else Err.fromCore(code, english.ifBlank { error }, fallback).copy(why = why)
 
     /**
      * Starts a session; null on success, else why not (the core's code and English message). The core owns

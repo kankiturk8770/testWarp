@@ -45,6 +45,8 @@ data class ConnState(
     val errScope: ErrScope? = null,
     /** «کشور دلخواه»: how the config of a country is used; null without one. */
     val exit: ExitLine? = null,
+    /** Why it did not connect: what was measured, and what it comes down to («چرا وصل نشد»). */
+    val cause: Cause? = null,
 ) {
     /** The error line for the screen now showing [scope]: «ERR: <code>», or null when it is another screen's. */
     fun errorFor(scope: ErrScope): String? = if (phase == Phase.ERROR && errScope == scope) error else null
@@ -79,9 +81,9 @@ object Engine {
     /**
      * A failure in the log, whole: the time, where ([where]: mode, protocol, list, address) and what the
      * core or the API said, under its short code. The same failure again right after is counted, not
-     * written again (a reconnect loop would fill the log).
+     * written again (a reconnect loop would fill the log). Under it stands [cause], in Persian, with what was measured.
      */
-    fun noteError(where: String, err: Err) {
+    fun noteError(where: String, err: Err, cause: Cause? = null) {
         val body = "$where: ERR ${err.code}: ${err.detail}"
         synchronized(this) {
             if (body == lastErr) { repeats++; return }
@@ -90,7 +92,7 @@ object Engine {
             repeats = 0
         }
         val t = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
-        append(listOf("✗ $t $body"))
+        append(listOf("✗ $t $body") + cause?.lines().orEmpty().map { "· $it" })
     }
 
     /** Clears the error on the screen (the mode, protocol or route changed, or a new connect or scan began). */

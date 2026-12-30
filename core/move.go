@@ -423,6 +423,13 @@ func (m *movedFrom) tell() string {
 		time.Since(m.at).Seconds(), sent, m.own(), &m.sc.got)
 }
 
+// left tells w of this attempt.
+func (m *movedFrom) left(w *Why) {
+	if n := len(m.owns); n > 0 {
+		w.left(m.owns[n-1].sent.Load(), &m.owns[n-1].got, &m.sc.got)
+	}
+}
+
 // take puts l under the connection of t.
 func (m *movedFrom) take(t *masqueTunnel, l *ownLine) error {
 	m.mu.Lock()

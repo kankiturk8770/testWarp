@@ -167,15 +167,15 @@ private fun NavBar(tab: Tab, accent: Color, onTab: (Tab) -> Unit) {
 
 /** The status under the orb is this high in every state (more only for a larger system font). */
 @Composable
-private fun statusHeight(): Dp = 106.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
+private fun statusHeight(): Dp = 112.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
 
 /**
  * Under the orb, one height for every state. Idle: «آماده» and where connect goes. Connecting: the four
  * steps and one line of what is being done. Connected: «متصل», the time, and what carries it with its
- * country. Failed: the short code, the step it stopped at and one hint.
+ * country. Failed: the short code, the step it stopped at and the main cause; a tap on it tells all ([onCause]).
  */
 @Composable
-internal fun Status(s: ConnState, options: Options, lists: IpTest.State) {
+internal fun Status(s: ConnState, options: Options, lists: IpTest.State, onCause: () -> Unit = {}) {
     AnimatedContent(s, Modifier.fillMaxWidth().height(statusHeight()), contentKey = { it.phase }, contentAlignment = Alignment.Center,
         transitionSpec = { fadeIn(Motion.fade(260)) togetherWith fadeOut(Motion.fade(120)) }, label = "status") { st ->
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -190,14 +190,15 @@ internal fun Status(s: ConnState, options: Options, lists: IpTest.State) {
                 }
                 Phase.ERROR -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("وصل نشد", style = T.big.copy(fontSize = 17.sp), color = K.badText)
+                        Text("وصل نشد", style = T.big.copy(fontSize = 17.sp, lineHeight = 22.sp), color = K.badText)
                         Spacer(Modifier.width(9.dp))
                         Badge(st.error.orEmpty(), K.badText, code = true)
                     }
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(3.dp))
                     Stepper(st)
-                    Err.hint(st.errCode)?.let {
-                        Text(it, style = T.tiny.copy(lineHeight = 15.sp), color = K.dim, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
+                    (st.cause?.short ?: Err.hint(st.errCode))?.let {
+                        Spacer(Modifier.height(2.dp))
+                        CauseLine(it, if (st.cause != null) onCause else null)
                     }
                 }
                 Phase.IDLE -> {
@@ -232,10 +233,9 @@ private fun Connected(s: ConnState) {
         }
     }
     // «کشور دلخواه»: whether the config is off now (green) or still carries the traffic (amber)
-    val how = s.exit?.how(shortTag(s).removeSuffix(" · Z-Core")).orEmpty()
-    if (how.isNotBlank()) s.exit?.let { e ->
+    s.exit?.takeIf { it.how.isNotBlank() }?.let { e ->
         Spacer(Modifier.height(8.dp))
-        Text(how, style = T.tiny, color = if (e.path == "direct") K.okText else K.warn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(e.how, style = T.tiny, color = if (e.path == "direct") K.okText else K.warn, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

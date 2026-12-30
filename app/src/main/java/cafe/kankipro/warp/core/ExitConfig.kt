@@ -308,36 +308,6 @@ object ExitConfigs {
     private fun edit(ctx: Context, f: (ExitStore) -> Unit) { val s = store(ctx); scope.launch { f(s); refresh(s) } }
 }
 
-/**
- * What was learnt about WireGuard and a config on one kind of network: «it does not get out of it again»
- * ([Err.HANDOFF_FAILED]) or «it does not even get in» ([Err.HELPER_NO_UDP]). For [KEEP_MS] the next connect
- * then starts with what works; after that WireGuard gets its chance again.
- */
-class ExitMemory(private val kv: Kv, private val now: () -> Long = System::currentTimeMillis) {
-    private fun key(id: String, n: NetKind) = "exit_wg:$id@${n.key}"
-
-    /** Keeps [code] when it says something about the config and WireGuard, else nothing. */
-    fun put(id: String, n: NetKind, code: String) {
-        if (code == Err.HANDOFF_FAILED || code == Err.HELPER_NO_UDP) kv.put(key(id, n), "$code ${now()}")
-    }
-
-    fun forget(id: String, n: NetKind) { if (kv.get(key(id, n)) != null) kv.put(key(id, n), "") }
-
-    /** M-H3 goes first with this config ([c]) in [mode]. */
-    fun stays(c: ExitConfig, n: NetKind, mode: ExitMode): Boolean {
-        val (code, at) = kv.get(key(c.id, n))?.split(' ')?.takeIf { it.size == 2 } ?: listOf("", "0")
-        val t = at.toLongOrNull() ?: 0
-        // a later test of the config knows better
-        val test = c.test?.takeIf { it.error == null && it.udp != null && it.at > t }
-        if (test?.udp == false) return true
-        val fresh = now() - t in 0 until KEEP_MS
-        // «خودکار» lets the config carry WireGuard, so only one without UDP is in its way
-        return fresh && (code == Err.HELPER_NO_UDP && test == null || code == Err.HANDOFF_FAILED && mode == ExitMode.HANDSHAKE)
-    }
-
-    companion object { const val KEEP_MS = 6 * 3600_000L }
-}
-
 /** How the running (or starting) connection uses the config of a country, for the connect screen. */
 data class ExitLine(
     val cc: String,
@@ -350,8 +320,6 @@ data class ExitLine(
     val path: String = "",
     /** The config is still connected: it is let go a few seconds after the move, once that is proven. */
     val configOn: Boolean = false,
-    /** The protocol the user chose, where another one took its place (Options.throughCountry); empty: it is the one. */
-    val instead: String = "",
 ) {
     /** What is being done now, in a few words. */
     val doing: String get() = when (stage) {
@@ -370,15 +338,12 @@ data class ExitLine(
         return copy(stage = "", path = now, configOn = st.helperOn && (configOn || path != "direct" || now != "direct"))
     }
 
-    /** How the packets go, once connected. [proto] is what they are in (the chip beside it says the same). */
-    fun how(proto: String): String {
-        val whose = if (instead.isBlank()) "" else "\u2066$proto\u2069 به‌جای \u2066$instead\u2069 · "
-        return when (path) {
-            "direct" -> whose + "خروج از ${place()}" + (if (whose.isEmpty()) " روی خط خودت" else "") + if (configOn) " · کانفیگ هنوز وصل" else " · کانفیگ خاموش"
-            "both" -> whose + (if (whose.isEmpty()) "ارسال از خط خودت · " else "") + "بخشی از جواب‌ها از کانفیگ ${place()}"
-            "helper" -> whose + "کل مسیر از کانفیگ ${place()}"
-            else -> ""
-        }
+    /** How the packets go, once connected. */
+    val how: String get() = when (path) {
+        "direct" -> "خروج از ${place()} روی خط خودت" + if (configOn) " · کانفیگ هنوز وصل" else " · کانفیگ خاموش"
+        "both" -> "ارسال از خط خودت · بخشی از جواب‌ها از کانفیگ ${place()}"
+        "helper" -> "کل مسیر از کانفیگ ${place()}"
+        else -> ""
     }
 
     fun place(): String = Colos.COUNTRY_NAMES[cc] ?: "کانفیگ"

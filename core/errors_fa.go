@@ -12,15 +12,15 @@ func Persian(msg string) string {
 	case strings.HasPrefix(m, "helper config:"):
 		return "این کانفیگ خوانده نشد"
 	case strings.HasPrefix(m, "helper ") && strings.Contains(m, "carries no udp"):
-		return "این کانفیگ UDP رد نمی‌کند و AWG و WG از آن رد نمی‌شوند؛ با M-H3 وصل شو"
+		return "این کانفیگ UDP رد نمی‌کند و AWG و WG فقط UDP هستند"
 	case strings.Contains(m, "which cannot leave the config"):
-		return "M-H2 از کانفیگ جدا نمی‌شود (TCP است)؛ با M-H3 وصل شو یا روش «خودکار» را بزن"
+		return "M-H2 یک اتصال TCP است و وسط راه از کانفیگ جدا نمی‌شود"
 	case strings.Contains(m, "a worker config?"):
 		return "سرور این کانفیگ به کلادفلر راه ندارد (کانفیگ Worker به درد این کار نمی‌خورد)"
 	case strings.HasPrefix(m, "helper "):
 		return "کانفیگ کشور خروج جواب نداد"
 	case strings.HasPrefix(m, "handoff: "):
-		return "اتصال به خط خودت منتقل نشد؛ کانفیگ کشور نزدیک‌تر یا حالت «خودکار» را بزن"
+		return "کلادفلر این اتصال را بیرون از کانفیگ، از خط خودت، قبول نکرد"
 	case strings.HasPrefix(m, "nat64: "):
 		return "دروازه‌ی این کشور برای Gool الان جواب نمی‌دهد؛ کشور دیگر یا «خودکار» را بزن"
 	case strings.Contains(m, "not a cloudflare gateway"):

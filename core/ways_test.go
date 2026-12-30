@@ -61,7 +61,7 @@ func TestHTTP2StaysOnTheConfig(t *testing.T) {
 	start := time.Now()
 	s, _ = r.start(t, "handshake", func(c *Config) { c.H2 = true })
 	waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
-	if st := s.Status(); st.Code != "HANDOFF_TCP" || !strings.Contains(st.ErrorFa, "M-H3") || time.Since(start) > time.Second {
+	if st := s.Status(); st.Code != "HANDOFF_TCP" || !strings.Contains(st.ErrorFa, "TCP") || time.Since(start) > time.Second || st.Why == nil || st.Why.Cause != causeTCP {
 		t.Fatalf("after %v: %+v", time.Since(start), st)
 	}
 }
@@ -101,6 +101,9 @@ func TestCountryOfATeamDevice(t *testing.T) {
 		// a line on which nothing comes back is no better with the next gateway
 		if st := s.Status(); st.Code != "HANDOFF_FAILED" || !strings.Contains(st.Error, "the config's TST, yours OWN") || time.Since(start) > 6*time.Second {
 			t.Fatalf("after %v: status %+v", time.Since(start), st)
+		}
+		if w := s.Status().Why; w == nil || w.Cause != causeLineMute || w.Moves == 0 || w.Sent == 0 || w.Own != 0 || w.Shook == 0 || w.ConfigSite != "TST" || w.LineSite != "OWN" || w.LineMS != 0 {
+			t.Fatalf("%+v", w)
 		}
 	})
 }
@@ -142,7 +145,7 @@ func TestFirstTunnelLost(t *testing.T) {
 	start := time.Now()
 	s, _ := r.start(t, "handshake", nil)
 	waitFor(t, "no failure", func() bool { return s.Status().State == "failed" })
-	if st := s.Status(); st.Code != "HELPER_FAILED" || !strings.Contains(st.Error, errBootLost.Error()) || time.Since(start) > 5*time.Second {
+	if st := s.Status(); st.Code != "HELPER_FAILED" || !strings.Contains(st.Error, errBootLost.Error()) || time.Since(start) > 5*time.Second || st.Why.Cause != causeConfReset {
 		t.Fatalf("%v: %+v\n%s", time.Since(start), st, DrainLog())
 	}
 }
@@ -170,7 +173,7 @@ func TestAFailureWithATunIsTold(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("did not give up")
 	}
-	if st := s.Status(); st.State != "failed" || st.Code != "HANDSHAKE_TIMEOUT" {
+	if st := s.Status(); st.State != "failed" || st.Code != "HANDSHAKE_TIMEOUT" || st.Why == nil || st.Why.Cause != causeSilent || st.Why.Tried != 1 {
 		t.Fatalf("status %+v", st)
 	}
 }

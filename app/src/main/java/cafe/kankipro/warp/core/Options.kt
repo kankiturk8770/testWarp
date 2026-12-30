@@ -248,10 +248,11 @@ data class Options(
          * The transports one connection tries, at most [limit]: the user's choice as it is, then the one
          * that worked last time, then [RANKING]; the fallbacks always fragment the handshake. Iran mode
          * has its own order. The Zero Trust route is never left for the personal account: Z-Core is one try.
-         * With a country see [throughCountry].
+         * With a country it is always the protocol the user chose and nothing else: it connects, or the screen
+         * says exactly why it does not (Cause).
          */
-        fun chain(options: Options, remembered: Transport?, limit: Int = 3, stays: Boolean = false, teamMasque: Boolean = true): List<Options> {
-            if (options.exitOn) return throughCountry(options.copy(fragment = options.fragment || options.iran), stays, teamMasque)
+        fun chain(options: Options, remembered: Transport?, limit: Int = 3): List<Options> {
+            if (options.exitOn) return listOf(options.copy(fragment = options.fragment || options.iran))
             if (options.zRoute) return listOf(options)
             if (options.iran) return IRAN.map { options.copy(transport = it, fragment = true, z = false) }
             if (!options.autoFallback) return listOf(options)
@@ -262,23 +263,6 @@ data class Options(
                 out += options.copy(transport = t, fragment = true, z = false)
             }
             return out
-        }
-
-        /**
-         * With a country: the protocol chosen, by itself, and always that country. The config is for the first
-         * connection only, and what cannot leave it afterwards gives its place to M-H3, which can (the screen
-         * says so): M-H2 always (it is one TCP connection), AWG and WG when it turns out so, or at once when it
-         * did a while ago ([stays], ExitMemory). Not where the config may carry everything, and not on Z-Core without
-         * the team's MASQUE device ([teamMasque]).
-         */
-        private fun throughCountry(o: Options, stays: Boolean, teamMasque: Boolean): List<Options> {
-            val h3 = o.copy(transport = Transport.MASQUE_H3)
-            return when {
-                o.exitMode == ExitMode.ALL || (o.zRoute && !teamMasque) -> listOf(o)
-                o.transport == Transport.MASQUE_H2 && o.exitMode == ExitMode.HANDSHAKE -> listOf(h3)
-                o.transport == Transport.AMNEZIA || o.transport == Transport.WIREGUARD -> if (stays) listOf(h3, o) else listOf(o, h3)
-                else -> listOf(o)
-            }
         }
     }
 }

@@ -430,17 +430,6 @@ class ShotsTest {
         cafe.kankipro.warp.core.ExitConfigs.show(cafe.kankipro.warp.core.ExitConfigs.State())
     }
 
-    /** AWG could not leave the config, so M-H3 took its place: both are named (0.23.3). */
-    @Test fun exitHomeInstead() {
-        shot("9q-exit-instead", ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.MASQUE_H3, actual = "M-H3",
-            egress = cafe.kankipro.warp.core.Probe.Egress("104.28.0.1", "ARN", "SE", "on", 114), gateway = "162.159.198.2:443",
-            exit = cafe.kankipro.warp.core.ExitLine("SE", path = "direct", instead = "AWG")), options = Options(transport = Transport.AMNEZIA, exitId = "x-2")) {
-            cafe.kankipro.warp.core.ExitConfigs.show(exits())
-        }
-        rule.onNodeWithText("به‌جای", substring = true).assertExists()
-        cafe.kankipro.warp.core.ExitConfigs.show(cafe.kankipro.warp.core.ExitConfigs.State())
-    }
-
     @Test fun exitList() {
         val o = Options(exitId = "x-2")
         part("9r-exit-list") {
@@ -478,9 +467,24 @@ class ShotsTest {
         rule.onAllNodesWithText("همه از تونل", substring = true).assertCountEquals(2) // the row, and its page over it
     }
 
+    /** AWG not taken by the own line, as on the phone of 0.23.3 (0.23.4): the main cause on the screen, all of it on the sheet. */
+    private fun notTaken(): ConnState {
+        val o = Options(transport = Transport.AMNEZIA, exitId = "x-1")
+        val why = cafe.kankipro.warp.core.Why("other_site", tried = 2, shook = 2, gateway = "188.114.97.3:4500", shakeMs = 155, configMs = 240, configUdp = true,
+            configSite = "ARN", lineSite = "FRA", moves = 4, sent = 135, id = true, backMs = 113, lineMs = 42)
+        val err = cafe.kankipro.warp.core.Err("HANDOFF_FAILED", "AmneziaWG, peers 188.114.97.3:4500,162.159.192.7:2408: handoff: the connection did not move to your own line: WireGuard works only through the config here", why)
+        return ConnState(phase = Phase.ERROR, proven = 2, transport = o.transport, error = err.short, errCode = err.code, errScope = cafe.kankipro.warp.core.ErrScope.of(o),
+            exit = cafe.kankipro.warp.core.ExitLine("SE"), cause = cafe.kankipro.warp.core.Cause.of(err, o, "SE", "vless+reality"))
+    }
+
     @Test fun exitError() {
-        shot("9t-exit-error", ConnState(phase = Phase.ERROR, proven = 2, transport = Transport.MASQUE_H3, error = "ERR: HANDOFF_FAILED", errCode = "HANDOFF_FAILED",
-            errScope = cafe.kankipro.warp.core.ErrScope(Transport.MASQUE_H3, false)), options = Options(transport = Transport.MASQUE_H3, exitId = "x-1"))
-        rule.onNodeWithText("خودکار", substring = true).assertExists()
+        shot("9t-exit-error", notTaken(), options = Options(transport = Transport.AMNEZIA, exitId = "x-1"))
+        rule.onNodeWithText("قبول نکرد", substring = true).assertExists()
+    }
+
+    @Test fun causeSheet() {
+        shot("9w-cause", notTaken(), options = Options(transport = Transport.AMNEZIA, exitId = "x-1")) { rule.onNodeWithText("قبول نکرد", substring = true).performClick() }
+        for (x in listOf("چرا وصل نشد", "آن‌چه اندازه گرفته شد", "چه کار می‌شود کرد", "کپی علت")) rule.onNodeWithText(x).assertExists()
+        rule.onNodeWithText("135 بسته رفت", substring = true).assertExists()
     }
 }

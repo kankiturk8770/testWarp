@@ -256,16 +256,18 @@ internal fun ExitConfigRow(
     if (ask) ConfirmDialog("حذف کانفیگ؟", listOfNotNull(flag(c.cc), label).joinToString(" "), "حذف", onClose = { ask = false }, onYes = onRemove)
 }
 
-/** What the chosen protocol needs of the config, or cannot do with it (pure, tested). */
+/** What the chosen protocol needs of the config, or cannot do with it; never another one in its place (pure, tested). */
 internal fun exitNote(o: Options): String? {
     val me = ltr(o.transport.short)
-    val h3 = ltr("M-H3")
     return when (o.transport) {
-        Transport.AMNEZIA, Transport.WIREGUARD -> "$me خودش تنها از کانفیگ وصل می‌شود؛ کانفیگ باید ${ltr("UDP")} رد کند و سرورش روشن بماند." +
-            if (o.exitMode == ExitMode.ALL) "" else " اگر نشد، $h3 جایش می‌آید."
+        Transport.AMNEZIA, Transport.WIREGUARD -> when (o.exitMode) {
+            ExitMode.HANDSHAKE -> "کانفیگ باید ${ltr("UDP")} رد کند. $me بعد از دست‌دادن فقط وقتی روی خط خودت می‌ماند که کلادفلر آن را از مرکز خط تو هم قبول کند؛ اگر نکند وصل نمی‌شود و علتش نوشته می‌شود."
+            ExitMode.AUTO -> "کانفیگ باید ${ltr("UDP")} رد کند. اگر کلادفلر $me را از خط خودت قبول نکند، همین $me روی کانفیگ می‌ماند."
+            ExitMode.ALL -> "کانفیگ باید ${ltr("UDP")} رد کند."
+        }
         Transport.MASQUE_H2 -> when (o.exitMode) {
-            ExitMode.HANDSHAKE -> "$me وسط راه از کانفیگ جدا نمی‌شود؛ در این روش $h3 جایش می‌آید."
-            ExitMode.AUTO -> "$me وسط راه از کانفیگ جدا نمی‌شود؛ کانفیگ روشن می‌ماند."
+            ExitMode.HANDSHAKE -> "$me یک اتصال ${ltr("TCP")} است و وسط راه از کانفیگ جدا نمی‌شود؛ در این روش وصل نمی‌شود."
+            ExitMode.AUTO -> "$me یک اتصال ${ltr("TCP")} است و وسط راه از کانفیگ جدا نمی‌شود؛ کانفیگ روشن می‌ماند."
             ExitMode.ALL -> null
         }
         else -> null
@@ -282,7 +284,7 @@ internal fun exitAdvice(c: ExitConfig): String? {
         t.udp == false -> "این کانفیگ ${ltr("UDP")} رد نمی‌کند: ${ltr("AWG")} و ${ltr("WG")} با آن نمی‌شود، ${ltr("M-H3")} و ${ltr("M-H2")} می‌شود."
         t.lineColo.isBlank() -> null
         t.same -> "خط تو هم به ${city(t.lineColo)} می‌رسد: «فقط دست‌دادن» کافی است."
-        else -> "خط تو به ${city(t.lineColo)} می‌رسد، کانفیگ به ${city(t.colo)}: معمولاً می‌گیرد؛ اگر نگرفت «خودکار» را بزن."
+        else -> "خط تو به ${city(t.lineColo)} می‌رسد، کانفیگ به ${city(t.colo)}: ${ltr("M-H3")} معمولاً می‌گیرد؛ برای ${ltr("AWG")} و ${ltr("WG")} مرکز یکسان بهتر است."
     }
 }
 

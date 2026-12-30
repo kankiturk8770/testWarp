@@ -16,6 +16,7 @@ import cafe.kankipro.warp.R
 import cafe.kankipro.warp.core.ConnState
 import cafe.kankipro.warp.core.CrashLog
 import cafe.kankipro.warp.core.Category
+import cafe.kankipro.warp.core.Cause
 import cafe.kankipro.warp.core.NetKind
 import cafe.kankipro.warp.core.Proto
 import cafe.kankipro.warp.core.Engine
@@ -37,8 +38,6 @@ import cafe.kankipro.warp.core.ErrException
 import cafe.kankipro.warp.core.ErrScope
 import cafe.kankipro.warp.core.ExitConfigs
 import cafe.kankipro.warp.core.ExitLine
-import cafe.kankipro.warp.core.ExitMemory
-import cafe.kankipro.warp.core.SharedPrefsKv
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,8 +65,8 @@ class WarpService : VpnService() {
     private var worker: Job? = null
     private var watch: Job? = null
     @Volatile private var netWatch: NetWatch? = null
-    /** Whose screen this connect's error belongs to (mode, protocol, route). */
-    @Volatile private var errScope: ErrScope? = null
+    /** What this connect was asked for: whose screen its error belongs to (protocol, route), and what it tells. */
+    @Volatile private var asked: Options? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         CrashLog.install(applicationContext)
@@ -104,7 +103,7 @@ class WarpService : VpnService() {
         val mine = session.incrementAndGet()
         fun alive() = session.get() == mine
         Engine.resetStats()
-        errScope = ErrScope.of(options)
+        asked = options
         Engine.update { ConnState(phase = Phase.CONNECTING, transport = options.transport, message = "آماده‌سازی تونل…", z = options.zRoute) }
         try {
             if (!Kanki.available()) fail(Err.CORE_NOT_LOADED, "core not loaded: ${cafe.kankipro.warp.core.Native.kankiError ?: "unknown"}")
@@ -120,28 +119,24 @@ class WarpService : VpnService() {
                 Engine.update { it.copy(exit = ExitLine(c.cc)) }
                 Engine.note("own country: ${c.cc.ifBlank { "?" }} (${c.kind}), mode ${options.exitMode.value}")
             }
-            val memory = ExitMemory(SharedPrefsKv.of(this))
-            val stays = options.exitOn && ExitConfigs.store(this).byId(options.exitId)?.let { memory.stays(it, NetKind.of(this), options.exitMode) } == true
-            val chain = Options.chain(options, Prefs.lastGood(this), stays = stays, teamMasque = ZeroTrust.masqueFile(this) != null)
-            if (options.exitOn && chain.first().transport != options.transport) Engine.note("own country: ${options.transport.short} " +
-                (if (stays && Kanki.protoOf(options) == Proto.WG) "did not get through this config, or not out of it, a while ago" else "is one TCP connection and cannot leave the config") + ": M-H3 in its place")
+            val chain = Options.chain(options, Prefs.lastGood(this))
             Engine.note("chain: " + chain.joinToString(" → ") { it.transport.short } + if (options.zRoute) " (Z-Core)" else "")
-            var lastError: Err? = null
+            // the screen is the chosen protocol's: it tells of that one, and the log of every other tried after it
+            var first: Err? = null
+            var reached = 0
             for ((i, c) in chain.withIndex()) {
                 if (!alive()) return
                 Engine.update { it.copy(transport = c.transport, attempt = i + 1, attempts = chain.size, proven = 0, gateway = "",
                     message = "${c.transport.short}…", z = c.zRoute,
-                    exit = it.exit?.copy(stage = "", instead = if (c.transport == options.transport) "" else options.transport.short)) }
+                    exit = it.exit?.copy(stage = "")) }
                 Engine.note("try ${i + 1}/${chain.size}: ${c.transport.title}${if (c.zRoute) " · Z" else ""}")
                 val err = tryKanki(mine, c, i, fromReserve && i == 0) ?: return
                 if (!alive()) return
-                lastError = err
-                Engine.noteError("${c.transport.short}${if (c.zRoute) " · Z" else ""} [${Category.of(c).tag}@${NetKind.of(this).key}]", err)
-                if (c.exitOn && Kanki.protoOf(c) == Proto.WG && c.transport != Transport.GOOL) memory.put(c.exitId, NetKind.of(this), err.code)
-                if (c.exitOn && err.code in Err.OF_THE_CONFIG) break
+                if (first == null) { first = err; reached = Engine.state.value.proven }
+                Engine.noteError("${c.transport.short}${if (c.zRoute) " · Z" else ""} [${Category.of(c).tag}@${NetKind.of(this).key}]", err, causeOf(err, c))
                 if (i + 1 < chain.size) Engine.update { it.copy(message = "${chain[i + 1].transport.short}…") }
             }
-            shutdown(lastError ?: Err(Err.NO_GATEWAY, "no protocol of the chain answered"))
+            shutdown(first, proven = reached, logged = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -227,7 +222,6 @@ class WarpService : VpnService() {
             Engine.update { it.copy(phase = Phase.RUNNING, proven = 4, message = "", actual = actual, gateway = st.gateway,
                 egress = egress.copy(pingMs = ping), startedAt = SystemClock.elapsedRealtime(), exit = it.exit?.after(st)) }
             if (c.exitOn) {
-                if (Kanki.protoOf(c) == Proto.WG && st.path == "direct") ExitMemory(SharedPrefsKv.of(this)).forget(c.exitId, NetKind.of(this))
                 val how = when (st.path) {
                     "direct" -> "directly on the own line; the config goes off once nothing comes by it any more"
                     "both" -> "on the own line, and part of the answers come through the config"
@@ -256,10 +250,17 @@ class WarpService : VpnService() {
         }
         val where = "${t.title}, peers ${peers.take(4).joinToString(",")}${if (peers.size > 4) ",…" else ""}"
         return with(Kanki) { st.err(Err.CORE_ERROR) }?.let { it.copy(detail = "$where: ${it.detail}") } ?: when {
-            picked != null && peers.size == 1 -> Err(Err.PIN_NO_ANSWER, "the server picked by hand ($picked) did not answer")
+            picked != null && peers.size == 1 -> Err(Err.PIN_NO_ANSWER, "the server picked by hand ($picked) did not answer", st.why?.copy(cause = ""))
             st.ready -> Err(Err.TUNNEL_NO_INTERNET, "$where: the tunnel came up but no request came back through it")
-            else -> Err(Err.HANDSHAKE_TIMEOUT, "$where: no gateway answered in ${budget / 1000} s")
+            st.why?.cause == "no_traffic" -> Err(Err.TUNNEL_NO_INTERNET, "$where: no request came back through the tunnel in ${budget / 1000} s", st.why)
+            else -> Err(Err.HANDSHAKE_TIMEOUT, "$where: no gateway answered in ${budget / 1000} s", st.why)
         }
+    }
+
+    /** Why [err] came about, for the screen and the log. */
+    private fun causeOf(err: Err, o: Options): Cause {
+        val c = if (o.exitOn) ExitConfigs.store(this).byId(o.exitId) else null
+        return Cause.of(err, o, c?.cc.orEmpty(), c?.kind.orEmpty())
     }
 
     /** Keeps the gateway that carried this connection on the user's own line, in the list it belongs to. */
@@ -313,38 +314,22 @@ class WarpService : VpnService() {
             var lastDown = 0L
             var lastState = "ready"
             var lastPath = Engine.state.value.exit?.path.orEmpty()
-            // up again from the start, with the settings of now
-            fun again(message: String) {
-                Engine.update { it.copy(phase = Phase.CONNECTING, proven = 1, message = message) }
-                val fresh = Prefs.options(this@WarpService)
-                worker = scope.launch {
-                    Kanki.stop()
-                    bringUp(fresh)
-                }
-            }
             while (isActive && session.get() == mine) {
                 Kanki.pumpLog()
                 // Wi-Fi ↔ mobile data: the old network's sockets are dead; up again at once from the new network's lists
                 if (nw.changed()) {
                     Engine.note("network changed to ${nw.kind()?.key ?: "?"}: rebinding from its saved lists")
-                    again("شبکه عوض شد…")
+                    Engine.update { it.copy(phase = Phase.CONNECTING, proven = 1, message = "شبکه عوض شد…") }
+                    val fresh = Prefs.options(this@WarpService)
+                    worker = scope.launch {
+                        Kanki.stop()
+                        bringUp(fresh)
+                    }
                     return@launch
                 }
                 val st = Kanki.status()
                 if (st.ended) {
                     val err = with(Kanki) { st.err(Err.CORE_ERROR) } ?: Err(Err.CORE_ERROR, "the core stopped")
-                    // WireGuard left the country's config and did not live long on the own line: what takes its place now, once
-                    if (o.exitOn && Kanki.protoOf(o) == Proto.WG && err.code == Err.HANDOFF_FAILED) {
-                        val memory = ExitMemory(SharedPrefsKv.of(this@WarpService))
-                        val c = ExitConfigs.store(this@WarpService).byId(o.exitId)
-                        val kind = NetKind.of(this@WarpService)
-                        if (c != null && !memory.stays(c, kind, o.exitMode)) {
-                            Engine.noteError("${o.transport.short} [${Category.of(o).tag}@${kind.key}]", err)
-                            memory.put(c.id, kind, err.code)
-                            again("اتصال دوباره…")
-                            return@launch
-                        }
-                    }
                     shutdown(err)
                     return@launch
                 }
@@ -369,16 +354,20 @@ class WarpService : VpnService() {
     }
 
     /**
-     * Takes everything down; with [error] the screen keeps the reason. The phone's traffic is
+     * Takes everything down; with [error] the screen keeps the reason, its cause and how far it came
+     * ([proven]; as it stands now when not given); [logged]: the log has it already. The phone's traffic is
      * released first (tun2socks, then the TUN) and the screen says «وصل نیستی» right then; the
      * core winds down after that in the background (a new connect waits for it in startCore).
      */
-    fun shutdown(error: Err?) {
+    fun shutdown(error: Err?, proven: Int? = null, logged: Boolean = false) {
         val myGen = session.incrementAndGet()
-        val owner = errScope
-        Engine.update { it.copy(phase = if (error != null) Phase.ERROR else Phase.STOPPING, proven = 0,
-            error = error?.short, errCode = error?.code, errScope = if (error != null) owner else null, message = "") }
-        error?.let { Engine.noteError("${owner?.transport?.short ?: ""}${if (owner?.z == true) " · Z" else ""}", it) }
+        val o = asked
+        val cause = if (error != null && o != null) causeOf(error, o) else null
+        Engine.update { it.copy(phase = if (error != null) Phase.ERROR else Phase.STOPPING,
+            // a tunnel that was up and died did not stop at a step before the last one
+            proven = if (error == null) 0 else (proven ?: it.proven).coerceAtMost(3),
+            error = error?.short, errCode = error?.code, errScope = if (error != null) o?.let(ErrScope::of) else null, cause = cause, message = "") }
+        if (error != null && !logged) Engine.noteError("${o?.transport?.short ?: ""}${if (o?.zRoute == true) " · Z" else ""}", error, cause)
         watch?.cancel()
         netWatch?.close()
         netWatch = null

@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -35,6 +36,8 @@ type helperLink struct {
 
 	wg *wgHelper // a WireGuard helper's tunnel
 	hy *hy2Client
+	// its server answered at least once
+	opened atomic.Bool
 }
 
 // openHelper makes a helper ready to dial. A WireGuard or Hysteria2 one connects here; the others
@@ -51,6 +54,7 @@ func openHelper(ctx context.Context, h *Helper) (*helperLink, error) {
 	if err != nil {
 		return nil, helperErr(h, err)
 	}
+	l.opened.Store(l.wg != nil || l.hy != nil)
 	return l, nil
 }
 
@@ -67,6 +71,7 @@ func (l *helperLink) Dial(ctx context.Context, _, addr string) (net.Conn, error)
 	if err != nil {
 		return nil, helperErr(l.h, err)
 	}
+	l.opened.Store(true)
 	return l.keep(c)
 }
 

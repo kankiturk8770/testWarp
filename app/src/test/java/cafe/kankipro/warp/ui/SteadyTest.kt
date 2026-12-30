@@ -28,9 +28,11 @@ import androidx.compose.ui.unit.DpRect
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import cafe.kankipro.warp.core.Category
+import cafe.kankipro.warp.core.Cause
 import cafe.kankipro.warp.core.ConnState
 import cafe.kankipro.warp.core.EndpointStore
 import cafe.kankipro.warp.core.Engine
+import cafe.kankipro.warp.core.Err
 import cafe.kankipro.warp.core.ErrScope
 import cafe.kankipro.warp.core.ExitConfig
 import cafe.kankipro.warp.core.ExitConfigs
@@ -44,6 +46,7 @@ import cafe.kankipro.warp.core.Probe
 import cafe.kankipro.warp.core.Traffic
 import cafe.kankipro.warp.core.Transport
 import cafe.kankipro.warp.core.WgScan
+import cafe.kankipro.warp.core.Why
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -70,10 +73,14 @@ class SteadyTest {
     private val idle = ConnState()
     private val connecting = ConnState(phase = Phase.CONNECTING, proven = 2, transport = Transport.AMNEZIA, attempt = 1, attempts = 3, message = "دروازه پیدا شد: " + ltr("162.159.192.7:2408") + " · پوشش کامل · بار 2 از 4")
     private val connected = ConnState(phase = Phase.RUNNING, proven = 4, transport = Transport.AMNEZIA, actual = "AWG · Full", gateway = "162.159.192.7:2408", startedAt = 0,
-        egress = Probe.Egress("203.0.113.9", "FRA", "DE", "on", 92), exit = ExitLine("SE", path = "direct", configOn = true, instead = "AWG"))
+        egress = Probe.Egress("203.0.113.9", "FRA", "DE", "on", 92), exit = ExitLine("SE", path = "direct", configOn = true))
     private val connectedZ = connected.copy(z = true, actual = "AWG · Lite")
     private val stopping = ConnState(phase = Phase.STOPPING, transport = Transport.AMNEZIA)
-    private val failed = ConnState(phase = Phase.ERROR, proven = 1, transport = Transport.AMNEZIA, error = "ERR: HANDSHAKE_TIMEOUT", errCode = "HANDSHAKE_TIMEOUT", errScope = ErrScope(Transport.AMNEZIA, false))
+    private val failed = ConnState(phase = Phase.ERROR, proven = 1, transport = Transport.AMNEZIA, error = "ERR: HANDSHAKE_TIMEOUT", errCode = "HANDSHAKE_TIMEOUT", errScope = ErrScope(Transport.AMNEZIA, false),
+        cause = causeOf("silent"))
+
+    private fun causeOf(cause: String, exit: Boolean = false) = Cause.of(Err("HANDSHAKE_TIMEOUT", "no gateway answered", Why(cause, tried = 6, gateway = "188.114.97.3:4500",
+        configSite = "ARN", lineSite = "FRA")), Options(transport = Transport.AMNEZIA, exitId = if (exit) "x-1" else ""), "SE", "http")
 
     private val countries = ExitConfigs.State(listOf(
         ExitConfig("x-1", "", "vless+reality", "SE", test = ExitTest(1, null, 106, "ARN", "SE", "IST", gateway = true, same = false)),
@@ -148,6 +155,30 @@ class SteadyTest {
     @Test @Config(qualifiers = "w390dp-h844dp-xhdpi") fun steady390() = steady("390")
     @Test @Config(qualifiers = "w430dp-h932dp-xhdpi") fun steady430() = steady("430")
 
+    /** The main cause of a failure, whichever it is, is read whole under the orb of the smallest phone, and a tap opens the rest. */
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi") fun everyCauseIsReadWhole() {
+        start()
+        options = Options(transport = Transport.AMNEZIA, exitId = "x-1")
+        val go = File("../core/why.go").readText().substringAfter("// The causes.").substringBefore("\n)")
+        for (c in Regex("""cause\w+\s*= "(\w+)"""").findAll(go).map { it.groupValues[1] }) for (exit in listOf(true, false)) {
+            Engine.update { failed.copy(cause = causeOf(c, exit)) }
+            run(400)
+            whole("$c, exit $exit", allowed = setOf(rule.onAllNodesWithText("از سوئد", substring = true).fetchSemanticsNodes().firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)?.joinToString { it.text }.orEmpty()))
+        }
+        val told = causeOf("conf_reality", true)
+        Engine.update { failed.copy(cause = told) }
+        run()
+        rule.onNodeWithText(told.short).performClick()
+        run()
+        shot("10-320-cause")
+        whole("the cause")
+        rule.onNodeWithText(told.story).assertExists()
+        // a new connect takes the sheet away
+        Engine.update { connecting }
+        run()
+        rule.onAllNodesWithText(told.story).assertCountEquals(0)
+    }
+
     /** A larger system font: still nothing moves between the states. */
     @Test fun steadyWithLargeFont() {
         org.robolectric.RuntimeEnvironment.setFontScale(1.3f)
@@ -187,7 +218,7 @@ class SteadyTest {
         rule.onNodeWithContentDescription("تنظیم کشور دلخواه").performClick()
         samples()
         shot("10-360-exit")
-        whole("the countries", allowed = setOf("خط تو به استانبول می‌رسد، کانفیگ به استکهلم: معمولاً می‌گیرد؛ اگر نگرفت «خودکار» را بزن.", "خط تو به استانبول می‌رسد، کانفیگ به آمستردام: معمولاً می‌گیرد؛ اگر نگرفت «خودکار» را بزن."))
+        whole("the countries", allowed = setOf(*listOf("استکهلم", "آمستردام").map { "خط تو به استانبول می‌رسد، کانفیگ به $it: ${ltr("M-H3")} معمولاً می‌گیرد؛ برای ${ltr("AWG")} و ${ltr("WG")} مرکز یکسان بهتر است." }.toTypedArray()))
         rule.onNodeWithText("خاموش · اتصال معمولی").assertExists()
         rule.onAllNodesWithText("سوئد").assertCountEquals(2) // its pill on the screen, its card on the sheet
         rule.onNodeWithContentDescription("بستن").performClick()

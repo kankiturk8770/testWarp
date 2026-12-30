@@ -144,6 +144,8 @@ type Status struct {
 	HelperLoc  string `json:"helper_loc,omitempty"`
 	// the NAT64 gateway's country in use (Gool)
 	NAT64 string `json:"nat64,omitempty"`
+	// a session that failed: what was measured, and what it comes down to (why.go)
+	Why *Why `json:"why,omitempty"`
 }
 
 // Session is one running tunnel.
@@ -158,8 +160,9 @@ type Session struct {
 	// mute: the outer hop is up and carries nothing
 	slept, ask, mute pulse
 
-	mu sync.Mutex
-	st Status
+	mu  sync.Mutex
+	st  Status
+	why Why
 
 	tun   *tunDevice
 	dev   Device
@@ -181,6 +184,8 @@ type Session struct {
 	team bool
 	// the NAT64 gateway Gool's inner tunnel goes through (set before each start of it), or none
 	nat64 netip.Prefix
+	// WireGuard's own line took packets with the device's id in them (configwg.go)
+	idWorks bool
 }
 
 func (s *Session) set(f func(*Status)) {
@@ -193,6 +198,9 @@ func (s *Session) set(f func(*Status)) {
 func (s *Session) Status() Status {
 	s.mu.Lock()
 	st, helper := s.st, s.helper
+	if st.Why == nil && st.State == "connecting" && s.why.Tried > 0 {
+		st.Why = s.why.sofar()
+	}
 	s.mu.Unlock()
 	st.ErrorFa = Persian(st.Error)
 	st.Code = CodeOf(st.Error)
@@ -415,12 +423,17 @@ func Start(raw []byte) (*Session, error) {
 		// asked before the device closes: that ends the session's context too, and until 0.21.1 the
 		// reason of a failure was lost with it
 		told := ctx.Err() != nil
+		var why Why
+		if err != nil && !told {
+			why = s.explain(ctx, err)
+		}
 		let()
 		_ = dev.Close()
 		s.set(func(x *Status) {
 			if err != nil && !told {
-				x.State, x.Error = "failed", err.Error()
+				x.State, x.Error, x.Why = "failed", err.Error(), &why
 				logf("session: failed: %v", err)
+				logf("cause: %s", why)
 			} else {
 				x.State = "stopped"
 			}
@@ -803,7 +816,12 @@ func (s *Session) keepMasque(ctx context.Context, acc *Account, peers []netip.Ad
 					w = max(wait/2, 3*time.Second)
 				}
 				logf("%smasque %s: trying %s%s", label, kind, peer, levelNote(lv, len(steps)))
+				s.asks(role, peer)
+				asked := time.Now()
 				tt, err := dialMasque(ctx, acc, peer, oo, w)
+				if err == nil && tt.moved == nil {
+					s.shookHands(peer, time.Since(asked))
+				}
 				if err != nil {
 					if ctx.Err() != nil {
 						break search
@@ -1131,7 +1149,7 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 	// the handshake goes through the user's config, and the data too unless it can leave it (configwg.go)
 	helped := s.helper != nil && via == nil
 	leave := helped && s.helper.mode != helperAll
-	noMoves, shortMoves := 0, 0
+	noMoves, deaf, shortMoves := 0, 0, 0
 	shake := ctx // of the first round
 	if helped {
 		// the user's choice of Amnezia, and no other junk of ours: nobody on the way sees it as such
@@ -1145,8 +1163,11 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 		asked := make(chan struct{})
 		go func(ctx context.Context) {
 			defer close(asked)
-			if err := carriesUDP(ctx, s.helper.h); errors.Is(err, errNoUDP) {
+			switch err := carriesUDP(ctx, s.helper.h); {
+			case errors.Is(err, errNoUDP):
 				end(err)
+			case err == nil:
+				s.found(func(w *Why) { w.ConfigUDP = "yes" })
 			}
 		}(shake)
 		defer func() { end(nil); <-asked }()
@@ -1190,6 +1211,8 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				}
 				prof.room = room()
 				logf("%swireguard: trying %s (%s)", label, peer, prof.name)
+				s.asks(role, peer)
+				asked := time.Now()
 				var bind conn.Bind
 				to := peer
 				if via != nil {
@@ -1214,6 +1237,9 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 						break search
 					}
 					s.helper.note("handshake")
+					took := max(1, int(time.Since(asked).Milliseconds()))
+					s.found(func(w *Why) { w.ConfigMS = took })
+					asked = time.Now()
 					bind, prof.room = cb, cb.room
 					if !connected {
 						hctx, patience = shake, min(patience, configWait)
@@ -1239,6 +1265,7 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 					logf("%swireguard: %s", label, shortErr(err))
 					continue
 				}
+				s.shookHands(peer, time.Since(asked))
 				if up != nil {
 					up(true)
 				}
@@ -1246,7 +1273,7 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 				var tr *Trace
 				if cb != nil && leave {
 					cb.peer.Store(ww.peer)
-					tr, err = s.leaveConfig(ctx, ww, cb)
+					tr, err = s.leaveConfig(ctx, acc, ww, cb)
 				} else {
 					if cb != nil {
 						cb.peer.Store(ww.peer)
@@ -1264,9 +1291,17 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 					errs.add(peer, err)
 					logf("%swireguard: %s: %s", label, peer, err)
 					if errors.Is(err, errNoMove) {
-						// one more gateway may be another site; what two do, all do. A tunnel that did live there
-						// gets more patience, but not for ever: something else can take its place
-						if noMoves++; noMoves >= 4 || (!connected && (noMoves >= 2 || i+1 >= len(peers))) {
+						// one more gateway may be another site; what two do that the own line reaches, all do. A
+						// tunnel that did live there gets more patience, but not for ever
+						if s.lineReaches(ctx, acc, peer) {
+							noMoves++
+						} else {
+							deaf++
+						}
+						if ctx.Err() != nil {
+							return nil
+						}
+						if noMoves+deaf >= 4 || (!connected && (noMoves >= 2 || i+1 >= len(peers))) {
 							return err
 						}
 						break
@@ -1330,7 +1365,7 @@ func (s *Session) keepWG(ctx context.Context, acc *Account, peers []netip.AddrPo
 		}
 		s.tunnelUp(role, peer, detail, w.name, trace)
 		if apart {
-			noMoves = 0
+			noMoves, deaf = 0, 0
 			go cb.rest(s.helper.path)
 		}
 		upAt := time.Now()
@@ -1650,6 +1685,7 @@ func (s *Session) tunnelUp(role string, peer netip.AddrPort, detail, level strin
 		}
 		x.Level, x.BadAccount = level, ""
 		gw, inner = x.Gateway, x.Inner
+		s.why = Why{ConfigMS: s.why.ConfigMS, ConfigUDP: s.why.ConfigUDP} // what comes after this is another story
 	})
 	if role == "outer" {
 		return
